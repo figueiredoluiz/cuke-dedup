@@ -11724,6 +11724,14 @@ fn ruby_suite_withdrawal_names_a_withdrawing_site() {
             Some("`ParameterType` call at a.rb:1:1"),
         ),
         (
+            "dynamic call without a wrapper",
+            vec![(
+                "a.rb",
+                "class Local\n  def helper(name)\n    send(name)\n  end\nend\nParameterType(name: 'int', regexp: /x/, transformer: ->(v) { v })\n",
+            )],
+            Some("`ParameterType` call at a.rb:6:1"),
+        ),
+        (
             "nested directory",
             vec![("a.rb", pair), ("support/b.rb", "\ndef Given(text); end\n")],
             Some("`def Given` at support/b.rb:2:1"),

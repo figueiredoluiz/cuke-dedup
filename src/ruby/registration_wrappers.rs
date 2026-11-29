@@ -62,6 +62,8 @@ impl WrapperEffects {
     /// Locates this source's earliest evidence that withdraws a wrapper's trust; evidence that
     /// only withdraws trust when combined with other sources has no site here.
     pub(super) fn invalidation_site(&self) -> Option<Site> {
+        // Dynamic calls withdraw nothing unless a wrapper exists for them to affect.
+        self.invalidating_wrapper()?;
         let causes = self.wrappers.iter().flat_map(|wrapper| {
             [
                 self.mutation_sites.get(wrapper),
