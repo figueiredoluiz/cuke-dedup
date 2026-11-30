@@ -1385,3 +1385,41 @@ fn handler_representations_stay_verbatim_with_a_padded_exact_digest() {
         definitions[1].handler.normalized
     );
 }
+
+/// Cause shapes name each construct kind on one bounded line, whatever its source layout.
+#[test]
+fn cause_shapes_name_constructs_on_one_bounded_line() {
+    let long = "x".repeat(70);
+    let def_long = format!("def {long}; end");
+    let cut = format!("`def {}…`", "x".repeat(60));
+    for (source, kind, expected) in [
+        ("Foo.bar(1)", "call", "`bar` call"),
+        ("def Given(t); end", "method", "`def Given`"),
+        (
+            "def obj.Given(t); end",
+            "singleton_method",
+            "`def obj.Given`",
+        ),
+        ("class X; end", "class", "`class X`"),
+        ("module A::B; end", "module", "`module A::B`"),
+        (
+            "class << (\n  Foo.bar\n)\nend",
+            "singleton_class",
+            "`class << ( Foo.bar )`",
+        ),
+        ("A::B", "scope_resolution", "constant `A::B`"),
+        ("alias  foo\n bar", "alias", "`alias foo bar`"),
+        (def_long.as_str(), "method", cut.as_str()),
+    ] {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_ruby::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let node = super::descendants(tree.root_node())
+            .into_iter()
+            .find(|node| node.kind() == kind)
+            .unwrap_or_else(|| panic!("{source}: no {kind}"));
+        assert_eq!(super::cause_shape(node, source), expected, "{source}");
+    }
+}

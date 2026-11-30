@@ -11643,7 +11643,7 @@ fn ruby_unresolved_registrations_warn_and_expose_the_corpus_census() {
         // The redefinition is extracted after the registrations, so only finalization removes them.
         (&[("a_registrations.rb", pair), ("b_mutation.rb", "# the DSL is redefined below\ndef Given(text); :replaced; end\n")], [2, 0, 0], vec![
             "warning: b_mutation.rb:2:1: Ruby registration ownership or executable source effects are unresolved".to_owned(),
-            "warning: Ruby DSL redefinition or metaprogramming prevents trusted registration extraction across the selected suite".to_owned(),
+            "warning: Ruby DSL redefinition or metaprogramming prevents trusted registration extraction across the selected suite; withdrawn by `def Given` at b_mutation.rb:2:1".to_owned(),
             format!("{zero} 2 discovered definition source file(s)"),
         ]),
         (&[("a_registrations.rb", pair), ("b_mutation.rb", "def helper(text); :kept; end\n")], [2, 1, 2], vec![]),
@@ -11667,6 +11667,169 @@ fn ruby_unresolved_registrations_warn_and_expose_the_corpus_census() {
         let strict = ruby_cli(root, "*.rb").args(["--fail-on-incomplete", "--no-metrics"]).output().unwrap();
         assert_eq!(strict.status.code(), Some(if incomplete { 2 } else { 1 }), "{files:?}");
     }
+}
+
+/// The suite-wide withdrawal names a construct that withdraws trust by itself and its relative
+/// location: the earliest in the first file that locates one. Cross-file evidence is never named,
+/// a withdrawal no file locates keeps the unlocated warning, and an ordinary helper withdraws nothing.
+#[test]
+fn ruby_suite_withdrawal_names_a_withdrawing_site() {
+    let suite = "warning: Ruby DSL redefinition or metaprogramming prevents trusted registration extraction across the selected suite";
+    let pair = "Given('shared step') { work() }\nThen('shared step') { work() }\n";
+    let forwarder = "def given_step(text, &handler); Given(text, &handler); end\n";
+    let forwarder_then_cause = format!("{forwarder}def Given(text); end\n");
+    let forwarders = forwarder.repeat(3);
+    for (name, files, expected) in [
+        (
+            "nested off line 1",
+            vec![
+                ("a.rb", pair),
+                (
+                    "b.rb",
+                    "# note\nif ENV['X']\n  def Given(text); :replaced; end\nend\n",
+                ),
+            ],
+            Some("`def Given` at b.rb:3:3"),
+        ),
+        (
+            "first of two files",
+            vec![
+                ("a.rb", "# first\ndef When(text); end\n"),
+                ("b.rb", "def Given(text); end\n"),
+            ],
+            Some("`def When` at a.rb:2:1"),
+        ),
+        (
+            "two causes in one file",
+            vec![(
+                "a.rb",
+                "# both\ndef When(text); end\ndef Given(text); end\n",
+            )],
+            Some("`def When` at a.rb:2:1"),
+        ),
+        (
+            "wrapper mutation before a later cause",
+            vec![(
+                "a.rb",
+                "def helper(text, &handler); Given(text, &handler); end\nalias other helper\nundef helper\ndef Given(text); end\n",
+            )],
+            Some("`alias other helper` at a.rb:2:1"),
+        ),
+        (
+            "repeated parameter type declarations",
+            vec![(
+                "a.rb",
+                "ParameterType(name: name, regexp: /x/, transformer: ->(v) { v })\nParameterType(name: name, regexp: /y/, transformer: ->(v) { v })\n",
+            )],
+            Some("`ParameterType` call at a.rb:1:1"),
+        ),
+        (
+            "dynamic call without a wrapper",
+            vec![(
+                "a.rb",
+                "class Local\n  def helper(name)\n    send(name)\n  end\nend\nParameterType(name: 'int', regexp: /x/, transformer: ->(v) { v })\n",
+            )],
+            Some("`ParameterType` call at a.rb:6:1"),
+        ),
+        (
+            "nested directory",
+            vec![("a.rb", pair), ("support/b.rb", "\ndef Given(text); end\n")],
+            Some("`def Given` at support/b.rb:2:1"),
+        ),
+        (
+            "dynamic definition call",
+            vec![
+                ("a.rb", pair),
+                ("b.rb", "\n  define_method(:Given) { |text| text }\n"),
+            ],
+            Some("`define_method` call at b.rb:2:3"),
+        ),
+        (
+            "singleton definition",
+            vec![("a.rb", pair), ("b.rb", "\ndef self.Given(text); end\n")],
+            Some("`def self.Given` at b.rb:2:1"),
+        ),
+        (
+            "registrar namespace reopened",
+            vec![
+                ("a.rb", pair),
+                ("b.rb", "# glue\nmodule Cucumber::Glue\n  X = 1\nend\n"),
+            ],
+            Some("`module Cucumber::Glue` at b.rb:2:1"),
+        ),
+        (
+            "cross-file evidence before a local cause",
+            vec![
+                ("a.rb", forwarder),
+                ("b.rb", forwarder),
+                ("c.rb", "\ndef Given(text); end\n"),
+            ],
+            Some("`def Given` at c.rb:2:1"),
+        ),
+        (
+            "cross-file evidence in the file of a local cause",
+            vec![
+                ("a.rb", forwarder),
+                ("b.rb", forwarder_then_cause.as_str()),
+            ],
+            Some("`def Given` at b.rb:2:1"),
+        ),
+        (
+            "repeated wrapper definitions in one file",
+            vec![(
+                "a.rb",
+                forwarders.as_str(),
+            )],
+            Some("`def given_step` at a.rb:2:1"),
+        ),
+        (
+            "cross-file forwarder only",
+            vec![("a.rb", forwarder), ("b.rb", forwarder), ("c.rb", pair)],
+            None,
+        ),
+    ] {
+        let directory = ruby_project(&files);
+        let root = directory.path();
+        ruby_write(
+            root,
+            "example.feature",
+            "Feature: Sites\n  Scenario: Steps\n    Given shared step\n",
+        );
+        let output = ruby_cli(root, "**/*.rb")
+            .args(["--no-metrics"])
+            .output()
+            .unwrap();
+        let lines = ruby_diagnostic_lines(&output.stderr);
+        let suite_lines: Vec<_> = lines
+            .iter()
+            .filter(|line| line.starts_with(suite))
+            .collect();
+        let [line] = suite_lines.as_slice() else {
+            panic!("{name}: expected one suite withdrawal, got {lines:?}");
+        };
+        let clause = line.strip_prefix(suite).unwrap();
+        match expected {
+            Some(site) => assert_eq!(
+                clause,
+                format!("; withdrawn by {site}"),
+                "{name}: {lines:?}"
+            ),
+            None => assert_eq!(clause, "", "{name}: {lines:?}"),
+        }
+    }
+    let directory = ruby_project(&[("a.rb", pair), ("b.rb", "def helper(text); :kept; end\n")]);
+    ruby_write(
+        directory.path(),
+        "example.feature",
+        "Feature: Sites\n  Scenario: Steps\n    Given shared step\n",
+    );
+    let output = ruby_cli(directory.path(), "*.rb")
+        .args(["--no-metrics"])
+        .output()
+        .unwrap();
+    assert!(!ruby_diagnostic_lines(&output.stderr)
+        .iter()
+        .any(|line| line.starts_with(suite)));
 }
 
 /// An unresolved Ruby load leaves the whole run incomplete in the JSON, HTML and SARIF reports,

@@ -14,7 +14,7 @@ pub(super) struct WrapperEffects {
     dynamic_mutation: bool,
     // Source byte ranges of this source's evidence, per name. They are not merged across
     // sources: only a single source's effects locate its diagnostic.
-    definition_sites: BTreeMap<String, Site>,
+    definition_sites: BTreeMap<String, Vec<Site>>,
     unresolved_sites: BTreeMap<String, Site>,
     mutation_sites: BTreeMap<String, Site>,
     dynamic_site: Option<Site>,
@@ -23,6 +23,13 @@ pub(super) struct WrapperEffects {
 /// Represent a syntax node by its half-open source byte range.
 fn site(node: Node<'_>) -> Site {
     (node.start_byte(), node.end_byte())
+}
+
+/// Keeps the site that starts first in the source under `key`; syntax walks visit siblings in
+/// reverse, so arrival order is not source order.
+pub(super) fn keep_earliest<K: Ord>(sites: &mut BTreeMap<K, Site>, key: K, candidate: Site) {
+    let slot = sites.entry(key).or_insert(candidate);
+    *slot = (*slot).min(candidate);
 }
 
 impl WrapperEffects {
@@ -52,39 +59,59 @@ impl WrapperEffects {
         })
     }
 
-    /// Locates this source's evidence for the first wrapper whose trust is withdrawn.
+    /// Locates this source's earliest evidence that withdraws a wrapper's trust; evidence that
+    /// only withdraws trust when combined with other sources has no site here.
     pub(super) fn invalidation_site(&self) -> Option<Site> {
-        let name = self.invalidating_wrapper()?;
-        self.dynamic_site
-            .or_else(|| self.mutation_sites.get(name).copied())
-            .or_else(|| self.unresolved_sites.get(name).copied())
-            .or_else(|| self.definition_sites.get(name).copied())
+        // Dynamic calls withdraw nothing unless a wrapper exists for them to affect.
+        self.invalidating_wrapper()?;
+        let causes = self.wrappers.iter().flat_map(|wrapper| {
+            [
+                self.mutation_sites.get(wrapper),
+                self.unresolved_sites.get(wrapper),
+            ]
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(
+                self.definition_site(wrapper)
+                    .filter(|_| self.definitions.get(wrapper) != Some(&1)),
+            )
+        });
+        self.dynamic_site.into_iter().chain(causes).min()
     }
 
-    /// Record a named method mutation and its first site, or invalidate dynamically if unnamed.
+    /// The declaration of `name` here that makes it ambiguous: the second in source order, or the
+    /// only one when the other declarations are in other sources.
+    fn definition_site(&self, name: &str) -> Option<Site> {
+        let mut sites = self.definition_sites.get(name)?.clone();
+        sites.sort_unstable();
+        sites.get(1).or(sites.first()).copied()
+    }
+
+    /// Record a named method mutation and its earliest site, or invalidate dynamically if unnamed.
     fn mutation(&mut self, name: Option<String>, node: Node<'_>) {
         match name {
             Some(name) => {
-                self.mutation_sites
-                    .entry(name.clone())
-                    .or_insert(site(node));
+                keep_earliest(&mut self.mutation_sites, name.clone(), site(node));
                 self.mutations.insert(name);
             }
             None => self.dynamic(node),
         }
     }
 
-    /// Record dynamic mutation and preserve its first source site.
+    /// Record dynamic mutation and preserve its earliest source site.
     fn dynamic(&mut self, node: Node<'_>) {
         self.dynamic_mutation = true;
-        self.dynamic_site.get_or_insert(site(node));
+        let candidate = site(node);
+        self.dynamic_site = Some(
+            self.dynamic_site
+                .map_or(candidate, |first| first.min(candidate)),
+        );
     }
 
-    /// Record an unresolved wrapper name and preserve its first source site.
+    /// Record an unresolved wrapper name and preserve its earliest source site.
     fn unresolved(&mut self, name: &str, node: Node<'_>) {
-        self.unresolved_sites
-            .entry(name.to_owned())
-            .or_insert(site(node));
+        keep_earliest(&mut self.unresolved_sites, name.to_owned(), site(node));
         self.unresolved.insert(name.to_owned());
     }
 }
@@ -110,13 +137,12 @@ impl RegistrationWrappers {
             if matches!(node.kind(), "method" | "singleton_method") {
                 if let Some(name) = node.child_by_field_name("name") {
                     let name = text(name, source).to_owned();
-                    // The latest declaration is the one that makes a repeated name ambiguous.
-                    let latest = result
+                    result
                         .effects
                         .definition_sites
                         .entry(name.clone())
-                        .or_insert(site(*node));
-                    *latest = (*latest).max(site(*node));
+                        .or_default()
+                        .push(site(*node));
                     *result.effects.definitions.entry(name).or_default() += 1;
                 }
             }

@@ -53,6 +53,8 @@ pub(crate) struct RubySession {
     /// never extracted (unreadable, or skipped by a caller) still loads, so the suite is open.
     prepared: std::collections::BTreeSet<PathBuf>,
     extracted: std::collections::BTreeSet<PathBuf>,
+    /// Project root that suite-wide warnings print source locations against.
+    root: Option<PathBuf>,
 }
 impl AdapterSessionState for RubySession {
     /// Resolves configured Ruby provider paths with the same rule discovery applies to loads.
@@ -82,6 +84,7 @@ impl RubySession {
             proof_sources_exceeded: false,
             prepared: Default::default(),
             extracted: Default::default(),
+            root: root.map(Path::to_path_buf),
         }
     }
 }
@@ -266,10 +269,21 @@ impl SourceAdapter for RubyAdapter {
                 site.column
             )
         });
+        let first = state
+            .effects
+            .withdrawal_site()
+            .map(|(location, shape)| {
+                format!(
+                    "; withdrawn by {shape} at {}",
+                    location.display(state.root.as_deref().unwrap_or(Path::new("")))
+                )
+            })
+            .unwrap_or_default();
         let cause = escaped
             .as_ref()
             .map(|reason| format!("; {reason}"))
             .unwrap_or_default();
+        let cause = format!("{first}{cause}");
         let invalidated = state.effects.invalidated() || escaped.is_some();
         if state.providers.work_exhausted() {
             result.uncertainties.push(SourceUncertainty::new(
@@ -338,6 +352,37 @@ impl SourceAdapter for RubyAdapter {
         state.extracted.insert(file.path.clone());
         state.effects.extend(invalidated);
         Ok(extraction)
+    }
+}
+
+/// Names the construct whose evidence withdrew registration trust, as the suite warning prints it.
+fn cause_shape(node: Node<'_>, source: &str) -> String {
+    let field = |name| {
+        node.child_by_field_name(name)
+            .map_or_else(|| "?".to_owned(), |child| shape_text(text(child, source)))
+    };
+    match node.kind() {
+        "call" => format!("`{}` call", field("method")),
+        "method" => format!("`def {}`", field("name")),
+        "singleton_method" => format!("`def {}.{}`", field("object"), field("name")),
+        "class" | "module" => format!("`{} {}`", node.kind(), field("name")),
+        "singleton_class" => format!("`class << {}`", field("value")),
+        "constant" | "scope_resolution" => format!("constant `{}`", shape_text(text(node, source))),
+        // fail-closed: any other cause prints its own bounded source text.
+        _ => format!("`{}`", shape_text(text(node, source))),
+    }
+}
+
+/// Source text on one line and at most `SHAPE_CHARS` characters, so the warning stays one line.
+fn shape_text(source: &str) -> String {
+    const SHAPE_CHARS: usize = 60;
+    let line = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = line.chars();
+    let head: String = chars.by_ref().take(SHAPE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
     }
 }
 
@@ -498,10 +543,12 @@ fn extract_with_proof(
         &wrappers,
         proof,
     );
+    // Declarations need not arrive in source order; only the earliest can be the first cause.
     if let Some(declaration) = result
         .parameter_types
         .iter()
-        .find(|declaration| parameters::invalidates_registry(declaration))
+        .filter(|declaration| parameters::invalidates_registry(declaration))
+        .min_by_key(|declaration| (declaration.location.line, declaration.location.column))
     {
         effects.invalidate(nodes.iter().copied().find(|node| {
             node.kind() == "call" && columns.location(file, *node, source) == declaration.location
@@ -509,10 +556,16 @@ fn extract_with_proof(
     }
     let replaced = effects.invalidated();
     if replaced {
-        let cause = effects
+        let located = effects
             .invalidation_site()
-            .and_then(|(start, end)| root.descendant_for_byte_range(start, end))
-            .unwrap_or(root);
+            .and_then(|(start, end)| root.descendant_for_byte_range(start, end));
+        let cause = located.unwrap_or(root);
+        effects.locate_withdrawal(located.map(|node| {
+            (
+                columns.location(file, node, source),
+                cause_shape(node, source),
+            )
+        }));
         result.diagnostics.push(diagnostic(
             columns.location(file, cause, source),
             Kind::Incomplete,

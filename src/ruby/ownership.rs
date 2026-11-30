@@ -33,6 +33,9 @@ pub(super) struct RegistrationEffects {
     contained: Vec<crate::model::SourceLocation>,
     // Top-level `require`/`require_relative` calls; only these run unresolved code during load.
     load_requires: Vec<crate::model::SourceLocation>,
+    // A construct that withdraws trust by itself: the earliest cause of the first file, in
+    // extraction order, whose own evidence locates one.
+    withdrawal: Option<(crate::model::SourceLocation, String)>,
 }
 
 /// Represent a syntax node by its half-open source byte range.
@@ -161,7 +164,11 @@ impl RegistrationEffects {
                     .is_some_and(|n| n.kind() == "self");
             if (!explicit_receiver || lexical_singleton) && node.kind() != "call" {
                 if let Some(owner) = declarations.mutation_owner(node) {
-                    effects.mutated_owners.entry(owner).or_insert(site(node));
+                    super::registration_wrappers::keep_earliest(
+                        &mut effects.mutated_owners,
+                        owner,
+                        site(node),
+                    );
                     continue;
                 }
             }
@@ -185,21 +192,32 @@ impl RegistrationEffects {
     /// Withdraw ownership certainty and preserve the first causal source range.
     fn mark_unknown(&mut self, node: Node<'_>) {
         self.unknown = true;
-        self.cause.get_or_insert(site(node));
+        self.record_cause(node);
+    }
+
+    /// Keeps the cause that starts first in the source; the collection walk visits siblings in
+    /// reverse, so arrival order is not source order.
+    fn record_cause(&mut self, node: Node<'_>) {
+        let candidate = site(node);
+        if self.cause.is_none_or(|cause| candidate.0 < cause.0) {
+            self.cause = Some(candidate);
+        }
     }
 
     /// Byte range of the node in this source whose evidence withdrew registration trust.
     pub(super) fn invalidation_site(&self) -> Option<(usize, usize)> {
         self.cause
-            .or_else(|| self.wrappers.invalidation_site())
-            .or_else(|| self.exposed_mutation().map(|(_, site)| *site))
+            .into_iter()
+            .chain(self.wrappers.invalidation_site())
+            .chain(self.exposed_mutations().map(|(_, site)| *site))
+            .min()
     }
 
     /// Withdraws trust, locating the cause when the caller has a source node.
     pub(super) fn invalidate(&mut self, cause: Option<Node<'_>>) {
         self.unknown = true;
         if let Some(node) = cause {
-            self.cause.get_or_insert(site(node));
+            self.record_cause(node);
         }
     }
 
@@ -220,8 +238,24 @@ impl RegistrationEffects {
         self.contained.first().filter(|_| self.open_load_phase)
     }
 
+    /// Records this source's located withdrawing construct, unless one is already recorded.
+    pub(super) fn locate_withdrawal(
+        &mut self,
+        site: Option<(crate::model::SourceLocation, String)>,
+    ) {
+        self.withdrawal = self.withdrawal.take().or(site);
+    }
+
+    /// A construct that withdraws trust by itself, when some file located one.
+    pub(super) fn withdrawal_site(&self) -> Option<&(crate::model::SourceLocation, String)> {
+        self.withdrawal.as_ref()
+    }
+
     /// Combines file effects so later sources can invalidate registrations extracted earlier.
     pub(super) fn extend(&mut self, other: Self) {
+        if self.withdrawal.is_none() {
+            self.withdrawal = other.withdrawal;
+        }
         self.wrappers.extend(other.wrappers);
         self.unknown |= other.unknown;
         self.open_load_phase |= other.open_load_phase;
@@ -236,12 +270,12 @@ impl RegistrationEffects {
 
     /// Reports whether wrapper uncertainty or exposed namespace mutations invalidate registration trust.
     pub(super) fn invalidated(&self) -> bool {
-        self.unknown || self.wrappers.invalidated() || self.exposed_mutation().is_some()
+        self.unknown || self.wrappers.invalidated() || self.exposed_mutations().next().is_some()
     }
 
-    /// Find a mutated namespace nested under an exposed owner.
-    fn exposed_mutation(&self) -> Option<(&OwnerPath, &(usize, usize))> {
-        self.mutated_owners.iter().find(|(owner, _)| {
+    /// Mutated namespaces nested under an exposed owner, with their sites.
+    fn exposed_mutations(&self) -> impl Iterator<Item = (&OwnerPath, &(usize, usize))> {
+        self.mutated_owners.iter().filter(|(owner, _)| {
             self.exposed_owners
                 .keys()
                 .any(|exposed| owner.0.starts_with(&exposed.0))
