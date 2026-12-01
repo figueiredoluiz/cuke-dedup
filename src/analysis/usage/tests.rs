@@ -1299,6 +1299,84 @@ fn fallback_matcher_refusal_keeps_approximate_and_authoritative_controls() {
     assert!(message.is_none());
 }
 
+/// Invalid nested matchers yield one diagnostic and only valid definitions supply ambiguity.
+#[test]
+fn invalid_nested_cucumber_expressions_withhold_matches_across_adapters() {
+    use crate::{ruby::RUBY, typescript::JAVASCRIPT};
+    let (_root, config) = ambiguity_only_config();
+    let steps = crate::gherkin::extract(
+        "Feature: F\n Scenario: S\n  Given value red\n",
+        Path::new("input.feature"),
+    )
+    .unwrap();
+    for (language, path) in [
+        (RUBY, "steps.rb"),
+        (JAVASCRIPT, "steps.js"),
+        (TYPESCRIPT, "steps.ts"),
+    ] {
+        for invalid in ["((red))", "({int})", "{(red)}", "{{int}}"] {
+            let source = if language == RUBY {
+                format!("Given('value {invalid}') {{ first }}\nGiven('value red') {{ second }}\nGiven(/^value red$/) {{ third }}")
+            } else {
+                format!("import {{ Given }} from '@cucumber/cucumber';\nGiven('value {invalid}', () => first());\nGiven('value red', () => second());\nGiven(/^value red$/, () => third());")
+            };
+            let file = SourceFile {
+                path: PathBuf::from(path),
+                language,
+            };
+            let definitions = crate::source_adapter::adapter_for_language(language)
+                .unwrap()
+                .extract(&source, &file)
+                .unwrap()
+                .definitions;
+            assert_eq!(definitions.len(), 3);
+            let (invalid_matcher, _) = prepare_matcher(&definitions[0], &config.parameter_types);
+            assert!(
+                !invalid_matcher.authoritative && invalid_matcher.expression.is_none(),
+                "{path}: {invalid}"
+            );
+            let mut findings = Vec::new();
+            let outcome = analyze_feature_usage(
+                &definitions,
+                &steps,
+                &config,
+                &SuppressionIndex::new(&config, &definitions),
+                &mut findings,
+                100,
+            );
+            assert_eq!(outcome.incomplete.len(), 1);
+            assert!(outcome.incomplete[0].contains("invalid nested Cucumber expression"));
+            assert!(outcome.incomplete[0].contains(path));
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].rule, Rule::AmbiguousStep);
+            assert_eq!(
+                findings[0].related,
+                vec![
+                    definitions[1].location.clone(),
+                    definitions[2].location.clone()
+                ]
+            );
+        }
+    }
+}
+
+/// A parser-work refusal has no witness authority and identifies the cause of incompleteness.
+#[test]
+fn cucumber_parser_work_refusal_withholds_overlap_authority() {
+    let mut definition = definitions("Given('a(s) b', () => work());").remove(0);
+    let parameters = BTreeMap::new();
+    let (accepted, diagnostic) = prepare_matcher(&definition, &parameters);
+    assert!(accepted.authoritative && accepted.expression.is_some());
+    assert!(diagnostic.is_none());
+    definition.matcher = format!("(a)(b)(c)(d){}", "x".repeat(MAX_REGEX_PATTERN_BYTES - 12));
+    let (refused, diagnostic) = prepare_matcher(&definition, &parameters);
+    assert!(refused.expression.is_none());
+    assert!(!refused.authoritative);
+    assert!(diagnostic
+        .unwrap()
+        .contains("Cucumber expression parser work limit"));
+}
+
 /// Checks oversized regex and Cucumber matchers report resource limits while invalid regex syntax has no resource diagnostic.
 #[test]
 fn matcher_compilation_reports_limits_but_not_unsupported_syntax() {

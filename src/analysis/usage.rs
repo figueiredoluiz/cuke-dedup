@@ -271,6 +271,7 @@ fn scan_windows(
 
 enum CucumberRegexExpression {
     Compiled(String),
+    Refused(&'static str),
     Unsupported,
     ResourceLimit,
 }
@@ -1634,6 +1635,22 @@ fn prepare_cucumber_matcher(
     let (expression, authoritative) = match cucumber_regex_expression(&definition.matcher, limit) {
         CucumberRegexExpression::Compiled(expression) => (Some(expression), true),
         CucumberRegexExpression::ResourceLimit => (None, true),
+        CucumberRegexExpression::Refused(reason) => {
+            let location = &definition.location;
+            let message = format!(
+                "step matcher at {}:{}:{} {reason}",
+                location.path.display(),
+                location.line,
+                location.column
+            );
+            return (
+                PreparedMatcher {
+                    expression: None,
+                    authoritative: false,
+                },
+                Some(message),
+            );
+        }
         CucumberRegexExpression::Unsupported => {
             // Declared parameters preserve authority. Unknown parameters only supply approximate
             // matches, and a refused expansion cannot provide a match or an overlap witness.
@@ -1662,8 +1679,23 @@ fn cucumber_regex_expression(matcher: &str, limit: usize) -> CucumberRegexExpres
     if matcher.len() > limit {
         return CucumberRegexExpression::ResourceLimit;
     }
-    let Ok(expression) = cucumber_expressions::Expression::parse(matcher) else {
-        return CucumberRegexExpression::Unsupported;
+    use crate::resource_limits::{parse_cucumber_expression, CucumberExpressionParseError};
+
+    let expression = match parse_cucumber_expression(matcher, |_| true) {
+        Ok(expression) => expression,
+        Err(CucumberExpressionParseError::ResourceLimit) => {
+            return CucumberRegexExpression::Refused(
+                "exceeds the Cucumber expression parser work limit; simplify the matcher",
+            )
+        }
+        Err(CucumberExpressionParseError::InvalidNesting) => {
+            return CucumberRegexExpression::Refused(
+                "contains an invalid nested Cucumber expression",
+            )
+        }
+        Err(CucumberExpressionParseError::Unsupported) => {
+            return CucumberRegexExpression::Unsupported
+        }
     };
     let mut expanded = BoundedRegexSource::new(matcher.len(), limit);
     for character in expression.into_regex_char_iter() {

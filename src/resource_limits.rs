@@ -61,6 +61,144 @@ pub(crate) const MAX_REPORT_FIELD_BYTES: usize = 8 * 1024;
 /// Includes escaping, repeated HTML evidence, and report structure.
 pub(crate) const MAX_BUFFERED_REPORT_BYTES: usize = 16 * 1024 * 1024;
 
+/// Why the guarded Cucumber expression parser declined a matcher.
+pub(crate) enum CucumberExpressionParseError {
+    InvalidNesting,
+    Unsupported,
+    ResourceLimit,
+}
+
+/// Caps work from alternative lookahead independently of a matcher's byte length.
+const MAX_CUCUMBER_EXPRESSION_WORK: usize = 4 * 1024 * 1024;
+
+/// Checks nesting and admits parser work before entering the dependency.
+pub(crate) fn parse_cucumber_expression(
+    matcher: &str,
+    admit: impl FnOnce(usize) -> bool,
+) -> Result<
+    cucumber_expressions::ast::Expression<cucumber_expressions::ast::Spanned<'_>>,
+    CucumberExpressionParseError,
+> {
+    let work =
+        cucumber_expression_parse_work(matcher).ok_or_else(|| cucumber_nesting_error(matcher))?;
+    if !admit(work) || work > MAX_CUCUMBER_EXPRESSION_WORK {
+        return Err(CucumberExpressionParseError::ResourceLimit);
+    }
+    cucumber_expressions::Expression::parse(matcher)
+        .map_err(|_| CucumberExpressionParseError::Unsupported)
+}
+
+/// Estimates repeated alternative lookahead per word and rejects nested parts.
+fn cucumber_expression_parse_work(matcher: &str) -> Option<usize> {
+    let mut closing = None;
+    let mut alternation = false;
+    let mut word_start = 0;
+    let mut total = 0usize;
+    let mut bytes = matcher.bytes().enumerate();
+    while let Some((index, byte)) = bytes.next() {
+        match byte {
+            b'\\' => {
+                bytes.next();
+            }
+            b'(' | b'{' if closing.is_some() => return None,
+            b'(' => {
+                closing = Some(b')');
+            }
+            b'{' => {
+                total = total.saturating_add(cucumber_word_work(
+                    &matcher.as_bytes()[word_start..index],
+                    alternation,
+                ));
+                word_start = index;
+                alternation = false;
+                closing = Some(b'}');
+            }
+            b'}' if closing == Some(byte) => {
+                total = total.saturating_add(index + 1 - word_start);
+                word_start = index + 1;
+                closing = None;
+            }
+            b'/' if closing.is_none() => alternation = true,
+            b' ' if closing.is_none() => {
+                total = total.saturating_add(
+                    cucumber_word_work(&matcher.as_bytes()[word_start..index], alternation)
+                        .saturating_add(1),
+                );
+                word_start = index + 1;
+                alternation = false;
+            }
+            _ if closing == Some(byte) => closing = None,
+            _ => {} // pattern-ok: ordinary bytes neither open nor close a part or end a word.
+        }
+    }
+    Some(total.saturating_add(cucumber_word_work(
+        &matcher.as_bytes()[word_start..],
+        alternation,
+    )))
+}
+
+/// Distinguishes nested groups from dangling optional markers handled as literal fallback text.
+fn cucumber_nesting_error(matcher: &str) -> CucumberExpressionParseError {
+    let mut optional_depth = 0;
+    let mut contains_part = false;
+    let mut parameter = false;
+    let mut bytes = matcher.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' => {
+                bytes.next();
+            }
+            b'(' | b'{' if parameter => return CucumberExpressionParseError::InvalidNesting,
+            b'}' => parameter = false,
+            b'{' => {
+                parameter = true;
+                contains_part = optional_depth > 0;
+            }
+            b'(' => {
+                optional_depth += 1usize;
+                contains_part = false;
+            }
+            b')' if !parameter && optional_depth > 0 => {
+                if contains_part {
+                    return CucumberExpressionParseError::InvalidNesting;
+                }
+                optional_depth -= 1;
+                contains_part = optional_depth > 0;
+            }
+            _ => {} // pattern-ok: literal text does not introduce a nested part.
+        }
+    }
+    CucumberExpressionParseError::Unsupported
+}
+
+/// Sums the unread suffix at each retry, or one full pass for a slash-separated alternation.
+fn cucumber_word_work(word: &[u8], alternation: bool) -> usize {
+    if alternation {
+        return word.len();
+    }
+    let mut work = 0usize;
+    let mut in_optional = false;
+    let mut in_text = false;
+    let mut bytes = word.iter().copied().enumerate();
+    while let Some((start, byte)) = bytes.next() {
+        if in_optional {
+            if byte == b')' {
+                in_optional = false;
+            }
+        } else {
+            in_optional = byte == b'(';
+            if in_optional || !in_text {
+                work = work.saturating_add(word.len() - start);
+            }
+            in_text = !in_optional;
+        }
+        if byte == b'\\' {
+            bytes.next();
+        }
+    }
+    work
+}
+
 /// Borrows short text; samples long text on a UTF-8 boundary before allocating or sanitizing it.
 /// The marker counts omitted source bytes, including bytes removed to make room for the marker.
 /// The fixed internal limit must leave at least 64 bytes for that marker.

@@ -3,6 +3,120 @@ use std::fs;
 
 mod properties;
 
+/// Rejects unescaped nested openers while preserving valid escapes and adjacent parts.
+#[test]
+fn cucumber_expression_rejects_nesting_before_parsing() {
+    // pattern-ok: accepted rows also require a successful parse.
+    for (matcher, supported) in [
+        ("plain text", true),
+        ("one(s) {int} {}(next)", true),
+        (r"literal \(x\) \{y\}", true),
+        (r"(left\() {int}", true),
+        (r"(right\)) {}", true),
+        (r"\\(literal)", true),
+        ("(emoji 🦀 }) {name)} (next)", true),
+        (r"(a\)(b))", false),
+        (r"{a\}{b}}", false),
+        ("((optional))", false),
+        ("{outer{inner}}", false),
+        ("({int})", false),
+        ("{outer(literal)}", false),
+    ] {
+        assert_eq!(
+            cucumber_expression_parse_work(matcher).is_some(),
+            supported,
+            "{matcher}"
+        );
+        if supported {
+            assert!(
+                parse_cucumber_expression(matcher, |_| true).is_ok(),
+                "{matcher}"
+            );
+        }
+    }
+}
+
+/// Dangling optional text only uses fallback when the remaining parameters are not nested.
+#[test]
+fn cucumber_expression_preserves_dangling_optional_fallback() {
+    for text in [
+        "open(unclosed {colour}",
+        r"open(unclosed {colour} \)",
+        "open(more( {colour} {size}",
+        "open(unclosed {colour} item(s)",
+        "open(unclosed {name)}",
+    ] {
+        assert!(
+            matches!(
+                parse_cucumber_expression(text, |_| panic!("fallback must bypass parsing")),
+                Err(CucumberExpressionParseError::Unsupported)
+            ),
+            "{text}"
+        );
+    }
+    for text in ["open(unclosed {colour})", "open(unclosed {colour} {{size}}"] {
+        assert!(
+            matches!(
+                parse_cucumber_expression(text, |_| panic!("invalid nesting must bypass parsing")),
+                Err(CucumberExpressionParseError::InvalidNesting)
+            ),
+            "{text}"
+        );
+    }
+}
+
+/// Charges lookahead across adjacent or escaped words before parsing a valid expression.
+#[test]
+fn cucumber_expression_admits_estimated_parse_work() {
+    for (matcher, expected) in [
+        ("(a)(b)", 9),
+        ("prefix(a)(b)", 21),
+        ("(a)(b)suffix", 27),
+        ("x(a)(b)/y", 9),
+        (r"x(a)(b)\/y", 28),
+        ("x(a)/y (a)(b)", 16),
+        ("x(a)/y{int}(a)(b)", 20),
+        (r"(a){x\/y}(b)", 12),
+        ("(a){int}(b)", 11),
+        ("{int}{int}", 10),
+        (r"(a)\{int\}(b)", 26),
+        ("(a) (b)", 7),
+        (r"(a)\ (b)", 16),
+        ("(a b)(c)", 11),
+        (r"\(literal\) next", 16),
+    ] {
+        assert_eq!(
+            cucumber_expression_parse_work(matcher),
+            Some(expected),
+            "{matcher}"
+        );
+        assert!(
+            parse_cucumber_expression(matcher, |work| work == expected).is_ok(),
+            "{matcher}"
+        );
+        assert!(matches!(
+            parse_cucumber_expression(matcher, |work| work < expected),
+            Err(CucumberExpressionParseError::ResourceLimit)
+        ));
+    }
+}
+
+/// A hard parser refusal still reports its estimated cost to the enclosing work budget.
+#[test]
+fn cucumber_expression_charges_hard_limit_refusals() {
+    let matcher = "a".repeat(MAX_CUCUMBER_EXPRESSION_WORK + 1);
+    let mut observed = None;
+    let result = parse_cucumber_expression(&matcher, |work| {
+        observed = Some(work);
+        true
+    });
+    assert!(matches!(
+        result,
+        Err(CucumberExpressionParseError::ResourceLimit)
+    ));
+    assert_eq!(observed, Some(matcher.len()));
+}
+
 /// Reads a file of exactly `limit` bytes and rejects one byte more as an input-limit error.
 #[test]
 fn bounded_reader_accepts_exact_limit_and_rejects_next_byte() {
