@@ -1681,7 +1681,7 @@ fn cucumber_regex_expression(matcher: &str, limit: usize) -> CucumberRegexExpres
     }
     use crate::resource_limits::{parse_cucumber_expression, CucumberExpressionParseError};
 
-    let expression = match parse_cucumber_expression(matcher, |_| true) {
+    let expression = match parse_cucumber_expression(matcher) {
         Ok(expression) => expression,
         Err(CucumberExpressionParseError::ResourceLimit) => {
             return CucumberRegexExpression::Refused(
