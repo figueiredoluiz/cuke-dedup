@@ -172,6 +172,11 @@ impl WorkBudget {
         self.limit
     }
 
+    /// The allowance available to a new operation.
+    pub(crate) const fn remaining(&self) -> usize {
+        self.limit.saturating_sub(self.spent)
+    }
+
     /// The total charged so far.
     #[cfg(test)]
     pub(crate) const fn spent(&self) -> usize {
@@ -260,11 +265,20 @@ impl PassBudget {
     }
 }
 
+/// An input that exceeded the read ceiling, with the extent already observed.
 #[derive(Debug)]
-struct InputLimitExceeded {
+pub(crate) struct InputLimitExceeded {
     path: PathBuf,
     kind: &'static str,
     limit: u64,
+    observed: u64,
+}
+
+impl InputLimitExceeded {
+    /// Preserves a second limit when the reader already proved that input exceeded it.
+    pub(crate) fn for_limit(self, limit: u64) -> Option<Self> {
+        (self.observed > limit).then_some(Self { limit, ..self })
+    }
 }
 
 impl fmt::Display for InputLimitExceeded {
@@ -323,6 +337,7 @@ pub(crate) fn read_file_bytes(
             path: path.to_owned(),
             kind,
             limit,
+            observed: metadata.len(),
         }
         .into());
     }
@@ -331,14 +346,20 @@ pub(crate) fn read_file_bytes(
     // bounded reader also handles files that grow between metadata and read, and special files
     // whose metadata does not expose their eventual length.
     let mut bytes = Vec::with_capacity(metadata.len().min(limit) as usize);
-    file.take(limit.saturating_add(1))
+    (&file)
+        .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .with_context(|| format!("failed to read {kind} {}", path.display()))?;
     if bytes.len() as u64 > limit {
+        let read = bytes.len() as u64;
+        let observed = file
+            .metadata()
+            .map_or(read, |metadata| read.max(metadata.len()));
         return Err(InputLimitExceeded {
             path: path.to_owned(),
             kind,
             limit,
+            observed,
         }
         .into());
     }
@@ -363,11 +384,13 @@ pub(crate) fn known_input_limit_exceeded(
     kind: &'static str,
     limit: u64,
 ) -> Option<String> {
-    (std::fs::metadata(path).ok()?.len() > limit).then(|| {
+    let observed = std::fs::metadata(path).ok()?.len();
+    (observed > limit).then(|| {
         InputLimitExceeded {
             path: path.to_owned(),
             kind,
             limit,
+            observed,
         }
         .to_string()
     })

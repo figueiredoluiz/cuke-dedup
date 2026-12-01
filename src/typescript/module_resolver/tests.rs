@@ -411,13 +411,16 @@ fn aggregate_module_graph_limits_fail_closed() {
     let error = load_module(&module, &mut module_count_state).unwrap_err();
     assert!(error.to_string().contains("module resolution limit"));
 
-    // One byte short of room: the module is refused, charges nothing and is not cached, so a
-    // smaller module still fits afterwards (resolution errors degrade to warnings and the state
-    // lives on, so a refusal must not latch).
+    // One byte short of room: the module is refused, charging neither bytes nor the final slot.
     let small = directory.path().join("small.ts");
     let small_source = "export {};\n";
     fs::write(&small, small_source).unwrap();
     let mut byte_state = ResolutionState::default();
+    for index in 0..MAX_REGISTRATION_MODULES - 1 {
+        byte_state
+            .modules
+            .insert(PathBuf::from(format!("retained-{index}")), None);
+    }
     byte_state
         .module_bytes
         .charge(MAX_REGISTRATION_MODULE_BYTES - module_source.len() + 1);
@@ -425,8 +428,76 @@ fn aggregate_module_graph_limits_fail_closed() {
     assert!(error.to_string().contains(&format!(
         "{MAX_REGISTRATION_MODULE_BYTES}-byte aggregate resolution limit"
     )));
-    assert!(byte_state.modules.is_empty());
+    assert_eq!(byte_state.modules.len(), MAX_REGISTRATION_MODULES - 1);
+    assert!(byte_state.refused_module_bytes.contains(&module));
+    assert_eq!(
+        load_module(&module, &mut byte_state)
+            .unwrap_err()
+            .to_string(),
+        error.to_string()
+    );
     assert!(load_module(&small, &mut byte_state).unwrap().is_some());
+    let error = load_module(&importer, &mut byte_state).unwrap_err();
+    assert!(error.to_string().contains("module resolution limit"));
+
+    let mut full_refusal_cache = ResolutionState {
+        refused_module_bytes: (0..MAX_REGISTRATION_MODULES)
+            .map(|index| PathBuf::from(format!("refused-{index}")))
+            .collect(),
+        module_bytes: WorkBudget::new(module_source.len() - 1),
+        ..ResolutionState::default()
+    };
+    let error = load_module(&module, &mut full_refusal_cache).unwrap_err();
+    assert!(error.is::<ModuleByteLimit>());
+    assert_eq!(
+        full_refusal_cache.refused_module_bytes.len(),
+        MAX_REGISTRATION_MODULES
+    );
+    assert!(load_module(&small, &mut full_refusal_cache)
+        .unwrap()
+        .is_some());
+
+    let invalid = directory.path().join("invalid.ts");
+    fs::write(&invalid, [b'x', 0xff]).unwrap();
+    let mut below_file = ResolutionState {
+        module_bytes: WorkBudget::new(1),
+        ..ResolutionState::default()
+    };
+    let error = load_module(&invalid, &mut below_file).unwrap_err();
+    assert!(error.is::<ModuleByteLimit>());
+    let mut fits_file = ResolutionState {
+        module_bytes: WorkBudget::new(2),
+        ..ResolutionState::default()
+    };
+    let error = load_module(&invalid, &mut fits_file).unwrap_err();
+    assert!(error.to_string().contains("not valid UTF-8"));
+
+    let oversized = directory.path().join("oversized.ts");
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(MAX_PROJECT_INPUT_BYTES + 1)
+        .unwrap();
+    let mut per_file_error = None;
+    for remaining in [MAX_PROJECT_INPUT_BYTES as usize, small_source.len()] {
+        let mut state = ResolutionState {
+            module_bytes: WorkBudget::new(remaining),
+            modules: (0..MAX_REGISTRATION_MODULES - 1)
+                .map(|index| (PathBuf::from(format!("inspected-{index}")), None))
+                .collect(),
+            ..ResolutionState::default()
+        };
+        let error = load_module(&oversized, &mut state).unwrap_err();
+        assert!(error.is::<InputLimitExceeded>());
+        let message = error.to_string();
+        assert_eq!(
+            per_file_error.get_or_insert_with(|| message.clone()),
+            &message
+        );
+        assert_eq!(state.module_bytes.spent(), 0);
+        assert!(state.failed_modules.contains_key(&oversized));
+        let error = load_module(&small, &mut state).unwrap_err();
+        assert!(error.to_string().contains("module resolution limit"));
+    }
 
     let mut exact_byte_state = ResolutionState::default();
     exact_byte_state
@@ -1244,27 +1315,37 @@ fn framework_evidence_merges_by_contract_precedence() {
     }
 }
 
-/// Verify a kept module failure yields to the module count limit: once the graph holds the limit,
-/// a failed module reached again reports the limit, as a fresh load would.
+/// Counts each cached result against the module limit and replays its original outcome.
 #[test]
-fn kept_module_failures_report_the_module_limit_once_it_is_reached() {
+fn cached_module_outcomes_share_the_count_limit() {
     let directory = tempfile::tempdir().unwrap();
+    let valid = directory.path().join("valid.ts");
     let broken = directory.path().join("broken.ts");
-    fs::write(&broken, "export { Given from '@cucumber/cucumber';\n").unwrap();
-    let mut state = ResolutionState::default();
-    let first = load_module(&broken, &mut state).unwrap_err();
-    assert!(format!("{first:#}").contains("syntax errors"), "{first:#}");
-    for index in 0..MAX_REGISTRATION_MODULES {
-        let module = directory.path().join(format!("m{index}.ts"));
-        fs::write(&module, "").unwrap();
-        load_module(&module, &mut state).unwrap();
-    }
+    let other = directory.path().join("other.ts");
+    fs::write(&valid, "export { Given } from '@cucumber/cucumber';").unwrap();
+    fs::write(&broken, "export { Given from '@cucumber/cucumber';").unwrap();
+    fs::write(&other, "export { When } from '@cucumber/cucumber';").unwrap();
 
-    let again = load_module(&broken, &mut state).unwrap_err();
+    let mut state = ResolutionState::default();
+    for index in 0..MAX_REGISTRATION_MODULES - 2 {
+        state
+            .modules
+            .insert(PathBuf::from(format!("cached-{index}")), None);
+    }
+    let first = load_module(&valid, &mut state).unwrap().unwrap();
+    let first_failure = format!("{:#}", load_module(&broken, &mut state).unwrap_err());
+    assert!(first_failure.contains("syntax errors"), "{first_failure}");
+    let inspected_bytes = state.module_bytes.spent();
+
+    let refusal = load_module(&other, &mut state).unwrap_err();
     assert!(
-        format!("{again:#}").contains(&format!(
-            "{MAX_REGISTRATION_MODULES}-module resolution limit"
-        )),
-        "{again:#}"
+        format!("{refusal:#}").contains("module resolution limit"),
+        "{refusal:#}"
     );
+    assert_eq!(load_module(&valid, &mut state).unwrap().unwrap().0, first.0);
+    assert_eq!(
+        format!("{:#}", load_module(&broken, &mut state).unwrap_err()),
+        first_failure
+    );
+    assert_eq!(state.module_bytes.spent(), inspected_bytes);
 }

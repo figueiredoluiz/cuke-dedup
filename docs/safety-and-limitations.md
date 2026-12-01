@@ -94,15 +94,9 @@ JS/TS handler fingerprinting charges each registration for its handler syntax, b
 
 Changed-file mode counts both Git listings together, including repeated names and the full retained paths. Exceeding either limit stops the command with exit code 2 before reporting.
 
-Resolution confines imports and package targets to canonical analysis or package roots and shares
-cached work between importing files. A registration module, package manifest, importer's nearest
-project configuration or workspace scan that fails is reported again to each later importer
-without being read or scanned again or charged against the byte, file and mapping limits. A
-module path/depth state is charged only when an import resolves to a module whose exports are not
-cached at that depth. A failed module's exports are never cached, so each import of it charges a
-new state, and once the module limit is reached it reports that limit. A read error is not kept, and a failed base configuration reached
-through `extends` is loaded again from each configuration that extends it. Reaching the memoized
-module resolutions limit makes later imports resolve again. Those replays consume the same candidate allowance as new resolutions. Candidate probes count misses and include static project and package metadata lookups. A refused probe marks resolution incomplete while completed resolutions remain valid.
+Resolution confines imports and package targets to canonical analysis or package roots and shares cached work between importing files. Loaded registration modules and cached module failures each use one slot. At capacity, new paths receive the module-limit diagnostic and cached failures continue to report the original diagnostic. A source refused by the aggregate byte limit leaves its slot available for a smaller source. A module path/depth state is charged whenever exports must be resolved at that depth, including retries of cached module failures.
+
+Cached failures for package manifests, nearest project configurations, and workspace scans are replayed without charging their byte, file, or mapping allowances again. I/O errors propagate immediately. A failed base configuration reached through `extends` is loaded again from each configuration that extends it. Reaching the memoized module resolutions limit makes later imports resolve again. Those replays consume the same candidate allowance as new resolutions. Candidate probes count misses and include static project and package metadata lookups. A refused probe marks resolution incomplete while completed resolutions remain valid.
 
 Selected Ruby definition files are not charged against the Ruby load limit. A load that would
 exceed it is not followed, and later new loads are refused too: analysis is marked incomplete at
