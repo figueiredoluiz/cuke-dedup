@@ -14,7 +14,7 @@ use super::project_resolution::{
 };
 use crate::model::Framework;
 use crate::resource_limits::{
-    read_utf8, WorkBudget, MAX_PROJECT_INPUT_BYTES, MAX_REGISTRATION_MODULES,
+    read_utf8, InputLimitExceeded, WorkBudget, MAX_PROJECT_INPUT_BYTES, MAX_REGISTRATION_MODULES,
     MAX_REGISTRATION_MODULE_BYTES, MAX_REGISTRATION_RESOLUTION_STATES,
 };
 use crate::typescript::frameworks::{FRAMEWORK_CONTRACTS, PLAYWRIGHT_BDD};
@@ -58,13 +58,15 @@ struct ModuleFacts {
     exports_incomplete: bool,
 }
 
-/// Resolution caches and work. The module count is the cache's own size, so it needs no budget.
+/// Resolution caches and work. The module limit counts both stored load outcomes.
 struct ResolutionState {
     active: BTreeSet<PathBuf>,
     exports: BTreeMap<(PathBuf, usize), ResolvedExports>,
     modules: BTreeMap<PathBuf, Option<(usize, ModuleFacts)>>,
-    /// Modules that failed to load; kept apart so they do not count toward the module limit.
+    /// Static load failures, kept separately from the module slots used in depth evidence.
     failed_modules: BTreeMap<PathBuf, KeptFailure>,
+    /// Byte refusals are reusable but were never admitted as modules.
+    refused_module_bytes: BTreeSet<PathBuf>,
     module_bytes: WorkBudget,
     resolutions_started: WorkBudget,
 }
@@ -77,6 +79,7 @@ impl Default for ResolutionState {
             exports: BTreeMap::new(),
             modules: BTreeMap::new(),
             failed_modules: BTreeMap::new(),
+            refused_module_bytes: BTreeSet::new(),
             module_bytes: WorkBudget::new(MAX_REGISTRATION_MODULE_BYTES),
             resolutions_started: WorkBudget::new(MAX_REGISTRATION_RESOLUTION_STATES),
         }
@@ -376,18 +379,29 @@ fn load_module(path: &Path, state: &mut ResolutionState) -> Result<Option<(usize
     if let Some(module) = state.modules.get(path) {
         return Ok(module.clone());
     }
-    if state.modules.len() >= MAX_REGISTRATION_MODULES {
+    if let Some(failure) = state.failed_modules.get(path) {
+        return Err(failure.error());
+    }
+    if state.refused_module_bytes.contains(path) {
+        return Err(ModuleByteLimit(state.module_bytes.limit()).into());
+    }
+    if state
+        .modules
+        .len()
+        .saturating_add(state.failed_modules.len())
+        >= MAX_REGISTRATION_MODULES
+    {
         bail!(
             "registration module graph exceeds the {}-module resolution limit",
             MAX_REGISTRATION_MODULES
         );
     }
-    // After the count limit, so a failed module reached later reports the limit as before.
-    if let Some(failure) = state.failed_modules.get(path) {
-        return Err(failure.error());
-    }
     let module = read_module(path, state).inspect_err(|error| {
-        if let Some(failure) = KeptFailure::new(error) {
+        if error.is::<ModuleByteLimit>() {
+            if state.refused_module_bytes.len() < MAX_REGISTRATION_MODULES {
+                state.refused_module_bytes.insert(path.to_owned());
+            }
+        } else if let Some(failure) = KeptFailure::new(error) {
             state.failed_modules.insert(path.to_owned(), failure);
         }
     })?;
@@ -396,15 +410,40 @@ fn load_module(path: &Path, state: &mut ResolutionState) -> Result<Option<(usize
     Ok(module)
 }
 
+/// A source refused before its bytes were admitted to the registration module graph.
+#[derive(Debug)]
+struct ModuleByteLimit(usize);
+
+impl std::fmt::Display for ModuleByteLimit {
+    /// Reports the aggregate module-byte allowance.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "registration module graph exceeds the {}-byte aggregate resolution limit",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for ModuleByteLimit {}
+
 /// Reads module facts within the byte limit, rejecting syntax-recovered exports.
 fn read_module(path: &Path, state: &mut ResolutionState) -> Result<Option<ModuleFacts>> {
-    let source = read_utf8(path, "registration module", MAX_PROJECT_INPUT_BYTES)?;
-    if !state.module_bytes.admit(source.len()) {
-        bail!(
-            "registration module graph exceeds the {}-byte aggregate resolution limit",
-            state.module_bytes.limit()
-        );
-    }
+    let limit = MAX_PROJECT_INPUT_BYTES.min(state.module_bytes.remaining() as u64);
+    let source = read_utf8(path, "registration module", limit).map_err(|error| {
+        if limit == MAX_PROJECT_INPUT_BYTES {
+            return error;
+        }
+        match error.downcast::<InputLimitExceeded>() {
+            Ok(refusal) => refusal.for_limit(MAX_PROJECT_INPUT_BYTES).map_or_else(
+                || ModuleByteLimit(state.module_bytes.limit()).into(),
+                Into::into,
+            ),
+            Err(error) => error,
+        }
+    })?;
+    // The reader applies the remaining allowance before returning the source.
+    state.module_bytes.charge(source.len());
     let module = if let Some(tree) = parse_module(&source, path) {
         if tree.root_node().has_error() {
             bail!(

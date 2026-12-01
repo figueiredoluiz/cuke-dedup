@@ -4440,9 +4440,9 @@
     "src/typescript/module_resolver/tests.rs": {
       "tests": [
         {
-          "name": "kept_module_failures_report_the_module_limit_once_it_is_reached",
+          "name": "cached_module_outcomes_share_the_count_limit",
           "requiredStatus": "language-inapplicable",
-          "rationale": "JS/TS-only: CommonJS/ESM registration module resolution reports the module count limit before a kept module failure (`kept module failures report the module limit once it is reached`). Semantic residue: Ruby load failures are pinned by the `load-unresolved` group.",
+          "rationale": "JS/TS-only: admitted successes and kept failures share the module count limit. Kept syntax errors replay at capacity, and the limit applies to new paths. Semantic residue: Ruby load failures are pinned by the `load-unresolved` group.",
           "behaviorClass": "language-specific-api"
         },
         {
