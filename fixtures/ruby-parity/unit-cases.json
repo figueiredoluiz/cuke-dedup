@@ -1391,6 +1391,23 @@
     "src/analysis/usage/tests.rs": {
       "tests": [
         {
+          "name": "cucumber_parser_work_refusal_withholds_overlap_authority",
+          "requiredStatus": "engine-invariant",
+          "stage": "regex-compiler",
+          "rationale": "Adapter-independent stage `regex-compiler`: Matcher preparation withholds the compiled expression and overlap authority when the shared parser work limit is reached.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "invalid_nested_cucumber_expressions_withhold_matches_across_adapters",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "src/analysis/usage/tests.rs",
+            "name": "invalid_nested_cucumber_expressions_withhold_matches_across_adapters"
+          },
+          "rationale": "Actual Ruby, JavaScript, and TypeScript registrations produce one incomplete diagnostic for an invalid nested expression and an ambiguity finding for the two valid definitions.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
           "name": "retained_output_unused_findings_stop_at_either_limit",
           "requiredStatus": "rust-evidence",
           "evidenceTest": {
@@ -3692,6 +3709,34 @@
     },
     "src/resource_limits/tests.rs": {
       "tests": [
+        {
+          "name": "cucumber_expression_admits_estimated_parse_work",
+          "requiredStatus": "engine-invariant",
+          "stage": "regex-compiler",
+          "rationale": "Adapter-independent stage `regex-compiler`: The shared parser charges repeated lookahead at the tested admission boundary, including escaped tokens and text around parameters.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "cucumber_expression_rejects_work_above_the_limit",
+          "requiredStatus": "engine-invariant",
+          "stage": "regex-compiler",
+          "rationale": "Adapter-independent stage `regex-compiler`: An expression exceeding the per-matcher parser work limit yields a resource refusal.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "cucumber_expression_preserves_dangling_optional_fallback",
+          "requiredStatus": "engine-invariant",
+          "stage": "regex-compiler",
+          "rationale": "Adapter-independent stage `regex-compiler`: A dangling optional marker can reach the existing literal fallback. A closed nested group or nested parameter is rejected before parsing.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "cucumber_expression_rejects_nesting_before_parsing",
+          "requiredStatus": "engine-invariant",
+          "stage": "regex-compiler",
+          "rationale": "Adapter-independent stage `regex-compiler`: The parser guard rejects nested groups and preserves escaped delimiters and adjacent valid groups.",
+          "behaviorClass": "shared-engine-invariant"
+        },
         {
           "name": "bounded_reader_accepts_exact_limit_and_rejects_next_byte",
           "requiredStatus": "engine-invariant",
