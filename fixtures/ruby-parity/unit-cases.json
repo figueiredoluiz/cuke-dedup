@@ -2384,6 +2384,17 @@
         }
       ]
     },
+    "src/discovery/ignore_rules/tests.rs": {
+      "tests": [
+        {
+          "name": "malformed_utf8_ignore_lines_match_the_crate_parser",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Discovery compares valid rules surrounding malformed UTF-8 and the resulting diagnostic flags with the upstream ignore parser.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/discovery/tests/ignore_files.rs": {
       "tests": [
         {

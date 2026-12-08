@@ -1,5 +1,5 @@
 //! Ignore files loaded by discovery instead of the `ignore` crate's walker, so a file located
-//! under the root is read only through [`Contained`]. Matching follows `ignore` 0.4.34 as
+//! under the root is read only through [`Contained`]. Matching follows `ignore` 0.4.35 as
 //! discovery configured it (standard filters, `.cuke-dedupignore`, `require_git(false)`):
 //!
 //! - per directory level, `.cuke-dedupignore` > `.ignore` > `.gitignore` > git exclude, each class
@@ -122,32 +122,25 @@ fn lexical_absolute(path: &Path) -> PathBuf {
 }
 
 /// Builds a matcher rooted at `dir` from `bytes` read from `path`, reading lines like
-/// `BufRead::lines`: a first-line BOM trimmed, stopping at the first non-UTF-8 line, skipping bad
-/// globs. Records whether the file's errors would surface: any glob error, or more than one error.
+/// `BufRead::lines`, trimming a first-line BOM and skipping invalid UTF-8 lines and globs.
+/// Records whether the file's errors would surface: any glob error, or more than one error.
 fn matcher(dir: &Path, path: &Path, bytes: &[u8], surfaced: &mut Surfaced) -> Gitignore {
     let mut builder = GitignoreBuilder::new(dir);
     let (mut glob_errors, mut io_errors) = (0usize, 0usize);
-    let mut rest = bytes;
-    let mut first = true;
-    while !rest.is_empty() {
-        let (line, next) = match rest.iter().position(|&byte| byte == b'\n') {
-            Some(end) => {
-                let line = &rest[..end];
-                (line.strip_suffix(b"\r").unwrap_or(line), &rest[end + 1..])
-            }
-            None => (rest, &rest[rest.len()..]),
+    for (index, line) in bytes.split_inclusive(|&byte| byte == b'\n').enumerate() {
+        let line = match line.strip_suffix(b"\n") {
+            Some(line) => line.strip_suffix(b"\r").unwrap_or(line),
+            None => line,
         };
-        rest = next;
         let Ok(line) = std::str::from_utf8(line) else {
             io_errors += 1;
-            break;
+            continue;
         };
-        let line = if first {
+        let line = if index == 0 {
             line.trim_start_matches('\u{feff}')
         } else {
             line
         };
-        first = false;
         if builder.add_line(Some(path.to_owned()), line).is_err() {
             glob_errors += 1;
         }
@@ -369,3 +362,6 @@ fn is_hidden(entry: &DirEntry) -> bool {
     }
     entry.file_name().as_encoded_bytes().starts_with(b".")
 }
+
+#[cfg(test)]
+mod tests;

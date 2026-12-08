@@ -164,10 +164,10 @@ fn ignore_files_match_the_crate_walker() {
 
 /// Fixed controls the generator might reach rarely: a nested whitelist reopening a file a parent
 /// level ignores, a deeper `.gitignore` losing to a shallower `.cuke-dedupignore`, and an
-/// ancestor `.gitignore`.
+/// ancestor `.gitignore`. Also covers valid patterns after malformed lines at both levels.
 #[test]
 fn ignore_precedence_controls_match_the_crate_walker() {
-    let cases: [(&[FileCase], &[IgnoreCase]); 5] = [
+    let cases: [(&[FileCase], &[IgnoreCase]); 7] = [
         (
             &[(1, 0), (2, 0)],
             &[(0, 0, vec![7], false), (1, 0, vec![1], false)],
@@ -177,6 +177,8 @@ fn ignore_precedence_controls_match_the_crate_walker() {
         // An invalid glob above the root is one walk error; under the root it is dropped.
         (&[(0, 0), (0, 2)], &[(PARENT, 0, vec![15, 0], false)]),
         (&[(0, 0), (0, 2)], &[(0, 0, vec![15, 0], false)]),
+        (&[(0, 0), (0, 2)], &[(0, 0, vec![17, 0], false)]),
+        (&[(0, 0), (0, 2)], &[(PARENT, 0, vec![17, 0, 17], true)]),
     ];
     for (files, ignores) in cases {
         let outer = tempfile::tempdir().unwrap();
