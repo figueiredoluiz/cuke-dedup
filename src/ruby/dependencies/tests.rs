@@ -1674,10 +1674,7 @@ fn configured_alias_hops_count_toward_the_lookup_limit() {
     std::os::unix::fs::symlink(external.path(), holder.path().join("alias")).unwrap();
     std::fs::write(
         root.join("cuke.json"),
-        format!(
-            r#"{{"rubyLoadPaths":["{}"]}}"#,
-            holder.path().join("alias").display()
-        ),
+        serde_json::json!({"rubyLoadPaths": [holder.path().join("alias")]}).to_string(),
     )
     .unwrap();
     std::fs::write(
@@ -1951,10 +1948,7 @@ fn canonical_load_root_spelling_charges_no_alias_hops() {
     std::os::unix::fs::symlink(external.path(), holder.path().join("alias")).unwrap();
     std::fs::write(
         root.join("cuke.json"),
-        format!(
-            r#"{{"rubyLoadPaths":["{}"]}}"#,
-            holder.path().join("alias").display()
-        ),
+        serde_json::json!({"rubyLoadPaths": [holder.path().join("alias")]}).to_string(),
     )
     .unwrap();
     std::fs::write(

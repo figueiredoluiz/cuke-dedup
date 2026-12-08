@@ -11908,7 +11908,9 @@ fn ruby_unresolved_load_marks_the_whole_run_incomplete() {
 }
 
 /// A Ruby load target the filesystem refuses to read is an operational failure naming the file,
-/// not an unresolved-load warning; the readable target is the passing control.
+/// not an unresolved-load warning; the readable target is the passing control. Only Linux offers
+/// a read-free open mode (O_PATH) to admit the unreadable spelling: elsewhere the request stays
+/// an unresolved dependency, the same outcome Ruby's own probe produces.
 #[cfg(unix)]
 #[test]
 fn ruby_unreadable_load_targets_remain_operational_failures() {
@@ -11939,6 +11941,13 @@ fn ruby_unreadable_load_targets_remain_operational_failures() {
             .output()
             .unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
+        // Without a read-free open mode the unreadable spelling cannot be admitted, so the
+        // dependency stays unresolved instead of reaching extraction's read.
+        if mode == 0 && !cfg!(target_os = "linux") {
+            assert_eq!(output.status.code(), Some(0), "{stderr}");
+            assert!(stderr.contains("dependency is unresolved"), "{stderr}");
+            continue;
+        }
         assert_eq!(output.status.code(), Some(code), "{stderr}");
         let failed = stderr
             .lines()
@@ -13201,7 +13210,7 @@ fn configured_load_root_aliases_admit_explicit_loads() {
     .unwrap();
     fs::write(
         root.path().join(".cuke-dedup.json"),
-        format!(r#"{{"rubyLoadPaths":["{}"]}}"#, alias_spelling.display()),
+        serde_json::json!({"rubyLoadPaths": [alias_spelling]}).to_string(),
     )
     .unwrap();
     let rows =
@@ -13233,11 +13242,11 @@ fn provider_aliases_resolve_through_configured_root_aliases() {
     .unwrap();
     fs::write(
         root.path().join(".cuke-dedup.json"),
-        format!(
-            r#"{{"rubyLoadPaths":["{}"],"assertionModules":["{}/provider"]}}"#,
-            alias.display(),
-            alias.display()
-        ),
+        serde_json::json!({
+            "rubyLoadPaths": [alias],
+            "assertionModules": [format!("{}/provider", alias.display())]
+        })
+        .to_string(),
     )
     .unwrap();
     let rows =
@@ -13276,7 +13285,8 @@ fn provider_aliases_resolve_through_the_project_alias() {
     .unwrap();
     fs::write(
         root.path().join(".cuke-dedup.json"),
-        format!(r#"{{"assertionModules":["{}/provider"]}}"#, alias.display()),
+        serde_json::json!({"assertionModules": [format!("{}/provider", alias.display())]})
+            .to_string(),
     )
     .unwrap();
     let rows = records(run_project(&alias, "steps.rb", &[]).stdout);

@@ -199,47 +199,36 @@ impl<'a> InputRoots<'a> {
         } else {
             SOURCE_LINKS
         };
-        // macOS resolves /tmp, /var and /etc through system aliases on every spelling, so a
-        // matching prefix always spends that link whether it names the project or a library.
-        #[cfg(target_os = "macos")]
-        let system_alias = access != Access::Git
-            && [b"/tmp/", b"/var/", b"/etc/"].iter().any(|prefix| {
-                normalized
-                    .as_os_str()
-                    .as_encoded_bytes()
-                    .starts_with(*prefix)
-            });
-        #[cfg(not(target_os = "macos"))]
-        let system_alias = false;
         // A configured load root's verified alias binds deeper than the project prefix, so a
         // request spelled through an intermediate symlink still lands in the authorized root.
+        // macOS system aliases stay uncharged here: every temporary or administrator path rides
+        // /var, and charging it would mark plain library loads as behind links, disabling the
+        // direct unreadable spelling's operational-failure admission.
         for (index, root) in self.libraries.iter().enumerate() {
-            // A canonical match only pays the platform system alias; the alias spelling also
-            // charges its own hops.
+            // A canonical match costs nothing; only the alias spelling charges its hops.
             if let Some(relative) = normalized_checkout_prefixes(root, None, &normalized) {
-                return Ok((root, relative, usize::from(system_alias)));
+                return Ok((root, relative, 0));
             }
             if let Some(Some(alias)) = self.library_aliases.get(index) {
                 if let Some(relative) = normalized_checkout_prefixes(root, Some(alias), &normalized)
                 {
-                    let hops = platform::alias_hops(alias, limit)
-                        .ok_or(OutsideRoots)?
-                        .max(usize::from(system_alias));
+                    let hops = platform::alias_hops(alias, limit).ok_or(OutsideRoots)?;
                     return Ok((root, relative, hops));
                 }
             }
         }
-        // A canonical project prefix costs no hops; only a verified alias spelling does.
+        // A canonical project prefix costs no hops; only a verified alias spelling does. macOS
+        // system aliases (/tmp, /var, /etc) stay uncharged: the alias is a fixed mount spelling,
+        // not an operator indirection, and charging it would mark every temporary-directory
+        // request as behind links, disabling the direct unreadable spelling's admission.
         if let Some(relative) = normalized_checkout_prefixes(self.project, None, &normalized) {
-            return Ok((self.project, relative, usize::from(system_alias)));
+            return Ok((self.project, relative, 0));
         }
         if let Some(alias) = self.alias {
             if let Some(relative) =
                 normalized_checkout_prefixes(self.project, Some(alias), &normalized)
             {
-                let hops = platform::alias_hops(alias, limit)
-                    .ok_or(OutsideRoots)?
-                    .max(usize::from(system_alias));
+                let hops = platform::alias_hops(alias, limit).ok_or(OutsideRoots)?;
                 return Ok((self.project, relative, hops));
             }
         }
