@@ -234,6 +234,9 @@ pub struct Config {
     /// Original project root when a reference snapshot supplies the analysis root.
     #[serde(skip)]
     reference_source_root: Option<PathBuf>,
+    /// The operator-supplied analysis root spelling before canonicalization.
+    #[serde(skip)]
+    requested_root: Option<PathBuf>,
     /// Globs selecting definition sources, or an empty list for automatic discovery.
     pub definitions: Vec<String>,
     /// Globs selecting classic Gherkin or Gherkin Markdown feature files.
@@ -309,13 +312,19 @@ impl Config {
     /// Uses the current policy with a historical source root.
     pub(crate) fn with_reference_root(&self, root: PathBuf) -> Self {
         let mut config = self.clone();
-        config.reference_source_root = Some(std::mem::replace(&mut config.root, root));
+        config.reference_source_root = Some(std::mem::replace(&mut config.root, root.clone()));
+        config.requested_root = Some(root);
         config
     }
 
     /// The original project root when analyzing a reference snapshot.
     pub(crate) fn reference_source_root(&self) -> Option<&Path> {
         self.reference_source_root.as_deref()
+    }
+
+    /// The requested analysis root spelling that canonicalized to the selected root.
+    pub(crate) fn requested_root(&self) -> Option<&Path> {
+        self.requested_root.as_deref()
     }
 
     /// Whether the operator explicitly selected the configuration source.
@@ -377,8 +386,13 @@ impl Config {
         adapters: AdapterRegistry,
         enable_mixed: bool,
     ) -> Result<Self> {
-        let root = canonical_platform_path(root)
-            .with_context(|| format!("cannot access target directory {}", root.display()))?;
+        let requested_root = root.to_owned();
+        let root = canonical_platform_path(root).with_context(|| {
+            format!(
+                "cannot access target directory {}",
+                requested_root.display()
+            )
+        })?;
         if !root.is_dir() {
             bail!("target {} is not a directory", root.display());
         }
@@ -435,6 +449,7 @@ impl Config {
         let mut config = Self::defaults(root, adapters);
         config.explicit_config_file = explicit_config_file;
         config.config_warnings = config_warnings;
+        config.requested_root = Some(requested_root);
         if !has_explicit_features {
             if enable_mixed {
                 config.mixed_feature_selection = MixedFeatureSelection::Unproven;
@@ -536,6 +551,7 @@ impl Config {
             adapters,
             root,
             reference_source_root: None,
+            requested_root: None,
             definitions: Vec::new(),
             features: vec!["**/*.{feature,feature.md}".to_owned()],
             feature_pattern_origin: "built-in defaults".to_owned(),
@@ -983,6 +999,12 @@ pub(crate) fn plain_chars(name: &std::ffi::OsStr) -> bool {
 /// the remaining characters.
 #[cfg(any(windows, test))]
 pub(crate) fn plain_name(name: &std::ffi::OsStr) -> bool {
+    file_component_name(name, false)
+}
+
+/// Checks a single Windows file component under ordinary or extended-length path semantics.
+#[cfg(any(windows, test))]
+pub(crate) fn file_component_name(name: &std::ffi::OsStr, verbatim: bool) -> bool {
     // Reserved names from "Naming Files, Paths, and Namespaces", and the console handles from
     // "CreateFileW".
     const RESERVED: [&[u8]; 32] = [
@@ -1028,7 +1050,9 @@ pub(crate) fn plain_name(name: &std::ffi::OsStr) -> bool {
     let device = RESERVED
         .iter()
         .any(|reserved| stem.eq_ignore_ascii_case(reserved));
-    !bytes.ends_with(b".") && !bytes.ends_with(b" ") && !bytes.contains(&b'/') && !device
+    (verbatim || (!bytes.ends_with(b".") && !bytes.ends_with(b" ")))
+        && !bytes.contains(&b'/')
+        && !device
 }
 
 /// `path` canonicalized and normalized like `Config::root`, so paths reached through the
