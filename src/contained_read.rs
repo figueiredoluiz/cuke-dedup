@@ -4,6 +4,8 @@
 //! under the canonical root, and the same file as that path. No byte is read before the check
 //! passes. The pathname checks assume no concurrent link changes under the root.
 
+pub(crate) mod input;
+
 use crate::config::canonical_platform_path;
 use crate::resource_limits::read_file_bytes;
 use anyhow::{Context, Result};

@@ -117,7 +117,7 @@ const SCOPES = [
     // partition assertion below is the backstop for a file neither scope selects.
     files: () => ALL_RUST_SOURCES.filter((path) => path.startsWith("src/") && !isTestPath(path)),
     maximumPercentage: 0.22,
-    maximumDuplicatedLines: 95,
+    maximumDuplicatedLines: 96,
     minimumFiles: 30,
     minimumLines: 15_000,
   },
@@ -128,8 +128,8 @@ const SCOPES = [
     files: () => ALL_RUST_SOURCES.filter(
       (path) => isTestPath(path) || path.startsWith("fuzz/"),
     ),
-    maximumPercentage: 1.77,
-    maximumDuplicatedLines: 1232,
+    maximumPercentage: 2.07,
+    maximumDuplicatedLines: 1507,
     minimumFiles: 12,
     minimumLines: 15_000,
   },

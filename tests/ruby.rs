@@ -6251,6 +6251,20 @@ fn ruby_assertion_module_paths_match_resolved_load_targets() {
             true,
         ),
         (
+            "require_relative '~local/assertions'",
+            "~local/assertions.rb",
+            "'ready'",
+            "'ready'",
+            true,
+        ),
+        (
+            "require_relative '~local/assertions'",
+            "~local/assertions.rb",
+            "UNKNOWN",
+            "UNKNOWN",
+            false,
+        ),
+        (
             "require_relative 'lib/assertions'",
             "lib/assertions",
             "'ready'",
@@ -6259,10 +6273,16 @@ fn ruby_assertion_module_paths_match_resolved_load_targets() {
         ),
     ] {
         let root = tempfile::tempdir().unwrap();
-        fs::create_dir(root.path().join("lib")).unwrap();
-        fs::write(root.path().join("lib/assertions.rb"), ASSERTION_PROVIDER).unwrap();
+        let directory = if load.contains("~local/") {
+            "~local"
+        } else {
+            "lib"
+        };
+        let library = root.path().join(directory);
+        fs::create_dir(&library).unwrap();
+        fs::write(library.join("assertions.rb"), ASSERTION_PROVIDER).unwrap();
         fs::write(
-            root.path().join("lib/other.rb"),
+            library.join("other.rb"),
             "module Other; def self.expect(actual); actual; end; end",
         )
         .unwrap();
@@ -6273,7 +6293,7 @@ fn ruby_assertion_module_paths_match_resolved_load_targets() {
         fs::write(
             root.path().join(".cuke-dedup.json"),
             serde_json::json!({
-                "rubyLoadPaths": ["lib"],
+                "rubyLoadPaths": [directory],
                 "assertionModules": [configured],
                 "rules": { "unused-definition": "off" }
             })
@@ -11888,7 +11908,9 @@ fn ruby_unresolved_load_marks_the_whole_run_incomplete() {
 }
 
 /// A Ruby load target the filesystem refuses to read is an operational failure naming the file,
-/// not an unresolved-load warning; the readable target is the passing control.
+/// not an unresolved-load warning; the readable target is the passing control. Only Linux offers
+/// a read-free open mode (O_PATH) to admit the unreadable spelling: elsewhere the request stays
+/// an unresolved dependency, the same outcome Ruby's own probe produces.
 #[cfg(unix)]
 #[test]
 fn ruby_unreadable_load_targets_remain_operational_failures() {
@@ -11919,6 +11941,13 @@ fn ruby_unreadable_load_targets_remain_operational_failures() {
             .output()
             .unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
+        // Without a read-free open mode the unreadable spelling cannot be admitted, so the
+        // dependency stays unresolved instead of reaching extraction's read.
+        if mode == 0 && !cfg!(target_os = "linux") {
+            assert_eq!(output.status.code(), Some(0), "{stderr}");
+            assert!(stderr.contains("dependency is unresolved"), "{stderr}");
+            continue;
+        }
         assert_eq!(output.status.code(), Some(code), "{stderr}");
         let failed = stderr
             .lines()
@@ -13117,4 +13146,160 @@ fn ruby_unparseable_sources_are_tolerated_reported_and_gated_by_flags() {
         .assert()
         .code(2)
         .stderr(predicate::str::contains("incomplete"));
+}
+
+/// A project-relative provider through an authorized symlinked load directory keeps its alias.
+#[cfg(unix)]
+#[test]
+fn provider_aliases_match_through_authorized_load_roots() {
+    let root = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    fs::write(external.path().join("provider.rb"), ASSERTION_PROVIDER).unwrap();
+    std::os::unix::fs::symlink(external.path(), root.path().join("link")).unwrap();
+    fs::write(
+        root.path().join("steps.rb"),
+        "require 'provider'\nGiven('one') { Assertions.expect(page).to_be(UNKNOWN) }\nThen('two') { Assertions.expect(page).to_be(UNKNOWN) }",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(".cuke-dedup.json"),
+        r#"{"rubyLoadPaths":["link"],"assertionModules":["link/provider"]}"#,
+    )
+    .unwrap();
+    let rows =
+        records(run_project(root.path(), "steps.rb", &["--config", ".cuke-dedup.json"]).stdout);
+    let summary = rows
+        .iter()
+        .find(|row| row["type"] == "summary")
+        .expect("the run must produce a summary record");
+    assert_eq!(
+        summary["corpus"]["definitionFiles"], 2,
+        "the run must analyze the steps and the resolved provider: {summary}"
+    );
+    // With the alias trusted, an unknown provider value withholds the duplicate-handler finding;
+    // without the alias the calls stay ordinary and their identical shape reports one.
+    assert!(
+        !rows.iter().any(|row| row["rule"] == "duplicate-handler"),
+        "the trusted provider must withhold the unknown-value finding: {rows:?}"
+    );
+}
+
+/// An explicit load through an explicitly configured external load-root alias resolves.
+#[cfg(unix)]
+#[test]
+fn configured_load_root_aliases_admit_explicit_loads() {
+    let root = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    fs::write(
+        external.path().join("helper.rb"),
+        "module Assertions; def self.expect(actual); actual; end; end\n",
+    )
+    .unwrap();
+    // The configured spelling lives outside the project and outside the canonical directory, so
+    // only its retained alias spelling can admit a require written through it.
+    let holder = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(external.path(), holder.path().join("alias")).unwrap();
+    let alias_spelling = holder.path().join("alias");
+    fs::write(
+        root.path().join("steps.rb"),
+        format!(
+            "require '{}/alias/helper'\nGiven('one') {{ Assertions.expect(page).to_be('dark') }}",
+            holder.path().display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(".cuke-dedup.json"),
+        serde_json::json!({"rubyLoadPaths": [alias_spelling]}).to_string(),
+    )
+    .unwrap();
+    let rows =
+        records(run_project(root.path(), "steps.rb", &["--config", ".cuke-dedup.json"]).stdout);
+    let summary = rows
+        .iter()
+        .find(|row| row["type"] == "summary")
+        .expect("a summary record");
+    assert_eq!(
+        summary["corpus"]["definitionFiles"], 2,
+        "the helper behind the configured alias spelling must be admitted: {summary}"
+    );
+}
+
+/// A provider named through a configured external alias spelling keeps its assertion trust.
+#[cfg(unix)]
+#[test]
+fn provider_aliases_resolve_through_configured_root_aliases() {
+    let root = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    fs::write(external.path().join("provider.rb"), ASSERTION_PROVIDER).unwrap();
+    let holder = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(external.path(), holder.path().join("alias")).unwrap();
+    let alias = holder.path().join("alias");
+    fs::write(
+        root.path().join("steps.rb"),
+        "require 'provider'\nGiven('one') { Assertions.expect(page).to_be(UNKNOWN) }\nThen('two') { Assertions.expect(page).to_be(UNKNOWN) }",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(".cuke-dedup.json"),
+        serde_json::json!({
+            "rubyLoadPaths": [alias],
+            "assertionModules": [format!("{}/provider", alias.display())]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rows =
+        records(run_project(root.path(), "steps.rb", &["--config", ".cuke-dedup.json"]).stdout);
+    let summary = rows
+        .iter()
+        .find(|row| row["type"] == "summary")
+        .expect("the run must produce a summary record");
+    assert_eq!(
+        summary["corpus"]["definitionFiles"], 2,
+        "the run must analyze the steps and the resolved provider: {summary}"
+    );
+    // With the alias trusted, an unknown provider value withholds the duplicate-handler finding;
+    // without it the calls stay ordinary and their identical shape reports one.
+    assert!(
+        !rows.iter().any(|row| row["rule"] == "duplicate-handler"),
+        "the provider named through the configured alias must be trusted: {rows:?}"
+    );
+}
+
+/// A provider named through the operator-selected project alias keeps its assertion trust.
+#[cfg(unix)]
+#[test]
+fn provider_aliases_resolve_through_the_project_alias() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("provider.rb"), ASSERTION_PROVIDER).unwrap();
+    // The operator selects the project through a directory symlink and spells the configured
+    // provider through that same alias.
+    let holder = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(root.path(), holder.path().join("project")).unwrap();
+    let alias = holder.path().join("project");
+    fs::write(
+        root.path().join("steps.rb"),
+        "require_relative 'provider'\nGiven('one') { Assertions.expect(page).to_be(UNKNOWN) }\nThen('two') { Assertions.expect(page).to_be(UNKNOWN) }",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(".cuke-dedup.json"),
+        serde_json::json!({"assertionModules": [format!("{}/provider", alias.display())]})
+            .to_string(),
+    )
+    .unwrap();
+    let rows = records(run_project(&alias, "steps.rb", &[]).stdout);
+    let summary = rows
+        .iter()
+        .find(|row| row["type"] == "summary")
+        .expect("the run must produce a summary record");
+    assert_eq!(
+        summary["corpus"]["definitionFiles"], 2,
+        "the run must analyze the steps and the resolved provider: {summary}"
+    );
+    assert!(
+        !rows.iter().any(|row| row["rule"] == "duplicate-handler"),
+        "the provider named through the project alias must be trusted: {rows:?}"
+    );
 }

@@ -2,17 +2,22 @@
 
 use super::{descendants, literal_string, syntax_error, text};
 use crate::config::{canonical_platform_path, normalize_platform_path, Config};
+use crate::contained_read::input::{
+    trusted_checkout_alias, InputRoots, OutsideRoots, ParentUnavailable, UnsupportedLink,
+};
 use crate::discovery::DiscoveredFiles;
 use crate::discovery::ExcludeSet;
 use crate::resource_limits::{
-    dependency_file_exists, known_input_limit_exceeded, read_utf8, WorkBudget,
+    charge_dependency_probe, known_input_limit_exceeded, read_utf8, WorkBudget,
     MAX_DEPENDENCY_CANDIDATE_PROBES, MAX_PROJECT_INPUT_BYTES, MAX_REGISTRATION_MODULES,
     MAX_REGISTRATION_MODULE_BYTES,
 };
 use crate::source_adapter::columns::ColumnIndex;
 use crate::source_adapter::{DependencyGap, SourceDependency, SourceFile};
 use std::collections::{BTreeSet, VecDeque};
+use std::io;
 use std::path::{Component, Path, PathBuf};
+use tree_sitter::Node;
 
 /// Resolves the Ruby source graph from the selected files into discovery's edges and gaps.
 pub(crate) fn resolve(config: &Config, excludes: &ExcludeSet, files: &mut DiscoveredFiles) {
@@ -186,6 +191,43 @@ fn project_relative_spelling<'a>(path: &'a Path, original: &Path) -> Option<&'a 
     })
 }
 
+/// Resolves each configured load directory to its canonical form with the verified configured
+/// spelling that names it, so explicit loads and provider aliases written through that spelling
+/// resolve without admitting aliases supplied only by source requests.
+fn load_root_pairs(config: &Config) -> anyhow::Result<Vec<(PathBuf, Option<PathBuf>)>> {
+    let configured = super::config::load_paths(config);
+    let mut pairs = Vec::with_capacity(configured.len());
+    for spelling in &configured {
+        let canonical = resolve_load_path(config, spelling)?;
+        let alias = trusted_checkout_alias(
+            &normalize_platform_path(
+                std::path::absolute(config.root.join(spelling)).map_err(anyhow::Error::new)?,
+            ),
+            &canonical,
+            &canonical,
+        );
+        pairs.push((canonical, alias));
+    }
+    Ok(pairs)
+}
+
+/// Resolves the configured load directories with discovery's authorization rules, so sessions
+/// admit the same additional input directories as the dependency walk.
+pub(super) fn authorized_load_roots(config: &Config) -> Vec<(PathBuf, Option<PathBuf>)> {
+    let root = config.root.clone();
+    // fail-closed: a session that cannot resolve load roots keeps only the configured names.
+    let Ok(pairs) = load_root_pairs(config) else {
+        return Vec::new();
+    };
+    let authorized =
+        config.has_explicit_config_file() || pairs.iter().all(|(path, _)| path.starts_with(&root));
+    if authorized && pairs.iter().all(|(path, _)| path.is_dir()) {
+        pairs
+    } else {
+        Vec::new()
+    }
+}
+
 /// Walks the Ruby source graph from the selected files, recording each followed top-level load
 /// as an edge and each load refused by the expansion `budget` as a gap.
 fn resolve_graph(
@@ -196,10 +238,12 @@ fn resolve_graph(
     candidate_limit: usize,
 ) -> anyhow::Result<()> {
     let root = config.root.clone();
-    let load_paths = super::config::load_paths(config)
-        .iter()
-        .map(|path| resolve_load_path(config, path))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut load_paths = Vec::new();
+    let mut load_aliases = Vec::new();
+    for (canonical, alias) in load_root_pairs(config)? {
+        load_paths.push(canonical);
+        load_aliases.push(alias);
+    }
     anyhow::ensure!(
         config.has_explicit_config_file() || load_paths.iter().all(|path| path.starts_with(&root)),
         "external Ruby load paths require an explicitly selected configuration file (--config)"
@@ -208,6 +252,13 @@ fn resolve_graph(
         load_paths.iter().all(|p| p.is_dir()),
         "rubyLoadPaths must contain source directories"
     );
+    let project_base = std::slice::from_ref(&root);
+    // The operator may select the project through a directory symlink; explicit loads spelled
+    // through that same alias must keep resolving without admitting arbitrary request prefixes.
+    let alias = config
+        .requested_root()
+        .and_then(|requested| trusted_checkout_alias(requested, &root, &root));
+    let roots = source_roots(&root, alias.as_deref(), &load_paths, &load_aliases);
     let mut queue: VecDeque<_> = files
         .definitions
         .iter()
@@ -256,47 +307,44 @@ fn resolve_graph(
         // lands on the load that crossed the limit.
         let mut cursor = program.walk();
         let statements: Vec<_> = program.named_children(&mut cursor).collect();
+        let caller = std::cell::OnceCell::new();
         for node in statements {
-            if node.kind() != "call" || node.child_by_field_name("receiver").is_some() {
+            let Some((method, request)) = static_load_request(node, &source) else {
                 continue;
+            };
+            if method == "require" && request.starts_with('~') {
+                continue; // fail-closed: ordinary require expands the runtime user's home.
             }
-            let Some(method) = node.child_by_field_name("method").map(|n| text(n, &source)) else {
-                continue;
-            };
-            if !matches!(method, "require" | "require_relative") {
-                continue;
-            }
-            let Some(args) = node
-                .child_by_field_name("arguments")
-                .filter(|a| a.named_child_count() == 1)
-            else {
-                continue;
-            };
-            let Some(argument) = args.named_child(0).filter(|a| a.kind() == "string") else {
-                continue;
-            };
-            if descendants(argument)
-                .iter()
-                .any(|n| n.kind() == "interpolation")
-            {
-                continue;
-            }
-            let Some(request) = literal_string(text(argument, &source)) else {
-                continue;
-            };
-            let parent;
-            let bases = if method == "require_relative" {
-                parent = file.path.parent().unwrap_or(&root).to_owned();
-                std::slice::from_ref(&parent)
-            } else if request.starts_with("./")
-                || request.starts_with("../")
-                || Path::new(&request).is_absolute()
-            {
-                std::slice::from_ref(&root)
+            let resolved = if method == "require_relative" {
+                // fail-closed: Ruby anchors the request to the actual caller's path.
+                caller
+                    .get_or_init(|| canonical_platform_path(&file.path).ok())
+                    .as_deref()
+                    .map_or(Ok(None), |source| {
+                        relative_load_path(roots, source, &request, &mut probes)?.map_or(
+                            Ok(None),
+                            |candidate| {
+                                let suffix =
+                                    feature_suffix(candidate.as_os_str().as_encoded_bytes());
+                                find_request_target(
+                                    roots,
+                                    suffix,
+                                    std::iter::once(Some(candidate)),
+                                    true,
+                                    &mut probes,
+                                )
+                            },
+                        )
+                    })
             } else {
-                &load_paths
+                let bases = if explicit_load_path(&request) {
+                    project_base
+                } else {
+                    &load_paths
+                };
+                request_target(roots, bases, &request, &mut probes)
             };
-            let target = match request_target(bases, &request, &mut probes) {
+            let target = match within_roots(resolved) {
                 Ok(Some(target)) => target,
                 Ok(None) => continue,
                 Err(error) => {
@@ -362,58 +410,513 @@ fn resolve_graph(
     Ok(())
 }
 
+/// Uses the admitted load directories with the sharing flags of the native Ruby loader.
+fn source_roots<'a>(
+    project: &'a Path,
+    alias: Option<&'a Path>,
+    libraries: &'a [PathBuf],
+    library_aliases: &'a [Option<PathBuf>],
+) -> InputRoots<'a> {
+    let roots = InputRoots::new(project, libraries);
+    #[cfg(windows)]
+    let roots = {
+        use winsafe::co::FILE_SHARE;
+        roots.with_read_sharing((FILE_SHARE::READ | FILE_SHARE::WRITE).raw())
+    };
+    let roots = roots.with_library_aliases(library_aliases);
+    let roots = if let Some(alias) = alias {
+        roots.with_project_alias(alias)
+    } else {
+        roots
+    };
+    roots
+}
+
+/// Selects the literal loading request understood by Ruby dependency discovery.
+pub(super) fn static_load_request(node: Node<'_>, source: &str) -> Option<(&'static str, String)> {
+    if node.kind() != "call" || node.child_by_field_name("receiver").is_some() {
+        return None;
+    }
+    let method = match text(node.child_by_field_name("method")?, source) {
+        "require" => "require",
+        "require_relative" => "require_relative",
+        _ => return None, // fail-closed: discovery does not follow other loaders.
+    };
+    let args = node
+        .child_by_field_name("arguments")
+        .filter(|args| args.named_child_count() == 1)?;
+    let argument = args.named_child(0).filter(|arg| arg.kind() == "string")?;
+    if descendants(argument)
+        .iter()
+        .any(|node| node.kind() == "interpolation")
+    {
+        return None;
+    }
+    let path = literal_string(text(argument, source))?;
+    (!path.contains('\0')).then_some((method, path))
+}
+
 /// Suffixes Ruby treats as native libraries: `.so`, `.o` and `.dll` map to the platform's library
 /// suffix, and `.bundle` is that suffix on macOS.
 const NATIVE_SUFFIXES: [&str; 4] = ["so", "o", "dll", "bundle"];
 
-/// The Ruby source that `request` loads from the first of `bases` holding it, as Ruby resolves
-/// `require`/`require_relative`. A `.rb` request loads as written and every other request with
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeatureSuffix {
+    Ruby,
+    Native,
+    Other,
+}
+
+/// Classifies the suffix Ruby reads from the effective feature spelling.
+fn feature_suffix(spelling: &[u8]) -> FeatureSuffix {
+    let extension = spelling
+        .iter()
+        .rposition(|&byte| byte == b'.')
+        .and_then(|dot| spelling.get(dot + 1..));
+    if extension == Some(b"rb".as_slice()) {
+        FeatureSuffix::Ruby
+    } else if NATIVE_SUFFIXES
+        .iter()
+        .any(|suffix| extension == Some(suffix.as_bytes()))
+    {
+        FeatureSuffix::Native
+    } else {
+        FeatureSuffix::Other
+    }
+}
+
+/// Selects a source from the given bases after the caller determines the request is locally anchored. Ruby
+/// loads a `.rb` request as written and every other request with
 /// `.rb` appended, dotted names included (`checkout.v2` loads `checkout.v2.rb`, `trailing.`
-/// loads `trailing..rb`); the extension test is case-sensitive. A native-suffix request falls back
+/// loads `trailing..rb` on Unix); the extension test is case-sensitive. A native-suffix request falls back
 /// to `<request>.rb` only when no base holds a native library for it.
 pub(super) fn request_target(
+    roots: InputRoots<'_>,
     bases: &[PathBuf],
     request: &str,
     probes: &mut WorkBudget,
 ) -> anyhow::Result<Option<PathBuf>> {
-    let native = Path::new(request)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| NATIVE_SUFFIXES.contains(&extension));
+    let explicit = explicit_load_path(request);
+    let candidates = bases.iter().map(|base| join_load_path(base, request));
+    find_request_target(
+        roots,
+        feature_suffix(request.as_bytes()),
+        candidates,
+        explicit,
+        probes,
+    )
+}
+
+/// Resolves the filesystem alias of a configured provider without applying Ruby's lexical expansion.
+pub(super) fn configured_provider_path(
+    base: &Path,
+    request: &str,
+    probes: &mut WorkBudget,
+    libraries: &[PathBuf],
+    library_aliases: &[Option<PathBuf>],
+    project_alias: Option<&Path>,
+) -> anyhow::Result<Option<PathBuf>> {
+    within_roots(configured_provider_in_root(
+        base,
+        request,
+        probes,
+        libraries,
+        library_aliases,
+        project_alias,
+    ))
+}
+
+/// A refused source stops this request, while work-budget errors reach discovery's diagnostics.
+fn within_roots(result: anyhow::Result<Option<PathBuf>>) -> anyhow::Result<Option<PathBuf>> {
+    match result {
+        Err(error) if refused_lookup(&error) => Ok(None),
+        other => other,
+    }
+}
+
+/// A lookup the walker cannot admit or attempt leaves only this request unresolved: descriptor
+/// exhaustion keeps Ruby's possible selection unknown, and an uninspectable Windows reparse point
+/// may still be the file Ruby opens. Work-budget errors still reach discovery's diagnostics.
+fn refused_lookup(error: &anyhow::Error) -> bool {
+    if error.is::<OutsideRoots>() {
+        return true;
+    }
+    error.downcast_ref::<io::Error>().is_some_and(|cause| {
+        cause
+            .get_ref()
+            .is_some_and(|cause| cause.is::<UnsupportedLink>() || cause.is::<ParentUnavailable>())
+            || descriptor_exhaustion(cause)
+    })
+}
+
+/// Whether the failure means the process cannot open another file right now.
+#[cfg(unix)]
+fn descriptor_exhaustion(cause: &io::Error) -> bool {
+    matches!(cause.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
+}
+
+/// Whether the failure means the process cannot open another handle right now.
+#[cfg(windows)]
+fn descriptor_exhaustion(cause: &io::Error) -> bool {
+    matches!(cause.raw_os_error(), Some(4)) // ERROR_TOO_MANY_OPEN_FILES
+}
+
+/// Resolves the configured alias inside its project and authorized load directories.
+fn configured_provider_in_root(
+    base: &Path,
+    request: &str,
+    probes: &mut WorkBudget,
+    libraries: &[PathBuf],
+    library_aliases: &[Option<PathBuf>],
+    project_alias: Option<&Path>,
+) -> anyhow::Result<Option<PathBuf>> {
+    let roots = source_roots(base, project_alias, libraries, library_aliases);
+    let path = base.join(request);
+    #[cfg(windows)]
+    let path = if path.is_absolute() {
+        path
+    } else if let Some(anchored) = join_load_path(base, request) {
+        anchored
+    } else {
+        return Ok(None); // fail-closed: the relative volume has no known working directory.
+    };
+    let suffix = feature_suffix(request.as_bytes());
+    if suffix == FeatureSuffix::Native {
+        for candidate in native_candidates(&path) {
+            charge_dependency_probe(probes)?;
+            if roots.readable_file(&candidate)?.is_some() {
+                return Ok(None);
+            }
+        }
+    }
+    let source = if suffix == FeatureSuffix::Ruby {
+        path
+    } else {
+        append_ruby_suffix(&path)
+    };
+    charge_dependency_probe(probes)?;
+    roots.readable_file(&source)
+}
+
+/// Ruby expands absolute paths and explicit dot-relative paths before appending a suffix.
+fn explicit_load_path(request: &str) -> bool {
+    Path::new(request).is_absolute()
+        || request
+            .strip_prefix("..")
+            .or_else(|| request.strip_prefix('.'))
+            .is_some_and(|rest| rest.starts_with(std::path::is_separator))
+}
+
+/// Joins a feature to a load directory without importing another drive's working directory.
+#[cfg(windows)]
+fn join_load_path(base: &Path, request: &str) -> Option<PathBuf> {
+    use std::path::Prefix;
+    let path = Path::new(request);
+    if path.components().any(|part| match part {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(_) => false,
+            Prefix::UNC(server, share) => {
+                !crate::config::plain_name(server)
+                    || !crate::config::plain_chars(server)
+                    || !crate::config::plain_chars(share)
+            }
+            _ => true, // fail-closed: a literal cannot introduce a device or extended namespace.
+        },
+        Component::Normal(name) => !crate::config::plain_chars(name),
+        _ => false, // pattern-ok: Ruby accepts root and dot components.
+    }) {
+        return None;
+    }
+    let mut spelling = path;
+    if let Some(Component::Prefix(prefix)) =
+        path.components().next().filter(|_| !path.is_absolute())
+    {
+        let Some(Component::Prefix(caller)) = base.components().next() else {
+            return None; // fail-closed: the caller has no known drive.
+        };
+        if !matches!((prefix.kind(), caller.kind()), (Prefix::Disk(a), Prefix::Disk(b)) if a.eq_ignore_ascii_case(&b))
+        {
+            return None; // fail-closed: another drive's working directory is process state.
+        }
+        spelling = Path::new(&request[2..]);
+        if matches!(spelling.components().next(), Some(Component::Prefix(_))) {
+            return None; // fail-closed: a second volume cannot replace the caller.
+        }
+    }
+    if !verbatim_load_root(base) || spelling.is_absolute() {
+        return Some(base.join(spelling));
+    }
+    // PathBuf::push normalizes verbatim paths immediately. A bare require appends its suffix first.
+    let mut joined = if spelling.has_root() {
+        base.components().next()?.as_os_str().to_owned()
+    } else {
+        let mut parent = base.as_os_str().to_owned();
+        if !parent.as_encoded_bytes().ends_with(b"\\") {
+            parent.push(r"\");
+        }
+        parent
+    };
+    joined.push(spelling.to_str()?.replace('/', r"\"));
+    Some(joined.into())
+}
+
+/// Recognizes the canonical extended namespaces retained by Windows project discovery.
+#[cfg(windows)]
+fn verbatim_load_root(path: &Path) -> bool {
+    use std::path::Prefix;
+    matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(_, _)))
+}
+
+/// Unix load paths use the ordinary filesystem join.
+#[cfg(not(windows))]
+fn join_load_path(base: &Path, request: &str) -> Option<PathBuf> {
+    Some(base.join(request))
+}
+
+/// Expands the relative literal using the path of Ruby's actual caller.
+#[cfg(not(windows))]
+fn relative_load_path(
+    _: InputRoots<'_>,
+    source: &Path,
+    request: &str,
+    _: &mut WorkBudget,
+) -> anyhow::Result<Option<PathBuf>> {
+    Ok(lexical_load_path(&source.with_file_name(request)))
+}
+
+/// Expands against the caller on its own drive and restores a short final component as CRuby does.
+#[cfg(windows)]
+fn relative_load_path(
+    roots: InputRoots<'_>,
+    source: &Path,
+    request: &str,
+    probes: &mut WorkBudget,
+) -> anyhow::Result<Option<PathBuf>> {
+    let expanded = source
+        .parent()
+        .and_then(|base| join_load_path(base, request))
+        .and_then(|path| lexical_load_path(&path));
+    let Some(expanded) = expanded else {
+        return Ok(None); // fail-closed: the load has no known absolute spelling.
+    };
+    let Some(name) = expanded.file_name() else {
+        return Ok(Some(expanded));
+    };
+    use std::os::windows::ffi::OsStrExt;
+    if verbatim_load_root(&expanded)
+        || name.encode_wide().count() > 12
+        || name
+            .to_str()
+            .and_then(|value| value.rsplit_once('.'))
+            .is_some_and(|(_, extension)| extension.encode_utf16().count() > 3)
+    {
+        return Ok(Some(expanded));
+    }
+    charge_dependency_probe(probes)?;
+    let Some(parent) = expanded.parent() else {
+        return Ok(None);
+    };
+    let Some(directory) = roots.source_directory(parent)? else {
+        return Ok(Some(expanded));
+    };
+    Ok(windows_stored_filename(expanded, &directory))
+}
+
+/// Restores the stored name of one directory entry. CRuby keeps the spelling when the query misses or fails.
+#[cfg(windows)]
+fn windows_stored_filename(path: PathBuf, parent: &std::fs::File) -> Option<PathBuf> {
+    // fail-closed: Ruby's Windows string conversion cannot prove an ill-formed UTF-16 path.
+    let parent_path = normalize_platform_path(winx::file::get_file_path(parent).ok()?);
+    let query = parent_path.join(path.file_name()?);
+    let query = query.to_str()?;
+    let mut entry = winsafe::WIN32_FIND_DATA::default();
+    if !matches!(
+        winsafe::HFINDFILE::FindFirstFile(query, &mut entry),
+        Ok((_guard, true))
+    ) {
+        return Some(path);
+    }
+    let name = entry.cFileName();
+    let name = std::ffi::OsStr::new(&name);
+    // A stored name that Win32 would reinterpret cannot identify the final source.
+    (crate::config::plain_chars(name) && crate::config::plain_name(name))
+        .then(|| path.with_file_name(name))
+}
+
+/// Expands dot components without following symlinks, as Ruby does before explicit lookup.
+#[cfg(not(windows))]
+fn lexical_load_path(path: &Path) -> Option<PathBuf> {
+    let mut names = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                names.pop();
+            }
+            Component::Normal(name) => names.push(name),
+            // pattern-ok: callers join requests onto an absolute base, so dots never reach this arm.
+            _ => {}
+        }
+    }
+    let mut expanded = PathBuf::from(std::path::MAIN_SEPARATOR_STR);
+    expanded.extend(names);
+    Some(expanded)
+}
+
+/// Uses the Win32 full-path expansion that Ruby uses, then removes a trailing slash and dot.
+#[cfg(windows)]
+fn lexical_load_path(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::Prefix;
+
+    if !path.is_absolute()
+        || path.components().any(|part| match part {
+            Component::Prefix(prefix) => !matches!(
+                prefix.kind(),
+                Prefix::Disk(_)
+                    | Prefix::UNC(_, _)
+                    | Prefix::VerbatimDisk(_)
+                    | Prefix::VerbatimUNC(_, _)
+            ),
+            Component::Normal(name) => !crate::config::plain_chars(name),
+            _ => false, // pattern-ok: Windows handles root and dot components.
+        })
+    {
+        return None;
+    }
+    let expanded = if verbatim_load_root(path) {
+        // CRuby calls GetFullPathNameW even when the caller has an extended prefix.
+        winx::file::get_full_path(path).ok()?
+    } else {
+        std::path::absolute(path).ok()?
+    };
+    if expanded.file_name().is_none()
+        || !matches!(
+            expanded.as_os_str().as_encoded_bytes().last(),
+            Some(b'/' | b'\\' | b'.')
+        )
+    {
+        return Some(expanded);
+    }
+    let mut wide: Vec<_> = expanded.as_os_str().encode_wide().collect();
+    if wide
+        .last()
+        .is_some_and(|&last| last == u16::from(b'/') || last == u16::from(b'\\'))
+    {
+        wide.pop();
+    }
+    if wide.last() == Some(&u16::from(b'.')) {
+        wide.pop();
+    }
+    Some(std::ffi::OsString::from_wide(&wide).into())
+}
+
+/// Enumerates the platform library spellings that can shadow a Ruby source fallback.
+fn native_candidates(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    NATIVE_SUFFIXES.into_iter().map(|suffix| {
+        if path.extension().is_some() {
+            path.with_extension(suffix)
+        } else {
+            path.with_file_name(format!(".{suffix}"))
+        }
+    })
+}
+
+/// Checks Ruby source candidates for each base, honoring native-extension ambiguity.
+fn find_request_target(
+    roots: InputRoots<'_>,
+    suffix: FeatureSuffix,
+    paths: impl Iterator<Item = Option<PathBuf>> + Clone,
+    explicit: bool,
+    probes: &mut WorkBudget,
+) -> anyhow::Result<Option<PathBuf>> {
     // fail-closed: Ruby searches every base for a native library before any `.rb` fallback, and
     // which suffix it accepts depends on the platform, so any native candidate leaves the load
     // unresolved rather than guessing.
-    if native {
-        for base in bases {
-            let path = base.join(request);
-            for suffix in NATIVE_SUFFIXES {
-                if dependency_file_exists(&path.with_extension(suffix), probes)? {
+    if suffix == FeatureSuffix::Native {
+        for path in paths.clone() {
+            let Some(path) = path else {
+                charge_dependency_probe(probes)?;
+                return Ok(None); // fail-closed: this base may select an unknown drive-relative file.
+            };
+            for candidate in native_candidates(&path) {
+                if direct_load_file(roots, &candidate, explicit, probes)?.is_some() {
                     return Ok(None);
                 }
             }
         }
     }
-    for base in bases {
-        if let Some(path) = ruby_file(&base.join(request), probes)? {
-            return Ok(Some(path));
+    let explicit_ruby_suffix = suffix == FeatureSuffix::Ruby;
+    for path in paths {
+        let Some(path) = path else {
+            charge_dependency_probe(probes)?;
+            return Ok(None); // fail-closed: this base may select an unknown drive-relative file.
+        };
+        if let Some(path) = ruby_file(roots, &path, explicit_ruby_suffix, explicit, probes)? {
+            // Ruby's own load probe opens the candidate: an unreadable hit in a searched base is
+            // skipped in favor of a later readable base. A direct explicit spelling stays an
+            // operational failure instead, so its edge survives to extraction's read.
+            if explicit || std::fs::File::open(&path).is_ok() {
+                return Ok(Some(path));
+            }
         }
     }
     Ok(None)
 }
 
-/// `path` as a Ruby source: kept when it ends in `.rb`, otherwise with `.rb` appended; canonical
-/// when that file exists.
-fn ruby_file(path: &Path, probes: &mut WorkBudget) -> anyhow::Result<Option<PathBuf>> {
-    let path = if path.extension().is_some_and(|extension| extension == "rb") {
-        path.to_owned()
+/// Probes a direct filename as Ruby does and returns the spelling Ruby subsequently opens.
+fn direct_load_file(
+    roots: InputRoots<'_>,
+    path: &Path,
+    explicit: bool,
+    probes: &mut WorkBudget,
+) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
+    charge_dependency_probe(probes)?;
+    let expanded = lexical_load_path(path).unwrap_or_default();
+    let probe = if explicit { path } else { &expanded };
+    #[cfg(windows)]
+    let probe = if verbatim_load_root(probe) {
+        &expanded
     } else {
-        let mut candidate = path.as_os_str().to_owned();
-        candidate.push(".rb");
-        PathBuf::from(candidate)
+        probe
     };
-    Ok(dependency_file_exists(&path, probes)?
-        .then(|| canonical_platform_path(&path).ok())
-        .flatten())
+    Ok(roots
+        .readable_file(probe)?
+        .map(|resolved| (expanded, resolved)))
+}
+
+/// Appends the source suffix without replacing any dotted part of the original filename.
+fn append_ruby_suffix(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".rb");
+    PathBuf::from(name)
+}
+
+/// Resolves a direct Ruby source or checks the suffixed candidate in the order Ruby expands it.
+fn ruby_file(
+    roots: InputRoots<'_>,
+    path: &Path,
+    ruby_suffix: bool,
+    explicit: bool,
+    probes: &mut WorkBudget,
+) -> anyhow::Result<Option<PathBuf>> {
+    let candidate = if ruby_suffix {
+        let Some((expanded, resolved)) = direct_load_file(roots, path, explicit, probes)? else {
+            return Ok(None);
+        };
+        if !explicit || path.as_os_str() == expanded.as_os_str() {
+            return Ok(Some(resolved));
+        }
+        charge_dependency_probe(probes)?;
+        Some(expanded)
+    } else {
+        charge_dependency_probe(probes)?;
+        if explicit {
+            lexical_load_path(path).map(|expanded| append_ruby_suffix(&expanded))
+        } else {
+            lexical_load_path(&append_ruby_suffix(path))
+        }
+    };
+    roots.readable_file(candidate.as_deref().unwrap_or(Path::new("")))
 }
 
 #[cfg(test)]

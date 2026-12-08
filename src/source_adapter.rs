@@ -371,6 +371,7 @@ pub struct SourceExtractionSession {
     root: Option<PathBuf>,
     registrations: Vec<String>,
     assertion_modules: Vec<String>,
+    config: Option<crate::config::Config>,
     states: HashMap<TypeId, Box<dyn Any + Send + Sync + UnwindSafe + RefUnwindSafe>>,
     adapters: AdapterRegistry,
 }
@@ -387,6 +388,23 @@ pub trait AdapterSessionState: Any + Send + Sync + UnwindSafe + RefUnwindSafe {
         registrations: &[String],
         assertion_modules: &[String],
     ) -> Self;
+
+    /// Builds the backend state with the full configuration when one exists, so backends whose
+    /// resolution reads additional authorized input directories can apply the same admission
+    /// rules as discovery. The default forwards to [`AdapterSessionState::initialize`], so
+    /// existing implementations keep compiling.
+    fn initialize_with_config(
+        root: Option<&Path>,
+        registrations: &[String],
+        assertion_modules: &[String],
+        config: Option<&crate::config::Config>,
+    ) -> Self
+    where
+        Self: Sized,
+    {
+        let _ = config;
+        Self::initialize(root, registrations, assertion_modules)
+    }
 }
 
 /// An adapter with per-run session state and optional dependency discovery. Register it with
@@ -507,6 +525,7 @@ impl SourceExtractionSession {
             root,
             registrations,
             assertion_modules,
+            None,
             AdapterRegistry::default(),
         )
     }
@@ -517,6 +536,7 @@ impl SourceExtractionSession {
             &config.root,
             &config.registrations,
             &config.assertion_modules,
+            Some(config.clone()),
             config.adapters().clone(),
         )
     }
@@ -526,12 +546,14 @@ impl SourceExtractionSession {
         root: &Path,
         registrations: &[String],
         assertion_modules: &[String],
+        config: Option<crate::config::Config>,
         adapters: AdapterRegistry,
     ) -> Self {
         let mut session = Self {
             root: Some(root.to_owned()),
             registrations: registrations.to_vec(),
             assertion_modules: assertion_modules.to_vec(),
+            config,
             adapters: adapters.clone(),
             ..Self::default()
         };
@@ -543,10 +565,11 @@ impl SourceExtractionSession {
     /// Creates the `T` state for this session unless one already exists for that type.
     pub(crate) fn initialize<T: AdapterSessionState>(&mut self) {
         self.states.entry(TypeId::of::<T>()).or_insert_with(|| {
-            Box::new(T::initialize(
+            Box::new(T::initialize_with_config(
                 self.root.as_deref(),
                 &self.registrations,
                 &self.assertion_modules,
+                self.config.as_ref(),
             ))
         });
     }

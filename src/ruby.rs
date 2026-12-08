@@ -2,6 +2,7 @@
 
 pub(crate) mod semantics;
 
+use crate::contained_read::input::trusted_checkout_alias;
 use crate::model::{Framework, MatcherKind, SourceLocation, StepDefinition};
 use crate::resource_limits::{WorkBudget, MAX_DEPENDENCY_CANDIDATE_PROBES};
 use crate::source_adapter::columns::ColumnIndex;
@@ -59,7 +60,48 @@ pub(crate) struct RubySession {
 impl AdapterSessionState for RubySession {
     /// Resolves configured Ruby provider paths with the same rule discovery applies to loads.
     fn initialize(root: Option<&Path>, _: &[String], assertion_modules: &[String]) -> Self {
-        Self::with_assertion_probe_limit(root, assertion_modules, MAX_DEPENDENCY_CANDIDATE_PROBES)
+        Self::with_assertion_probe_limit(
+            root,
+            assertion_modules,
+            MAX_DEPENDENCY_CANDIDATE_PROBES,
+            &[],
+            &[],
+            None,
+        )
+    }
+
+    /// Provider aliases resolve under the same additional input directories and verified
+    /// project spelling as discovery.
+    fn initialize_with_config(
+        root: Option<&Path>,
+        _: &[String],
+        assertion_modules: &[String],
+        config: Option<&crate::config::Config>,
+    ) -> Self {
+        // Provider resolution is the only consumer of the configured roots and the verified
+        // project spelling, and the shared session initializer runs for every adapter, so a
+        // run without assertion modules skips both canonicalization walks entirely.
+        let resolve_providers = !assertion_modules.is_empty();
+        let roots = config
+            .filter(|_| resolve_providers)
+            .map(dependencies::authorized_load_roots)
+            .unwrap_or_default();
+        let (libraries, library_aliases): (Vec<_>, Vec<_>) = roots.into_iter().unzip();
+        let project_alias = config.filter(|_| resolve_providers).and_then(|config| {
+            crate::contained_read::input::trusted_checkout_alias(
+                config.requested_root()?,
+                &config.root,
+                &config.root,
+            )
+        });
+        Self::with_assertion_probe_limit(
+            root,
+            assertion_modules,
+            MAX_DEPENDENCY_CANDIDATE_PROBES,
+            &libraries,
+            &library_aliases,
+            project_alias.as_deref(),
+        )
     }
 }
 
@@ -69,12 +111,21 @@ impl RubySession {
         root: Option<&Path>,
         assertion_modules: &[String],
         candidate_limit: usize,
+        libraries: &[PathBuf],
+        library_aliases: &[Option<PathBuf>],
+        project_alias: Option<&Path>,
     ) -> Self {
-        let (configured, assertion_module_probe_failure) =
-            match configured_assertion_modules(root, assertion_modules, candidate_limit) {
-                Ok(configured) => (configured, None),
-                Err(error) => (Vec::new(), Some(error.to_string())),
-            };
+        let (configured, assertion_module_probe_failure) = match configured_assertion_modules(
+            root,
+            assertion_modules,
+            candidate_limit,
+            libraries,
+            library_aliases,
+            project_alias,
+        ) {
+            Ok(configured) => (configured, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
         Self {
             effects: Default::default(),
             providers: Default::default(),
@@ -93,13 +144,30 @@ fn configured_assertion_modules(
     root: Option<&Path>,
     names: &[String],
     candidate_limit: usize,
+    libraries: &[PathBuf],
+    library_aliases: &[Option<PathBuf>],
+    project_alias: Option<&Path>,
 ) -> Result<Vec<String>> {
     let mut configured = names.to_vec();
-    if let Some(root) = root {
-        let bases = [root.to_owned()];
+    if let Some(root) = root.filter(|_| !names.is_empty()) {
+        let Ok(base) = crate::config::canonical_platform_path(&root.join(".")) else {
+            return Ok(configured); // fail-closed: only the original configured names are known.
+        };
+        // A session root supplied through a symlink keeps its verified spelling for providers.
+        let project_alias: Option<PathBuf> = match project_alias {
+            Some(alias) => Some(alias.to_path_buf()),
+            None => trusted_checkout_alias(root, &base, &base),
+        };
         let mut probes = WorkBudget::new(candidate_limit);
         for module in names {
-            if let Some(path) = dependencies::request_target(&bases, module, &mut probes)? {
+            if let Some(path) = dependencies::configured_provider_path(
+                &base,
+                module,
+                &mut probes,
+                libraries,
+                library_aliases,
+                project_alias.as_deref(),
+            )? {
                 configured.push(path.to_string_lossy().into_owned());
             }
         }

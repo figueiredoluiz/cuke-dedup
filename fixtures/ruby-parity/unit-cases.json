@@ -8875,6 +8875,31 @@
           "behaviorClass": "shared-engine-invariant"
         }
       ]
+    },
+    "src/contained_read/input/tests.rs": {
+      "tests": [
+        {
+          "name": "source_candidate_io_outcomes_preserve_unknowns",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Adapter-independent automatic-file containment: missing and unreadable candidates miss while unexpected I/O failures stay unknown, matching the Ruby load boundary.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "walker_boundaries_keep_classifications_and_messages",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Adapter-independent containment boundary: marker diagnostics stay stable for callers.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "alias_hops_counts_symlinks_and_refuses_over_limit",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Platform alias-hop counting: dotted spellings stay free and over-limit symlink chains refuse, matching the configured-alias lookup budget.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
     }
   }
 }
