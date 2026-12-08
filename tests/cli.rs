@@ -33,6 +33,17 @@ fn fixture_git() -> ProcessCommand {
     command
 }
 
+/// Runs Git in a fixture and preserves stdout bytes for path and revision assertions.
+fn fixture_git_stdout(root: &Path, args: &[&str]) -> Vec<u8> {
+    let output = fixture_git().current_dir(root).args(args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
 /// Runs native Git with fixture-owned user configuration and no caller Git overrides.
 fn fixture_git_with_config(config: &Path) -> ProcessCommand {
     let mut command = ProcessCommand::new("git");
@@ -423,19 +434,7 @@ fn baseline_from_ref_compares_history_without_mutating_the_checkout() {
     };
     let root = sandbox.path().join(repository_name);
     fs::create_dir(&root).unwrap();
-    let git = |args: &[&str]| {
-        let output = fixture_git()
-            .current_dir(&root)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output.stdout
-    };
+    let git = |args: &[&str]| fixture_git_stdout(&root, args);
     git(&["init", "-q"]);
     git(&["config", "user.email", "test@example.invalid"]);
     git(&["config", "user.name", "Test"]);
@@ -727,19 +726,7 @@ fn baseline_from_ref_tolerates_incomplete_history_by_default_and_reports_it() {
 #[test]
 fn baseline_from_ref_rejects_truncated_base_and_unmaterialized_submodules() {
     let root = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let output = fixture_git()
-            .current_dir(root.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
-    };
+    let git = |args: &[&str]| String::from_utf8(fixture_git_stdout(root.path(), args)).unwrap();
     git(&["init", "-q"]);
     let source: String = (0..10)
         .map(|index| format!("Given('operation label {index}', () => perform({index}));\n"))
@@ -4694,6 +4681,58 @@ fn changed_since_compares_a_unicode_changed_source_against_the_full_corpus() {
         .stdout(predicate::str::contains(
             "Duplication: 2 of 2 definitions (100.00%), threshold 100.00% — PASS",
         ));
+}
+
+/// A tracked link replaced by a regular feature contributes its own findings in either index state.
+#[test]
+fn changed_since_selects_a_file_replacing_a_tracked_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let feature = "Feature: Example\n  Scenario: Shared\n    Given shared\n";
+    write(root, "steps.js", "import { Given } from '@cucumber/cucumber';\nGiven('shared', () => one());\nGiven(/^shared$/, () => two());");
+    write(root, "control.feature", feature);
+    write(root, "converted.feature", feature);
+    write(root, "link-target", "control.feature");
+    init_repository(root);
+    let git = |args: &[&str]| String::from_utf8(fixture_git_stdout(root, args)).unwrap();
+    // Record the old link in Git so this fixture works without host symlink privileges.
+    git(&["config", "core.symlinks", "true"]);
+    let target = git(&["rev-parse", "HEAD:link-target"]);
+    git(&[
+        "update-index",
+        "--cacheinfo",
+        "120000",
+        target.trim(),
+        "converted.feature",
+    ]);
+    git(&["commit", "-qm", "record linked feature"]);
+    let ambiguity_paths = |args: &[&str]| {
+        let output = run_on(root, args);
+        let mut locations: Vec<_> = ruby_report_rows(&output.stdout)
+            .into_iter()
+            .filter(|row| row["rule"] == "ambiguous-step")
+            .map(|row| row["primary"]["path"].as_str().unwrap().to_owned())
+            .collect();
+        locations.sort();
+        (locations, output.status.code())
+    };
+    let (all, code) = ambiguity_paths(&["--reporters", "jsonl"]);
+    assert_eq!(all, ["control.feature", "converted.feature"]);
+    assert_eq!(code, Some(1));
+
+    for staged in [false, true] {
+        if staged {
+            git(&["add", "converted.feature"]);
+        }
+        assert_eq!(
+            git(&["diff", "--name-status", "HEAD"]).trim(),
+            "T\tconverted.feature"
+        );
+        let (selected, code) =
+            ambiguity_paths(&["--changed-since", "HEAD", "--reporters", "jsonl"]);
+        assert_eq!(selected, ["converted.feature"], "staged={staged}");
+        assert_eq!(code, Some(1));
+    }
 }
 
 /// Checks changed mode keeps the selected commit comparison stable across Git settings.

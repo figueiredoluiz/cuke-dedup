@@ -6780,6 +6780,13 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "changed_since_selects_a_file_replacing_a_tracked_link",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "Git type changes select a currently analyzable path before language-specific analysis, whether staged or unstaged.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "changed_since_uses_the_selected_commit_and_worktree_bytes",
           "requiredStatus": "engine-invariant",
           "stage": "session-plumbing",
