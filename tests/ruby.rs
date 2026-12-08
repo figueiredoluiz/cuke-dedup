@@ -237,6 +237,8 @@ fn ruby_single_quoted(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// Runs the project CLI with `--fail-on-incomplete` and asserts the mixin trust outcome, so the
+/// suite-level registration behavior is pinned exactly as an operator observes it.
 fn assert_local_mixin_project(root: &Path, source: &str, trusted: bool) {
     fs::write(root.join("steps.rb"), source).unwrap();
     let output = run_project(root, "steps.rb", &["--fail-on-incomplete"]);

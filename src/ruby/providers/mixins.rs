@@ -21,8 +21,10 @@ impl MixinLoad {
     /// Checks that the request still resolves to its prepared canonical target. Without
     /// authorized roots the prepared identity cannot be rechecked, so the load fails closed.
     pub(super) fn current(&self, roots: Option<&InputRoots<'_>>, probes: &mut WorkBudget) -> bool {
+        // fail-closed: without authorized roots the prepared target cannot be rechecked, so the
+        // load loses its mixin evidence instead of passing unverified.
         let Some(roots) = roots else {
-            return false; // fail-closed: no authorized roots to recheck the target against.
+            return false;
         };
         current_load_target(roots, &self.request, &self.target, &self.caller, probes)
             .is_ok_and(|matches| matches)
