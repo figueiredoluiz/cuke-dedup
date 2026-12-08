@@ -1,11 +1,52 @@
 {
+  "001a5933023702fba78f3ad0b66d151c04c1696584f1f0802ac0c848b47c35df": {
+    "message": "unmatched range specifier",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "00fe69819504bc067c776c583b752728aac823b2ca547b10a7f98f930f19b103": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
+  "014087f00f7154411ea52bb3cabc687bf54963e2d468920a72b32f81fa6a61c1": {
+    "message": "unknown or invalid encoding in the magic comment",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_supported_source_encoding",
+    "error": "ArgumentError"
+  },
   "02b6855b3679d552c9e5389a75bc880e300933d81175de7e3b89d86f034e193c": {
     "message": "empty char-class",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
   },
+  "0340e4d12cb67f879725bc1acb9218e8ddede1eaea05bbb67296082b0bce69b9": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
   "03ede08574ceecb60ed20399ecb263b8bfc4b65eedf8cc11619eb397663c964b": {
     "message": "unexpected 'in'; expected a `)` to close the arguments",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
+  },
+  "051fb4c925fef8988f1b44aa265adb38a485705f8c265fd228dd150a32f8939d": {
+    "message": "'it' is not allowed when a numbered parameter is already used",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_implicit_block_scopes"
+  },
+  "079f52e5786e06fdc2aab219af14464b62f83ebd068b19eb5559dfce48b09d91": {
+    "message": "is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
+  },
+  "08b859a0ad56f0d70ef7f8443f287e3e9a57a35a8d16179d7f2da358ccd51485": {
+    "message": "unexpected `*`; no anonymous rest parameter",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
+  },
+  "0b36751c4f5d36a051f05afd810417ce79ddc20175a7792fcad96812ead1c233": {
+    "message": "char-class value at end of range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "0b8f0214df88d1277c9dd720becc84a51c944e63df4497da6e25a7bdd733fc25": {
+    "message": "variable capture in alternative pattern",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_pattern_bindings"
+  },
+  "0d9317332c16d03bd587f7824f688253305255b928f8d1fc48d7827ee50c1d4b": {
+    "message": "Invalid retry without rescue",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_control_flow"
   },
   "0dde9dc695e73224a14084d02fb324dbe1df11476f4d5777f75c9f08c5670a97": {
     "message": "invalid Unicode escape sequence",
@@ -27,13 +68,37 @@
     "message": "unexpected void value expression",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
   },
+  "12ed849c784070b72d73cbb7d07bf98c15ec9fbfe608bab84cd3426b350e71ed": {
+    "message": "_8 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
+  "14fed43c5785dc153f319f04e572123237d9abe36094cca3b65a4782ca4b667d": {
+    "message": "empty range in char class",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_multiline_regex_ranges"
+  },
+  "168c40544c09258dbafbae2762d81a84246ba610f1fa3dd79ab05f01c5559453": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
+  },
   "17e58fc263f9f4001d3b2e840c2e482fc0804d382401ab349f9a4a5d958138f9": {
     "message": "Invalid next",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
   },
+  "1ae6bc2f3b956e58ebeedf375260f96c2cd758abad9e1cfec7e6093aa76c76cf": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
+  },
+  "1d91ace923eba81d7a97fce8ddc783aeeae955e012299b1d8c18b2b7968d358f": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
   "1ec87455fdda33326305c73e1ea14177f7ee2e2c6c253117a8b52947eda6d126": {
     "message": "Invalid break",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
+  },
+  "1f7cdfe055a365fe5abd358bb7230d7e1d15e5452b9816f07649b082fdd546dd": {
+    "message": "unexpected `*`; no anonymous rest parameter",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
   },
   "1fb949a067bc70ac7671ff14f0cd8dab5a3f182562fb725fca97018f217755d9": {
     "message": "expected a block beginning with `do` to end with `end`",
@@ -47,17 +112,54 @@
     "message": "expected a block beginning with `do` to end with `end`",
     "test": "tests/ruby.rs::ruby_parse_failure_preserves_valid_neighbor_findings_and_strict_exit"
   },
+  "2363583a0e4364c37787865b6fe6dcd5f60317f220c69494af450bebb054234b": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
+  },
+  "257a500974cda91a644bc606538205fa5ff4e5257e3afd47aec5242b43e39812": {
+    "message": "unexpected parameter order",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
+  },
+  "2593d1f4fd329d0aef29df5e964fcbf932719c902837872fee3e3d3a8eec9ffb": {
+    "message": "_9 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
   "263f1547396fe7a08c19f73890da76013caa04e47ca1417929b1fe3a0775e67e": {
     "message": "unterminated list; expected a closing delimiter for the `%W`",
     "test": "tests/ruby.rs::ruby_nul_lexical_context_preserves_only_executed_registrations"
+  },
+  "28eb3cd2b189d09770b74c7556e9b4c3fcd519769c1ce2bcda9f4956428a5509": {
+    "message": "_6 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
   },
   "2988d02ea9ff0fab3045f247babf066f33848af0ab1e98f838d4a2c07121425a": {
     "message": "unterminated symbol; expected a closing delimiter for the interpolated symbol",
     "test": "tests/ruby.rs::ruby_nul_loaded_provider_respects_execution_boundary"
   },
+  "2ca5a8b39aeb81d9464976194e3cac2d6299238848d3819f67ee826a4b083acb": {
+    "message": "unknown or invalid encoding in the magic comment",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_supported_source_encoding",
+    "error": "ArgumentError"
+  },
   "2d9f5b2e338ddef9fc4b8bf5efd8868b38a03ccdca242521e2acc78454cd280a": {
     "message": "unexpected void value expression",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
+  },
+  "2e326b336257dd2f73ac3e8ad5e5c1808faafc5f2e02578b292a9a8c4c7dfd13": {
+    "message": "empty range in char class",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "30fffed3fae934b0c7612091955b34f765fe4791aa9b420b74f852b75513d86a": {
+    "message": "Invalid next",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_control_flow"
+  },
+  "3574692a679b2b2621d4ab2c28c8a084908d04752397c66c2667113c1a262524": {
+    "message": "duplicated variable name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_pattern_bindings"
+  },
+  "36267618051c4d910aff3b02f9e2a0798b579bbce313af7bbc19a9372f6cbbf4": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
   },
   "369453f9f6316da022d4b7f126451a164ad4351f48c751156ec8695fa4792749": {
     "message": "unterminated symbol; expected a closing delimiter for the interpolated symbol",
@@ -67,9 +169,25 @@
     "message": "expected an expression after `=`",
     "test": "tests/ruby.rs::ruby_instance_proofs_require_parseable_consumers"
   },
+  "384dbcb54cea36396f6f80c49740d3d79bf686645ce9f167b7cdd8c1c29b51d5": {
+    "message": "multiple splats in multiple assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
   "3933aba47595cb670ef81b16c09cb0a1970e8a6c9a84e0c45380f68ac6d23020": {
     "message": "unexpected 'end', ignoring it",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
+  },
+  "3c5849f751b8edcfe763c894ffbf2188d94095fca82cbb3391ed966582dc348e": {
+    "message": "_1 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
+  "3e10c3df2ea6ffebc18fac5f52ad2f6cdd391092fbe7e1bda99de27e5c9d4aa0": {
+    "message": "unexpected parameter order",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
+  "3f60657b323c4624c323bd24ae01829809a7123353975f6b1528dea889e6c182": {
+    "message": "unexpected `&`; no anonymous block parameter",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
   },
   "3f7f2e150e27f5a1542f50baecea424496b4787875c0760b5cc14a557e1063ca": {
     "message": "Invalid break",
@@ -83,6 +201,26 @@
     "message": "unexpected '{'; expected a `)` to close the arguments",
     "test": "src/ruby/load_phase/tests.rs::load_phase_statements_follow_the_allowlist"
   },
+  "44d5b260530278ec5af27e7e1b5d156291f60587b225185a3fd56c75bd0589c1": {
+    "message": "too big number for repeat range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "45001a792db7988dad0c5b8177f2ff18855554e255ebeaec4faa608afe386204": {
+    "message": "empty range in char class",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_multiline_regex_ranges"
+  },
+  "465db226d3e13dbc4743c084661b0df9df3ad6dc21fb8145c26c0c6551603197": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
+  },
+  "46c047d7d16aad7393bbc5ff168013bb4a98a1bc8a92b77e90ff6ad8d80ad11c": {
+    "message": "unexpected module definition in method body",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
+  "4815d5b7b5e1174366cbcd18c8ca69ee1cd7d9e0f261b527ac5bd1e12385dcfd": {
+    "message": "invalid symbol",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_symbol_words"
+  },
   "48332fe667bc51ac4a51ba0efe734441c90def55c60a26d7db275ecbbcf42f15": {
     "message": "unexpected 'end', ignoring it",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
@@ -90,6 +228,14 @@
   "4838b68aa384a64710392bf6064fc9213d61164cccc91105b91fde42a0537a92": {
     "message": "invalid hex escape sequence",
     "test": "src/ruby/tests.rs::ruby_unmodeled_escape_matchers_are_diagnosed_where_they_start"
+  },
+  "4985c7d8e5b7ce628c7519e4b188e33094e6e461ddf9f49a760da5f7cb0f3ca5": {
+    "message": "a setter method cannot be defined in an endless method definition",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_endless_method_forms"
+  },
+  "4a58c2e3e568e8c18e682c5456ae9d93106db5ffc3f47072daf109f978a4d710": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
   },
   "4b7360feeb00c34332d76375445d3c368be67732dd423cb3434c095aea92ed12": {
     "message": "unexpected void value expression",
@@ -99,6 +245,10 @@
     "message": "invalid Unicode escape sequence",
     "test": "tests/ruby.rs::ruby_unicode_escape_matcher_outcomes"
   },
+  "4da033744e0c957c67a183c7428b1de5799d6f9f662d27f371fe3643703da742": {
+    "message": "_1 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
+  },
   "507565006e765bc601d1b55c5c174691decb4a9ce5a4d8e36834f51cdedd5839": {
     "message": "Invalid next",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
@@ -107,13 +257,33 @@
     "message": "expected a block beginning with `do` to end with `end`",
     "test": "tests/ruby.rs::ruby_dependency_boundaries_and_parse_failures_keep_independent_findings, tests/ruby.rs::ruby_unparseable_sources_are_tolerated_reported_and_gated_by_flags"
   },
+  "51bae81e6d5373544433437685c550e42065351a71ce568021add4f7ea66bc30": {
+    "message": "unexpected parameter `*`",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
+  "525057bcfcfe73daeaf5b2661d71352012d7796ca361a24fa11cee983dc4450e": {
+    "message": "unexpected ... when the parent method is not forwarding",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
+  },
   "5270b9880a90b1256099d7db3d02bf1a09a4c79929415097ca71c9577de87755": {
     "message": "unterminated string meets end of file",
     "test": "tests/ruby.rs::malformed_ruby_literal_inputs_report_incompleteness_without_losing_controls"
   },
+  "5387edc8063d54c918a67e27945583555638d4aaf313ac9107aee37334347ac4": {
+    "message": "both block arg and actual block given; only one block is allowed",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
+  },
   "5693c315398a85b1f76e66612722a757cb15cbfd3df32a8d05c6d8c4cb2af21c": {
     "message": "unexpected void value expression",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
+  },
+  "56f39a6cbf029151c9f781bda026569e9cb3b8757e854991f0165e78704b2542": {
+    "message": "upper is smaller than lower in repeat range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "58f1ad090fa5f030cea6f887d873557e465fdb1dc288a537f9d1047ad30d47b7": {
+    "message": "numbered parameters are not allowed when an ordinary parameter is defined",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
   },
   "5cd178b881d3567376497aa550ae931199aff19426a2fac231cd4f26e893b9d7": {
     "message": "unexpected end-of-input; expected a `)` to close the arguments",
@@ -122,6 +292,10 @@
   "5ceebcce31061858ed7a81fcf90625ca77b1fa2f177d0fd0f5248e2b163140ec": {
     "message": "unexpected '{'; expected a `)` to close the arguments",
     "test": "src/ruby/tests.rs::percent_r_flags_and_unmodeled_literals_fail_closed"
+  },
+  "5d45502b2b5792a01df4428b5b057d6b01a2d4e2baa74c07ec2d295a317aa679": {
+    "message": "too big number for repeat range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
   },
   "5f5f7812e857179698c42b613fdda0e7ea24da9c265827739ee03b75bdb07b17": {
     "message": "expected an expression after `=`",
@@ -139,9 +313,42 @@
     "message": "invalid Unicode escape sequence",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
   },
+  "6446e2c83db0c4f33376e46c1184dcd6d5f60e3b4d44d2803ea377560a3ad3b4": {
+    "message": "numbered parameters are not allowed when an ordinary parameter is defined",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
+  },
   "6476380e3bee794c75cef30ddc28a4243a8d658a5e6471f308a8c6a4c9a13514": {
     "message": "expected an expression after `=`",
     "test": "tests/ruby.rs::ruby_provider_alias_order_scope_and_parse_errors_do_not_grant_trust"
+  },
+  "660baef5fd381d92f86fe0480347182f58a71e30f5efef990faca0eacb43a027": {
+    "message": "unexpected argument after `...`",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
+  },
+  "66ce0f865819755300a2f63e1f433a4316199b525931860498ca5bd93504526a": {
+    "message": "unknown or invalid encoding in the magic comment",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_supported_source_encoding",
+    "error": "ArgumentError"
+  },
+  "6773cdb66456098be92f1d29ec679148adb91e4066a554121fc8c74591d5e0e7": {
+    "message": "unexpected ... when the parent method is not forwarding",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
+  },
+  "687a75a27af9bc011ae5f46bb4201ec98e02a2150581009d845da68a98cb2643": {
+    "message": "unexpected parameter order",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
+  "68d4323d25adf6d8e97567e6c4c55c76eaa5abdb3d4e7e917aa69d3ba277cc30": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
+  },
+  "69e52b7f7e59f3b527decf31e4fbb6bdbac725051e50633b269142c5bb6f1b86": {
+    "message": "_1 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
+  "6b316e55331627164a83d6bb4d8c721b6d20614c2ca9e6c9211b58eee2ab8b5d": {
+    "message": "is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
   },
   "6c81e41856cd941f540ed1081c9c335a1a917f6510407b8f23681dde103a549c": {
     "message": "unexpected end-of-input; expected a `)` to close the arguments",
@@ -150,6 +357,10 @@
   "6d1124b9e14134010e0df475eab6759c4de1aa86163a4ab180d8c32505b6b824": {
     "message": "unexpected 'end', ignoring it",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
+  },
+  "6e6be9ae30bcb500588fedd2b030df3ee177f18674aee4b8f094e6110ed72b9e": {
+    "message": "unexpected multiple `**` splat parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
   },
   "706b2c9d3570e800944b979c0790e7e1a12bb7760d3c23ee280ba1516dfe0646": {
     "message": "unterminated Unicode escape",
@@ -163,13 +374,33 @@
     "message": "Invalid next",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
   },
+  "72ae25fddf5bc2ff3e41d4f8a63f61f44a5decff7bfe797768ebd4da2af639c9": {
+    "message": "numbered parameter is already used in outer block",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_implicit_block_scopes"
+  },
   "7488de763206ea830c1b2244af655cb5724f4cadb94c7595d7dfa436dbd53824": {
     "message": "expected a block beginning with `do` to end with `end`",
     "test": "tests/ruby.rs::ruby_changed_since_keeps_completeness_failures_of_unchanged_inputs"
   },
+  "759e86e19fe799925f7378128d53397e8d71f7a5eedf22a1679207e620649b5b": {
+    "message": "_1 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
+  "769b9632bf43ac953a5d7cdcdfe63d96105931a7cc41c54816f899e71d8f2f35": {
+    "message": "char-class value at end of range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
   "79e7f27832186046f343b47a2616e936d4aa4022838d660abf4ecf984ac6e52d": {
     "message": "Invalid break",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
+  },
+  "7a65c11c098fa9e8f6192b1edf84d66af5d358283cda407c2627df662f31f951": {
+    "message": "numbered parameter is already used in inner block",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_implicit_block_scopes"
+  },
+  "7bfda90f77791a3240ffbc1e1a64a6eddefd48ec23e86ce1c05c72ead26237ac": {
+    "message": "unexpected parameter order",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
   },
   "7c7713ac58937c34d092889445d9993805c39162be5dd8817892caf612a2b90b": {
     "message": "expected a matching `)`",
@@ -183,9 +414,27 @@
     "message": "invalid Unicode escape sequence",
     "test": "tests/ruby.rs::ruby_unicode_escape_matcher_outcomes"
   },
+  "81684e323169d2eea52b4d88c456b2a5aa346473d5728e97a64eecc4fc8170e0": {
+    "message": "unexpected **nil; no keywords marker disallowed after keywords",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
+  "8178e04e3aba90b67f5e94bf113f448b49b3c3abd83af3a657fb428c11ff0e2a": {
+    "message": "invalid symbol",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_symbol_words",
+    "error": "EncodingError"
+  },
+  "81a24212bd99de4a818aa452bab5d474b3be582a91333dc6baacf9037d0f9fac": {
+    "message": "unknown or invalid encoding in the magic comment",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_supported_source_encoding",
+    "error": "ArgumentError"
+  },
   "8201b8f4baeec22e95b05dcf1db19c1df78dbfd690f6e203a5c33cbf0a280631": {
     "message": "expected an `end` to close the `def` statement",
     "test": "tests/ruby.rs::ruby_dependency_usage_requires_a_complete_source_graph, tests/ruby.rs::ruby_unavailable_assertion_proof_preserves_independent_handlers"
+  },
+  "8253077329b17850e44344c615313fdd923f911bc8cfc47eff871dbd286b7c49": {
+    "message": "_1 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
   },
   "852c925ad1526a12b9e87846a565ff8c8c8691a65529907d8be767572e570ad5": {
     "message": "unexpected void value expression",
@@ -199,9 +448,37 @@
     "message": "unexpected void value expression",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
   },
+  "87073e5499311a276cbd2be653e12d62ed703965f2ff25f337cedf3ab9fbf030": {
+    "message": "too big number for repeat range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "8d1e1c545a12a76bafe794cfacf1ef612aed90e6c27c55b316553be9cfc311e1": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
   "8d2cbe184ab7bbf09364bfc3c6da9c6fd489a6be08bdfcd45461a3d5b101013e": {
     "message": "empty char-class",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
+  },
+  "8d30ae63d43b159f38788766383d0951d1ee1ef3c715ff80d95f6ceb69714f50": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
+  },
+  "8ec6ad8856799845954b914a5dc44d10f1363bc92285280b4fb61cb6892d1d3c": {
+    "message": "empty range in char class",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_multiline_regex_ranges"
+  },
+  "8edbaa63691dcb81bb3a67ea1d1368be3f2877bc8e50911b7a382d65afb1f111": {
+    "message": "duplicated variable name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_pattern_bindings"
+  },
+  "90bb4f80ea0119f8284fccbb4792b9a3526187dd1ed76aba6fdc93ba5cea775b": {
+    "message": "unexpected `*`; no anonymous rest parameter",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
+  },
+  "90e253f06305203eba7662014bb9ccdfd8324b8754ac08b4e2e97df7f850b75e": {
+    "message": "numbered parameters are not allowed when an ordinary parameter is defined",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
   },
   "91027c82bc1c0a4cdccc1bb9f505e08c1bbfe2ccdaf4e0b4f50af3feb75d9424": {
     "message": "unterminated string; expected a closing delimiter for the interpolated string",
@@ -215,13 +492,49 @@
     "message": "unterminated string meets end of file",
     "test": "tests/ruby.rs::malformed_ruby_literal_inputs_report_incompleteness_without_losing_controls"
   },
+  "9601a87d0d550644fdff981f67363b279fa20eedb10bb208c56dbc1a1c3fa750": {
+    "message": "... after rest argument",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
   "98cbc37a867d499c109b1d264721bd314c8d00da03d4fb61e4736eea6560d0b0": {
     "message": "invalid hex escape sequence",
     "test": "tests/ruby.rs::ruby_definition_requirements_and_source_diagnostics_are_visible"
   },
+  "9f00b6e3939ee6240893a91b5271c6adc9347e6c9463fa24871757fe2a9ca836": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
+  "a0fed1110bc99880d7ada9bd49faa1e26a472b3ea7b4aea1fdadb46c7c72d318": {
+    "message": "char-class value at end of range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "a7114d69119fa3c699c39b1512506c72bd3a6c67fca07b7d06d6b9e9073b0446": {
+    "message": "char-class value at end of range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "a7a0db6542f6c2db1a6321944b75efd8b2987865b0c7773466974119241c346f": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
+  "a9b7b31ce8825db05fcf25df0e10bdfd2372bf4192f712236dee84905f76fbda": {
+    "message": "_3 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
   "abd66f2c550f10a74302c03578565ca954060cc6eb1e2e7ad74222e052651459": {
     "message": "unexpected end-of-input; expected a `)` to close the arguments",
     "test": "src/ruby/tests.rs::parameter_type_regexps_accept_percent_r_delimiters"
+  },
+  "ae84db52242ac5616aa534e3d8c5f49fd365788443c7766172dd1ca40faa85bd": {
+    "message": "a setter method cannot be defined in an endless method definition",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_endless_method_forms"
+  },
+  "b069748c39470c9f801fa8cf4d27e372836ca97a359168bf980f127fd7d7f5a8": {
+    "message": "unexpected `*`; no anonymous rest parameter",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
+  },
+  "b1a4a9fc4460d8d0dbc2087297f3e3deac3692c9e90c58312cd3941706e06cec": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
   },
   "b511135549a1b5f1b6e4972ffdf525e2da5f92f2f45434f487e7510c68f45e86": {
     "message": "/.../n has a non escaped non ASCII character in non ASCII-8BIT script",
@@ -231,9 +544,30 @@
     "message": "unterminated list; expected a closing delimiter for the `%I`",
     "test": "tests/ruby.rs::ruby_nul_lexical_context_preserves_only_executed_registrations"
   },
+  "b5a9dd4a1a3936b16ad588a88be44dd22f781b87e772c6083af06522941425b0": {
+    "message": "_2 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
+  "b66c13fcd2725dabebe56c2a8b4c3bc9a4f1b5eaa31a9c2f5c1f73362b9dacba": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
+  },
+  "b68cb395ce8aaa239c6cac8942133d4e1b5d89bbae45a4783fadacfcd7e09ded": {
+    "message": "invalid symbol",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_symbol_words",
+    "error": "EncodingError"
+  },
   "b7a2e5fa273c2ebf9c59e641d463ccf9ebcf49d088dfb83bb4b77876a36f35a3": {
     "message": "unexpected backslash, ignoring it",
     "test": "src/ruby/tests.rs::percent_r_delimiters_register_with_nesting_and_escapes"
+  },
+  "b80f3a5d99a23dddbf1bdafd169e8c4c89bc268ae34ae51aab6347d7864c5846": {
+    "message": "Invalid break",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_control_flow"
+  },
+  "b812a6b99d253545a168b8c7de5e3724350f491d7e7af8f6632a6ca0f31a7104": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
   },
   "bb4eb7c6104a40818eacb936fd5457ddcfd72155ee3026a16578d99478b5c140": {
     "message": "unterminated regexp meets end of file; expected a closing delimiter",
@@ -247,9 +581,17 @@
     "message": "invalid Unicode escape sequence",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
   },
+  "be55f1e54899a4542f4c9922282c239fefa3c63496c8d6ac16adb09e20f92acb": {
+    "message": "char-class value at end of range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
   "c01a3a00e2b461433f2a8a24e890173c3db9491bcae50885590b11d21fd9280d": {
     "message": "invalid Unicode escape sequence",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
+  },
+  "c0e9402c8fbe484f0c5f6712bb4a0c5566f5289d5f00ece2d55cdeaf3d562a18": {
+    "message": "Invalid redo",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_control_flow"
   },
   "c1639c3bfaa789acb73809b85f24be31d1c3fd1c0b36daab02f0be47ff088c90": {
     "message": "Invalid yield",
@@ -259,13 +601,38 @@
     "message": "unexpected 'end', ignoring it",
     "test": "tests/cli.rs::emit_fingerprints_records_each_ruby_definition_outcome"
   },
+  "c467ca9afce320cd634a196e37f56ce18a2e0e5fea057bdc4560d81304696b00": {
+    "message": "unexpected `,` in parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
+  },
   "c498fcf45ac55d9fdf60cc289fde6ffeffdfe70bb86a0bd771aaf635b11e3a9d": {
     "message": "Invalid yield",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
   },
+  "c68d42e27793abd41a8fe9e5dafc6a37664ce1ce9f9c0cd8b752bed87e35e587": {
+    "message": "_5 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
   "c6c766b5319919bc714b35dff05a1257ec19afaededcbc79764a85bf0b1e4427": {
     "message": "Invalid redo",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
+  },
+  "ca8b91ed901ebbc1edd5b05b681ce4a24104ed91cbf369cfa9d94f6245a1bd8d": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
+  },
+  "cda61980085eca7b6affa1a1eae385f2e18b85632ed38f5d17cd7838140efeb8": {
+    "message": "_4 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
+  "cdc270c887c17bfb9387906900e42faceb1876547faa03401016ab87a6a72e58": {
+    "message": "is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
+  },
+  "ced89000a8baafa399c38d3ab99e022cddc05b126a92a61ca1f2b42f0e967f4f": {
+    "message": "invalid symbol",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_symbol_words",
+    "error": "EncodingError"
   },
   "cf4ed8ad9d07d11d37924fe14e878b0125eb75b8b4035d6d2858ac1d95e66e7b": {
     "message": "Invalid yield",
@@ -275,13 +642,37 @@
     "message": "Invalid redo",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
   },
+  "cfcaf58079326d008ecdd540fbd3c6f5b4c9f804c1aba599c7726476a7639fa8": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
+  "d075422100ffa998ef4a12c0e57acb76af80669e03459b7a2bfef4156974ff7b": {
+    "message": "_7 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
+  "d088f9434ffc947569d86bcfe2603800775767d7f870c22f979664fa50b94e20": {
+    "message": "unexpected parameter order",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
+  "d09ba34b60b9d82d5a56be0659b3c0a6490c2df8b56c535bab3b1a3fa09694ce": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_parameter_bindings"
+  },
   "d179f9ae8de1cd85d6668f08074b4563199e3f9355e77e90cb9cd273f33fc312": {
     "message": "unterminated Unicode escape",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
   },
+  "d2efec6f4ba07b78c20b2c227cccdd347786a2aea0120aa8d04be024ea95b36d": {
+    "message": "unexpected multiple `*` splat parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
   "d3287fc94fa9f8f31b7f5fbbdd5e446f2c4ee45eb9f47f6f93aab13a3ffdbe29": {
     "message": "empty char-class",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
+  },
+  "d7cc9bf311f079dfd2952058f2b82e230f3456825c566e956ad45da16a561d3f": {
+    "message": "BEGIN is permitted only at toplevel",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
   },
   "d887bff4b3c4cef0affafbc48630e1eb2e85ffa8b1b4f18d25315a9b50900872": {
     "message": "unknown regexp option - b",
@@ -295,32 +686,138 @@
     "message": "expected a matching `)`",
     "test": "tests/ruby.rs::ruby_typed_diagnostics_route_by_kind_not_wording"
   },
+  "de46b5d64d06a82e833f464f717c39bd78af992006abbdf38e63aa47f9b65d80": {
+    "message": "duplicated argument name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
+  },
+  "df86d987d8ab9d9dcfc144507d5db49e1d30101a7d9001b75419323a3e01ce08": {
+    "message": "Invalid break",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_control_flow"
+  },
+  "dfcbe777db406fe146e2404f163772ee0be0c4d603a6ee015251c93e3168e053": {
+    "message": "duplicated variable name",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_pattern_bindings"
+  },
   "e187d08958ab1a61aca15c3d6fecffc1622bd8f1848804be31d8dd38d712bff5": {
     "message": "unexpected 'end', ignoring it",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
+  },
+  "e27b0be2d4e74178b03a18c040254bb68b2eb40a6651136e55a6ea8fb43d1b1b": {
+    "message": "unmatched range specifier",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "e2df5cb2bebae85973838ba877952cddbc544eba70549064188ecf3458d355e2": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
+  "e4b3a943d637515416a2fb5073b7d14e159c34cd51dd71532c5f298824d5f546": {
+    "message": "numbered parameter is already used in outer block",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_implicit_block_scopes"
+  },
+  "e6298650786af94394aff900c5d5ee5cf15955c4d08db159b1c7595524f5be4c": {
+    "message": "unexpected `&`; no anonymous block parameter",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
+  },
+  "e659212318220b2c10f0178cb0ea1a093b50fa716319f9bf876d27796cdd3736": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
+  "e666cbd9e554740ab9c09f562d8a44b19dbf11431bd449a49d4f385792234c67": {
+    "message": "unexpected class definition in method body",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_syntax"
+  },
+  "e6d2cd135e2da18c8b8d05d600865cb02a8370367773775af9b6b702849b3d82": {
+    "message": "numbered parameters are not allowed when 'it' is already used",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_implicit_block_scopes"
+  },
+  "e9fcdd2318f15d87af385063179ca5e6a56a5d7048c5c77811d8a0b093efd548": {
+    "message": "unexpected `,` in parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
+  "ea04a527200d314598d67788e25a25f77ddb42aec1f27d07a012d822d99f4819": {
+    "message": "char-class value at end of range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
   },
   "eb5681aa94dcaa68506e809ff97eb5dd57039e8567a1b83be4ac39f0214e6cab": {
     "message": "invalid Unicode escape sequence",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
   },
+  "ebb102a8eee8d2a2c86041aeb73af3b6d5d8eba027c8e3fc94eac643ace7b2c3": {
+    "message": "unknown or invalid encoding in the magic comment",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_supported_source_encoding",
+    "error": "ArgumentError"
+  },
   "ec4e8aa5b0d713d35f03317e3cc32f448448c304855e92363f98a045e26e85d2": {
     "message": "invalid Unicode escape sequence",
     "test": "tests/ruby.rs::ruby_unsupported_matchers_mark_partial_extraction_incomplete"
+  },
+  "eca9617699ca870368e8c7b6dba4ed65921233bb1b35b60a470c291af2e79219": {
+    "message": "unknown or invalid encoding in the magic comment",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_supported_source_encoding",
+    "error": "ArgumentError"
   },
   "ed59196aae7185c7a0e23faded3ec617cf2f32f9127e2c4fedbb0dc5d69c0628": {
     "message": "unexpected void value expression",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
   },
+  "eda3034c5ee9031b7daad69d2c145d03022ac3d2cd9e17cae977987b6bdc655f": {
+    "message": "a setter method cannot be defined in an endless method definition",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_endless_method_forms"
+  },
+  "f1461be3314bca744efa8ab82397de2719d3f66c750dfa495ca22fb0d48ccd5f": {
+    "message": "invalid symbol",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_symbol_words"
+  },
+  "f4b0a835b1c5ac3188f149183f08b1deae9834af4961cbeb82e079a91b89a582": {
+    "message": "unexpected parameter order",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
+  "f5b0107416fad0e8532c8fb2341b55be2eb6ece15e546b60d341e92d26e87ec8": {
+    "message": "unexpected `**`; no anonymous keyword rest parameter",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
+  },
+  "f5fe57daf7dcc605ca8faaa2c4316911ab1bc56b9e5310292833fe669617caf3": {
+    "message": "dynamic constant assignment",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_scope_in_the_same_file"
+  },
+  "f7736c83c3af071817bdc4deee1757e47128d97912ce1cd7aab3126a5e1d7d2f": {
+    "message": "char-class value at end of range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
   "f8e1cb88fd5898646c4c319c5aad1c762297f3ab3e3735a49167341af46e3197": {
     "message": "unterminated heredoc; can't find string \"DOC\" anywhere before EOF",
     "test": "tests/ruby.rs::ruby_nul_lexical_context_preserves_only_executed_registrations"
+  },
+  "f8f0ff6369783ca0065e3c08b99e1f1edd27ca7bda79d3b7d1fac02101c2b8a8": {
+    "message": "too big number for repeat range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
   },
   "f936bce4f00fe9ccc228744c7400d8e306370ccf79bc12811bd08ce422f883ab": {
     "message": "invalid Unicode escape sequence",
     "test": "tests/ruby.rs::ruby_syntax_boundaries_report_invalid_tokens_without_hiding_valid_outcomes"
   },
+  "fd12646708f6d01474325606d85b2f04df262e7790ea6c09dd5bc2a4fd5cb08a": {
+    "message": "unexpected parameter order",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_shapes"
+  },
+  "fd23c3be479e2194e8d53efdcbbd175fe22de12fcb469e46e155dafcc3db1ceb": {
+    "message": "_1 is reserved for numbered parameters",
+    "test": "tests/ruby.rs::ruby_local_mixins_refuse_writes_to_numbered_names"
+  },
+  "fdc32a7b350d2014164b0ff249c43cf96a86f50765410cb3bd33358c03f09a9a": {
+    "message": "char-class value at end of range",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "fe9bc446f2ab09dec6d9fbd09729a93586e8709db3aed9b4a44660001511ef86": {
+    "message": "unexpected `*`; anonymous rest parameter is also used within block",
+    "test": "tests/ruby.rs::ruby_local_mixins_require_bound_argument_forwarding"
+  },
   "ff1dfc19868da8e52561255474e998d36d9eaacea6409c517439f62bf9f3246f": {
     "message": "too big number for repeat range",
     "test": "tests/ruby.rs::ruby_matcher_compilation_reports_limits_but_not_unsupported_syntax"
+  },
+  "ffb270b4089e628360acc9710fe3d37cfa5d26390038f82151aaf95c0bcc1c61": {
+    "message": "empty range in char class",
+    "test": "tests/ruby.rs::ruby_local_mixins_validate_multiline_regex_ranges"
   }
 }

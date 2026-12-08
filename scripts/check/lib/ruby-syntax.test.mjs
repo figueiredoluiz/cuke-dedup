@@ -54,14 +54,14 @@ test("judge fails a missing, duplicated or unexpected result", () => {
 /** Identical captured contents collapse to one entry; a listed hash carries its message. */
 test("capturedEntries keeps one path per content and attaches listed rejections", () => {
   const bad = "x = 1\n\n  y = /[b-a]/\n";
-  const rejections = new Map([[hash(bad), "empty range in char class"]]);
+  const rejections = new Map([[hash(bad), { error: "SyntaxError", message: "empty range in char class" }]]);
   const { entries, stale } = capturedEntries(
     [file("c.rb", "ok = 1\n"), file("a.rb", bad), file("b.rb", "ok = 1\n")],
     rejections,
   );
   assert.deepEqual(entries, [
-    { path: "a.rb", hash: hash(bad), expected: "empty range in char class" },
-    { path: "b.rb", hash: hash("ok = 1\n"), expected: "" },
+    { path: "a.rb", hash: hash(bad), expected: "empty range in char class", expectedError: "SyntaxError" },
+    { path: "b.rb", hash: hash("ok = 1\n"), expected: "", expectedError: "SyntaxError" },
   ]);
   assert.deepEqual(stale, []);
 });
@@ -83,7 +83,7 @@ test("capturedEntries applies tracked fixture rejections without requiring them"
 /** A listed source no run captured is stale; an empty capture is an error. */
 test("capturedEntries reports listed sources no capture has, and an empty capture", () => {
   const gone = hash("removed = 1\n");
-  const { entries, stale } = capturedEntries([file("a.rb", "ok = 1\n")], new Map([[gone, "x"]]));
+  const { entries, stale } = capturedEntries([file("a.rb", "ok = 1\n")], new Map([[gone, { error: "SyntaxError", message: "x" }]]));
   assert.deepEqual(stale, [gone]);
   assert.equal(entries[0].expected, "");
   assert.throws(() => capturedEntries([], new Map()), { message: /no captured Ruby sources/ });
@@ -94,7 +94,7 @@ test("parseRejections accepts a complete list and names each malformed entry", (
   const key = hash("x");
   assert.deepEqual(
     parseRejections({ [key]: { message: "empty char-class", test: "ruby::empty_class" } }),
-    new Map([[key, "empty char-class"]]),
+    new Map([[key, { error: "SyntaxError", message: "empty char-class" }]]),
   );
   const rows = [
     [[], /JSON object/],
@@ -106,4 +106,34 @@ test("parseRejections accepts a complete list and names each malformed entry", (
     [{ [key]: { message: "m" } }, new RegExp(`${key} needs the owning test name`)],
   ];
   for (const [value, message] of rows) assert.throws(() => parseRejections(value), { message });
+});
+
+/** A captured encoding rejection must match both the declared exception and diagnostic. */
+test("judge admits only the declared encoding rejection", () => {
+  const source = "# coding: unknown\nstep()\n";
+  const message = "unknown or invalid encoding in the magic comment";
+  const fileName = "a.rb";
+  const { entries } = capturedEntries(
+    [file(fileName, source)],
+    parseRejections({ [hash(source)]: { message, error: "ArgumentError", test: "ruby::encoding" } }),
+  );
+  const observed = { path: fileName, status: "error", error: "ArgumentError", message };
+  assert.deepEqual(judge(entries, [observed]), { failures: [], rejected: 1 });
+  for (const result of [
+    { ...observed, message: "unrelated argument" },
+    { ...observed, error: "EncodingError" },
+    { ...observed, status: "syntax", error: undefined },
+    { path: fileName, status: "compiled" },
+  ]) {
+    assert.equal(judge(entries, [result]).failures.length, 1);
+  }
+  assert.equal(judge([{ path: fileName, expected: "" }], [observed]).failures.length, 1);
+  const encodingEntry = parseRejections({ [hash(source)]: { message, error: "EncodingError", test: "ruby::encoding" } });
+  const symbols = capturedEntries([file(fileName, source)], encodingEntry).entries;
+  assert.deepEqual(judge(symbols, [{ ...observed, error: "EncodingError" }]), { failures: [], rejected: 1 });
+  assert.equal(judge(symbols, [observed]).failures.length, 1);
+  assert.throws(
+    () => parseRejections({ [hash(source)]: { message, error: "RuntimeError", test: "ruby::encoding" } }),
+    /unsupported rejection error/,
+  );
 });

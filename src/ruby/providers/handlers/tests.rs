@@ -53,7 +53,7 @@ fn bound_methods_require_unique_bindings_classes_and_unmodified_lookup() {
                 .or_default()
                 .push((assignment, left, value));
         }
-        let mut graph = Graph::new(&units, &[]);
+        let mut graph = Graph::new(&units, &[], None);
         graph.classes.insert(
             "Bound".into(),
             nodes

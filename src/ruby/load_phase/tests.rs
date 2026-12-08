@@ -59,7 +59,7 @@ fn load_phase_statements_follow_the_allowlist() {
     ];
     for (source, expected) in cases {
         let tree = parse(source);
-        assert_eq!(closed(tree.root_node(), source), expected, "{source}");
+        assert_eq!(closed(tree.root_node(), source, None), expected, "{source}");
     }
 }
 
@@ -124,5 +124,107 @@ fn contained_calls_sit_in_instance_methods_of_load_phase_declarations() {
             })
             .unwrap();
         assert_eq!(contained_scope(call).is_some(), expected, "{source}");
+    }
+}
+
+/// Allows ordinary literal escapes and bounds consecutive modifiers in the original bytes.
+#[test]
+fn mixin_native_escape_depth_is_bounded() {
+    for (literal, supported) in [
+        (r"plain", true),
+        (r"\n\r", true),
+        (r"\c? \C-a \M-x", true),
+        (r"\M-\C-a", true),
+        (r"\c\M-a", true),
+        (r"\\c\\c\\c", true),
+        (r"\c\c\c", false),
+        (r"\M-\C-\c", false),
+        (r"\M-\M-\M-", false),
+    ] {
+        assert_eq!(
+            super::mixin_escape_depth_supported(literal),
+            supported,
+            "{literal}"
+        );
+    }
+}
+
+/// Cucumber's group builder consumes escapes in pairs and treats bracket contents as literal.
+#[test]
+fn cucumber_step_groups_follow_escape_parity_and_class_state() {
+    for count in 0..=5 {
+        let slashes = "\\".repeat(count);
+        for (open, close, grouped) in [("(?<name>", ")", false), ("(?:", ")", true)] {
+            let pattern = format!("{slashes}{open}item{slashes}{close}");
+            assert_eq!(
+                super::cucumber_regex_groups_supported(&pattern),
+                count % 2 == 1 || grouped,
+                "{pattern}"
+            );
+            assert!(super::cucumber_regex_groups_supported(&format!(
+                "[{pattern}]"
+            )));
+        }
+    }
+    for (pattern, valid) in [("(?<=a)(?<!b)", true), ("[])]", false), ("[]([)]", false)] {
+        assert_eq!(
+            super::cucumber_regex_groups_supported(pattern),
+            valid,
+            "{pattern}"
+        );
+    }
+}
+
+/// Keyword limits apply separately to each signature or argument list and ignore other slots.
+#[test]
+fn mixin_keyword_counts_respect_each_list() {
+    for (source, limit, valid) in [
+        ("def f(x:, y: 1, **rest); end", 2, true),
+        ("def f(x:, y: 1, **rest); end", 1, false),
+        ("def f(x, y, *rest); end", 0, true),
+        ("send_it(1, x: 2, y: 3)", 2, true),
+        ("send_it(1, x: 2, y: 3)", 1, false),
+        ("call { |x:, y:| x }", 1, false),
+        ("->(x:, y:) { x }", 1, false),
+        ("def f(x:); send_it(y: 1); end", 1, true),
+        ("{x: 1, y: 2}", 1, true),
+        ("[x: 1, y: 2]", 1, true),
+        ("send_it({x: 1, y: 2})", 1, true),
+        ("send_it(*rest, x: 1, y: 2)", 1, true),
+        ("send_it(x: 1, y: 2, **rest)", 1, true),
+        ("send_it(x: 1, y: 2, 0 => 3)", 1, true),
+        ("send_it(x: 1, x: 2)", 1, true),
+        ("self[x: 1, y: 2]", 1, false),
+        ("def f; yield(x: 1, y: 2); end", 1, false),
+        ("def f; super(x: 1, y: 2); end", 1, false),
+    ] {
+        let tree = parse(source);
+        let supported = crate::ruby::descendants(tree.root_node())
+            .into_iter()
+            .all(|node| super::mixin_keyword_count_supported(node, source, limit, &mut |_| true));
+        assert_eq!(supported, valid, "{source}");
+    }
+}
+
+/// Both delimiters use Ruby's newline and backslash-continuation rules for every caller.
+#[test]
+fn ruby_regex_literal_decodes_logical_lines() {
+    for (open, close) in [("/", "/"), ("%r{", "}")] {
+        for (body, expected) in [
+            ("a\r\nb", "a\nb"),
+            ("a\nb", "a\nb"),
+            ("a\rb", "a\rb"),
+            ("a\\\r\nb", "ab"),
+            ("a\\\nb", "ab"),
+            ("a\\\rb", "a\\\rb"),
+            ("a\\\\\r\nb", "a\\\\\nb"),
+        ] {
+            let raw = format!("{open}{body}{close}i");
+            assert_eq!(
+                crate::ruby::regex_literal(&raw),
+                Some((expected.to_owned(), "i".to_owned())),
+                "{raw:?}"
+            );
+        }
     }
 }

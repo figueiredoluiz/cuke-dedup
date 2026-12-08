@@ -12,7 +12,7 @@ fn resolve_with_probes(
     budget: (usize, usize),
     candidate_limit: usize,
 ) -> DiscoveredFiles {
-    let config = Config::load(root, Default::default()).unwrap();
+    let config = Config::load(&root, Default::default()).unwrap();
     let mut files = DiscoveredFiles {
         definitions: selected
             .iter()
@@ -29,6 +29,7 @@ fn resolve_with_probes(
         &mut files,
         budget,
         candidate_limit,
+        MAX_PROJECT_METADATA_BYTES,
     )
     .unwrap();
     files
@@ -488,6 +489,7 @@ fn admitted_loads_remove_files_from_the_skipped_list() {
         &mut files,
         (3, usize::MAX),
         MAX_DEPENDENCY_CANDIDATE_PROBES,
+        MAX_PROJECT_METADATA_BYTES,
     )
     .unwrap();
     let skipped: Vec<_> = files
@@ -655,6 +657,110 @@ fn source_enumeration_ruby_bounds_configured_assertion_aliases() {
             assert_eq!(notice.message, message);
         } else {
             assert!(finalized.uncertainties.is_empty());
+        }
+    }
+}
+
+/// Optional request evidence is bounded and shares its text with the extraction session.
+#[test]
+fn mixin_request_metadata_keeps_edges_at_the_byte_limit() {
+    use crate::ruby::RUBY_ADAPTER;
+    use crate::source_adapter::{SourceAdapter, SourceExtractionSession};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::config::canonical_platform_path(dir.path()).unwrap();
+    let entry = SourceFile {
+        path: root.join("entry.rb"),
+        language: crate::ruby::RUBY,
+    };
+    std::fs::write(
+        &entry.path,
+        "require_relative 'first'\nrequire_relative 'later'\nclass Receiver; include Helper; end\nGiven('same') { first() }; Then('same') { second() }",
+    )
+    .unwrap();
+    std::fs::write(root.join("first.rb"), "module Helper; end\n").unwrap();
+    std::fs::write(root.join("later.rb"), "module OtherHelper; end\n").unwrap();
+    let config = Config::load(&root, Default::default()).unwrap();
+    let one_request = 2 * size_of::<usize>()
+        + size_of::<SourceLoadRequest>()
+        + literal_string("'first'").unwrap().capacity();
+    for (limit, expected) in [
+        (0, 0),
+        (one_request - 1, 0),
+        (one_request, 1),
+        (2 * one_request, 2),
+    ] {
+        let mut files = DiscoveredFiles {
+            definitions: vec![entry.clone()],
+            ..DiscoveredFiles::default()
+        };
+        resolve_graph(
+            &config,
+            &ExcludeSet::default(),
+            &mut files,
+            (2, 1024),
+            1024,
+            limit,
+        )
+        .unwrap();
+        assert_eq!(outcome(&files), (vec![1, 2], Vec::new()));
+        let mut session =
+            SourceExtractionSession::new(&root).with_dependencies(&files.dependencies);
+        let copied = session.dependency_edges();
+        let stored =
+            |edge: &SourceDependency| matches!(edge.request, LoadRequestEvidence::Recorded(_));
+        assert_eq!(
+            files
+                .dependencies
+                .iter()
+                .filter(|edge| stored(edge))
+                .count(),
+            expected
+        );
+        for (original, copied) in files.dependencies.iter().zip(copied) {
+            assert_eq!(stored(original), stored(&copied));
+            match (&original.request, &copied.request) {
+                (
+                    LoadRequestEvidence::Recorded(original),
+                    LoadRequestEvidence::Recorded(copied),
+                ) => {
+                    assert!(Arc::ptr_eq(original, copied));
+                }
+                (LoadRequestEvidence::BudgetExceeded, LoadRequestEvidence::BudgetExceeded) => {}
+                _ => panic!("cloning lost request evidence"),
+            }
+        }
+
+        RUBY_ADAPTER
+            .prepare_session(&files.definitions, &mut session)
+            .unwrap();
+        let mut definitions = Vec::new();
+        for file in &files.definitions {
+            let source = std::fs::read_to_string(&file.path).unwrap();
+            definitions.extend(
+                RUBY_ADAPTER
+                    .extract_with_session(&source, file, &mut session)
+                    .unwrap()
+                    .definitions,
+            );
+        }
+        let finalized = session
+            .finalize(&files.definitions, &mut definitions)
+            .unwrap();
+        let complete = expected == 2;
+        assert_eq!(definitions.len(), if complete { 2 } else { 0 }, "{limit}");
+        assert_eq!(
+            finalized.uncertainties.is_empty(),
+            complete,
+            "{finalized:?}"
+        );
+        if !complete {
+            assert!(
+                finalized.uncertainties.iter().any(|issue| issue
+                    .message
+                    .contains("source proof exceeded its mixin request metadata byte limit")),
+                "{finalized:?}"
+            );
         }
     }
 }
@@ -1624,6 +1730,7 @@ fn resolve_with_explicit_config(
         &mut files,
         (usize::MAX, usize::MAX),
         MAX_DEPENDENCY_CANDIDATE_PROBES,
+        MAX_PROJECT_METADATA_BYTES,
     )
     .unwrap();
     files

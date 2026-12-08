@@ -35,7 +35,7 @@ fn isolated_owner_shapes_retain_only_closed_constructor_proofs() {
         ))];
         assert!(!units[0].tree.root_node().has_error());
         let mut result = Providers::default();
-        Graph::new(&units, &[]).isolated_instances(&mut result);
+        Graph::new(&units, &[], None).isolated_instances(&mut result);
         assert_eq!(
             result
                 .0
@@ -56,7 +56,7 @@ fn forwarders_reject_ambiguous_and_protected_namespace_inventories() {
         .find(|n| n.kind() == "module")
         .unwrap();
     for (count, protected) in [(2, false), (1, true)] {
-        let mut graph = Graph::new(&units, &[]);
+        let mut graph = Graph::new(&units, &[], None);
         graph.namespaces.insert("Forward".into(), count);
         if protected {
             graph.protected_modules.insert(owner.id());
@@ -71,7 +71,7 @@ fn forwarders_reject_ambiguous_and_protected_namespace_inventories() {
 fn forwarders_reject_dynamic_namespace_names() {
     let units = [test_unit("module self::Forward; def self.register(pattern, &handler); REGISTER.call(pattern, &handler); end; end")];
     assert!(!units[0].tree.root_node().has_error());
-    let mut graph = Graph::new(&units, &[]);
+    let mut graph = Graph::new(&units, &[], None);
     graph.collect_forwarders();
     assert!(graph.forwarders.is_empty());
 }
@@ -85,7 +85,7 @@ fn registration_alias_shorthand_dispatch_does_not_gain_export_trust() {
     let nodes = descendants(units[0].tree.root_node());
     let references = identifier_references(&nodes, source);
     let mut result = Providers::default();
-    Graph::new(&units, &[]).local_export_aliases(
+    Graph::new(&units, &[], None).local_export_aliases(
         0,
         &nodes,
         &references,
@@ -116,10 +116,10 @@ fn exhausted_optional_budget_withdraws_proofs_and_retains_direct_findings() {
         let mut exhausted = false;
         let mut complete = false;
         for limit in (0..=size * 20).step_by((size / 4).max(1)) {
-            let graph = Graph::new(&units, &[]);
+            let graph = Graph::new(&units, &[], None);
             graph.set_proof_limit(limit);
-            let (providers, assertions) = Providers::collect_proofs(&units, &[], graph);
-            let incomplete = providers.work_exhausted();
+            let (providers, assertions) = Providers::collect_proofs(&units, &[], None, graph);
+            let incomplete = providers.proof_limit().is_some();
             exhausted |= incomplete;
             complete |= !incomplete;
             if incomplete { assert!(providers.0.is_empty()); }
@@ -155,7 +155,7 @@ fn closed_execution_stops_after_prior_or_partial_budget_exhaustion() {
         .child_by_field_name("body")
         .unwrap();
     for prior in [false, true] {
-        let graph = Graph::new(&units, &[]);
+        let graph = Graph::new(&units, &[], None);
         graph.set_proof_limit(
             nodes.len() * 2
                 + 2
@@ -179,7 +179,7 @@ fn closed_execution_stops_after_prior_or_partial_budget_exhaustion() {
             usize::from(!prior)
         );
     }
-    let graph = Graph::new(&units, &[]);
+    let graph = Graph::new(&units, &[], None);
     let mut result = Providers::default();
     graph.closed_execution(&mut result);
     assert!(!graph.budget_exhausted());
@@ -189,12 +189,355 @@ fn closed_execution_stops_after_prior_or_partial_budget_exhaustion() {
     );
 }
 
+/// The mixin pass discards all sites after prior or partial work exhaustion.
+#[test]
+fn ruby_local_mixins_respect_the_proof_budget() {
+    let source =
+        "module First; extend self; end\nmodule Second; extend self; end\nGiven('step') { work() }";
+    let units = [test_unit(source)];
+    let complete_work = 28 + source.len() + units[0].tree.root_node().descendant_count();
+    for (limit, prior, complete) in [
+        (complete_work, false, true),
+        (complete_work - 1, false, false),
+        (27, false, false),
+        (complete_work, true, false),
+    ] {
+        let mut graph = Graph::new(&units, &[], None);
+        graph.set_proof_limit(limit);
+        for declaration in super::super::bindings::semantic_children(units[0].tree.root_node()) {
+            if declaration.kind() == "module" {
+                let key = text(declaration.child_by_field_name("name").unwrap(), source);
+                graph.namespaces.insert(key.to_owned(), 1);
+                graph.root_modules.insert(key.to_owned(), (0, declaration));
+            }
+        }
+        assert_eq!(
+            graph.charge_proof_work(if prior { limit + 1 } else { 0 }),
+            prior
+        );
+        let proof = graph.load_mixins(None);
+        assert_eq!(graph.budget_exhausted(), !complete, "{limit}, {prior}");
+        assert_eq!(
+            proof
+                .as_ref()
+                .map(|proof| proof.sites.iter().map(BTreeSet::len).sum::<usize>()),
+            complete.then_some(2),
+            "{limit}, {prior}"
+        );
+    }
+}
+
+/// A small index allowance refuses relevant declarations and ignores unrelated names entirely.
+#[test]
+fn ruby_local_mixins_bound_the_shadow_index() {
+    let units = [test_unit(
+        "class Carrier::Child; end; class Other::Child; end",
+    )];
+    for (names, limit, expected) in [
+        (&["Absent"][..], 0, Some(0)),
+        (&["Carrier"][..], 0, Some(0)),
+        (&["Carrier", "Child"][..], 0, None),
+        (&["Carrier", "Child"][..], 8192, Some(1)),
+    ] {
+        let graph = Graph::new(&units, &[], None);
+        graph.mixin_metadata.set(WorkBudget::new(limit));
+        let operands = names
+            .iter()
+            .enumerate()
+            .map(|(id, &name)| (name, id))
+            .collect();
+        let shadows = graph.mixin_shadows(&operands, &mut BTreeMap::new());
+        assert_eq!(
+            shadows.as_ref().map(|shadows| shadows.sites.len()),
+            expected,
+            "{names:?}, {limit}"
+        );
+    }
+}
+
+/// Qualified owner parsing spends work before comparing long enclosing names.
+#[test]
+fn ruby_mixin_namespace_parsing_is_bounded() {
+    let parent = "Namespace".repeat(128);
+    let units = [test_unit(&format!(
+        "module {parent}::Owner; module Prefix; end; module Prefix::Carrier; end; end"
+    ))];
+    let operands = BTreeMap::from([("Carrier", 0)]);
+    for (limit, complete) in [(64, false), (8192, true)] {
+        let graph = Graph::new(&units, &[], None);
+        graph.set_proof_limit(limit);
+        assert_eq!(
+            graph
+                .mixin_shadows(&operands, &mut BTreeMap::new())
+                .is_some(),
+            complete,
+            "{limit}"
+        );
+        assert_eq!(graph.budget_exhausted(), !complete, "{limit}");
+    }
+}
+
+/// Repeated queries share a cursor-built index of a body's earlier lexical declarations.
+#[test]
+fn ruby_mixin_lexical_declarations_are_indexed_once() {
+    let noise = (0..90)
+        .map(|index| format!("module Noise{index}; end; "))
+        .collect::<String>();
+    let qualified = "module Prefix::Carrier; end; ".repeat(90);
+    let units = [test_unit(&format!(
+        "module Outer; module Prefix; end; {noise}{qualified} end"
+    ))];
+    let operands = BTreeMap::from([("Carrier", 0)]);
+    let graph = Graph::new(&units, &[], None);
+    graph.set_proof_limit(4800);
+    assert!(graph
+        .mixin_shadows(&operands, &mut BTreeMap::new())
+        .is_some());
+    assert!(!graph.budget_exhausted());
+}
+
+/// Only the diagnostic that would survive collection and merge needs a source location.
+#[test]
+fn ruby_mixins_allocate_only_the_first_contained_location() {
+    use crate::model::SourceLocation;
+    use crate::ruby::{
+        ownership::RegistrationEffects, registration_aliases::RegistrationAliases,
+        registration_wrappers::RegistrationWrappers,
+    };
+    use std::cell::Cell;
+
+    let unit = test_unit("module Local; extend self; extend self; end");
+    let root = unit.tree.root_node();
+    let calls: Vec<_> = crate::ruby::descendants(root)
+        .into_iter()
+        .filter(|node| node.kind() == "call")
+        .map(|node| node.start_byte())
+        .collect();
+    assert_eq!(calls.len(), 2);
+    let proof = Proof {
+        load_mixins: calls.iter().copied().collect(),
+        ..Proof::default()
+    };
+    let allocated = Cell::new(0);
+    let collect = |name: &str| {
+        RegistrationEffects::collect(
+            &|node| {
+                allocated.set(allocated.get() + 1);
+                SourceLocation::new(name, 1, node.start_byte() + 1, 1, node.end_byte() + 1)
+            },
+            true,
+            root,
+            &unit.source,
+            &RegistrationAliases::default(),
+            &RegistrationWrappers::default(),
+            Some(&proof),
+        )
+    };
+    let first = collect("first.rb");
+    assert!(first.escaped_call().is_none());
+    assert_eq!(allocated.get(), 1);
+    let mut suite = RegistrationEffects::default();
+    suite.extend(first);
+    suite.extend(collect("second.rb"));
+    suite.open_load_phase();
+    let location = suite.escaped_call().unwrap();
+    assert_eq!(location.path, Path::new("first.rb"));
+    assert_eq!(location.column, calls[0] + 1);
+}
+
+/// Cycle detection follows canonical edge callers even when preparation uses a selected alias.
+#[test]
+fn ruby_local_mixins_refuse_cycles_through_selected_aliases() {
+    use crate::config::{Config, ConfigOverrides};
+    use crate::discovery::discover;
+
+    let root = tempfile::tempdir().unwrap();
+    let subdir = root.path().join("subdir");
+    std::fs::create_dir(&subdir).unwrap();
+    let helper = subdir.join("../helper.rb");
+    let steps = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    std::fs::write(root.path().join("steps.rb"), steps).unwrap();
+    let config = Config::load(
+        root.path(),
+        ConfigOverrides {
+            definitions: Some(vec!["steps.rb".into()]),
+            ..ConfigOverrides::default()
+        },
+    )
+    .unwrap();
+    for (helper_source, acyclic) in [
+        ("module LocalHelper; end", true),
+        ("require_relative 'steps'\nmodule LocalHelper; end", false),
+    ] {
+        std::fs::write(&helper, helper_source).unwrap();
+        let mut files = discover(&config).unwrap();
+        assert_eq!(files.dependencies.len(), if acyclic { 1 } else { 2 });
+        files
+            .definitions
+            .iter_mut()
+            .find(|file| file.path.ends_with("helper.rb"))
+            .unwrap()
+            .path = helper.clone();
+        let units = load_units(
+            &files.definitions,
+            (MAX_REGISTRATION_MODULES, MAX_REGISTRATION_MODULE_BYTES),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            source_graph_acyclic(
+                units
+                    .iter()
+                    .map(|unit| (unit.file.path.as_path(), unit.canonical_path.as_path())),
+                &files.dependencies,
+            ),
+            acyclic,
+            "{helper_source}",
+        );
+        let entry = &units
+            .iter()
+            .find(|unit| unit.file.path.ends_with("steps.rb"))
+            .unwrap()
+            .file
+            .path;
+        let canonical_root = crate::config::canonical_platform_path(root.path()).unwrap();
+        let providers = Providers::from_units(
+            &units,
+            &files.dependencies,
+            Some(&crate::contained_read::input::InputRoots::new(
+                &canonical_root,
+                &[],
+            )),
+        )
+        .unwrap();
+        assert_eq!(
+            providers
+                .get(entry, steps)
+                .map_or(0, |proof| proof.load_mixins.len()),
+            usize::from(acyclic),
+            "{helper_source}",
+        );
+    }
+}
+
+/// Optional mixin work cannot erase completed registration proofs.
+#[test]
+fn ruby_local_mixins_preserve_independent_provider_proofs() {
+    let declarations = "module Carrier; end; ".repeat(90);
+    let reopenings = "class Carrier::Target; end; ".repeat(90);
+    for (body, exhausted) in [
+        ("", false),
+        ("def helper; include Carrier; end;", false),
+        ("class Receiver; include Carrier; end;", true),
+    ] {
+        let source = format!(
+            "module Carrier; end; module Sandbox; {declarations}{reopenings} end; REGISTER = method(:Given); REGISTER.call('step') {{ work() }}; {body}"
+        );
+        let units = [test_unit(&source)];
+        let graph = Graph::new(&units, &[], None);
+        graph.set_proof_limit(4800);
+        let (providers, _) = Providers::collect_proofs(&units, &[], None, graph);
+        let proof = providers.get(&units[0].file.path, &source).expect(body);
+        assert_eq!(proof.calls.len(), 1, "{body}");
+        assert_eq!(providers.proof_limit().is_some(), exhausted, "{body}");
+        assert!(proof.load_mixins.is_empty(), "{body}");
+    }
+}
+
+/// Exhaustion while resolving a mixin load propagates through the public finalization diagnostic.
+#[test]
+fn ruby_local_mixins_report_exhausted_load_resolution() {
+    use crate::config::{Config, ConfigOverrides};
+    use crate::discovery::discover;
+    use crate::source_adapter::{SourceAdapter, SourceExtractionSession};
+
+    let root = tempfile::tempdir().unwrap();
+    let source = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    std::fs::write(root.path().join("steps.rb"), source).unwrap();
+    let config = Config::load(
+        root.path(),
+        ConfigOverrides {
+            definitions: Some(vec!["*.rb".into()]),
+            ..ConfigOverrides::default()
+        },
+    )
+    .unwrap();
+    let adapter = super::super::RubyAdapter;
+    for (spent, children, limit) in [
+        (0, 0, None),
+        (1024, 0, Some("work")),
+        (0, 8000, Some("mixin metadata byte")),
+    ] {
+        let declarations = "module LocalHelper; end; ".repeat(children);
+        let helper = format!("module LocalHelper; end; module Storage; {declarations} end");
+        std::fs::write(root.path().join("helper.rb"), helper).unwrap();
+        let files = discover(&config).unwrap();
+        assert_eq!(files.dependencies.len(), 1);
+        let units = load_units(&files.definitions, (2, 1 << 20))
+            .unwrap()
+            .unwrap();
+        let canonical_root = crate::config::canonical_platform_path(root.path()).unwrap();
+        let roots = crate::contained_read::input::InputRoots::new(&canonical_root, &[]);
+        let graph = Graph::new(&units, &files.dependencies, Some(&roots));
+        if children == 0 {
+            graph.set_proof_limit(1024);
+        }
+        assert!(!graph.charge_load_work(spent));
+        let (providers, assertions) = Providers::collect_proofs(&units, &[], Some(&roots), graph);
+        for path in providers
+            .0
+            .values()
+            .filter_map(|proof| proof.mixin_snapshot.as_ref().map(|snapshot| &snapshot.path))
+        {
+            assert_eq!(
+                Arc::strong_count(path),
+                2,
+                "one snapshot and one edge share the path"
+            );
+        }
+        let mut session =
+            SourceExtractionSession::new(&canonical_root).with_dependencies(&files.dependencies);
+        let state = session.state::<super::super::RubySession>().unwrap();
+        state.providers = providers;
+        state.assertions = assertions;
+        let mut definitions = Vec::new();
+        for input in &units {
+            definitions.extend(
+                adapter
+                    .extract_with_session(&input.source, &input.file, &mut session)
+                    .unwrap()
+                    .definitions,
+            );
+        }
+        let result = session
+            .finalize(&files.definitions, &mut definitions)
+            .unwrap();
+        assert_eq!(
+            definitions.len(),
+            if limit.is_some() { 0 } else { 2 },
+            "{result:?}"
+        );
+        if let Some(limit) = limit {
+            let description = format!("source proof exceeded its {limit} limit");
+            assert!(
+                result
+                    .uncertainties
+                    .iter()
+                    .any(|issue| issue.message.contains(&description)),
+                "{result:?}"
+            );
+        } else {
+            assert!(result.uncertainties.is_empty(), "{result:?}");
+        }
+    }
+}
+
 /// Verify proof passes retain exhaustion and load-work accounting while refusing optional proofs.
 #[test]
 fn optional_passes_share_exhaustion_without_resetting_load_work() {
     let source = "module Local; def self.safe; end; end; register = method(:Given); register.call('step') { work() }";
     let units = [test_unit(source)];
-    let graph = Graph::new(&units, &[]);
+    let graph = Graph::new(&units, &[], None);
     graph.set_proof_limit(2);
     assert!(!graph.charge_proof_work(1));
     assert!(!graph.charge_load_work(1));
@@ -219,7 +562,7 @@ fn isolated_constructor_requires_preceding_class_initialization() {
         "instance = Local.new; class Local; def run; end; end; instance.run",
     )];
     let mut result = Providers::default();
-    Graph::new(&units, &[]).isolated_instances(&mut result);
+    Graph::new(&units, &[], None).isolated_instances(&mut result);
     assert!(result.0.is_empty());
 }
 
@@ -235,7 +578,7 @@ fn optional_proof_collectors_fail_closed_at_each_work_boundary() {
     let mut completed = [false; 5];
     for limit in 0..nodes.len() * 4 {
         for collector in 0..5 {
-            let graph = Graph::new(&units, &[]);
+            let graph = Graph::new(&units, &[], None);
             graph.set_proof_limit(limit);
             let mut result = Providers::default();
             match collector {
@@ -278,10 +621,30 @@ fn optional_proof_collectors_fail_closed_at_each_work_boundary() {
     assert_eq!(completed, [true; 5]);
 }
 
+/// Counts the growing inherited visited sets against the load-work allowance.
+#[test]
+fn inherited_ruby_load_resolution_charges_each_visited_set_copy() {
+    for (limit, trusted) in [(6, false), (12, true)] {
+        let mut graph = Graph::new(&[], &[], None);
+        graph.set_proof_limit(limit);
+        for dependency in 1..=3 {
+            let caller = (dependency - 1, 10, 1);
+            graph.incoming.insert(dependency, vec![(caller, true)]);
+            graph.loads.insert(caller);
+        }
+        assert_eq!(
+            graph.available_with_inheritance((3, 1, 1), (0, 1, 1), &mut BTreeSet::new(), true),
+            trusted,
+            "{limit}"
+        );
+        assert_eq!(graph.budget_exhausted(), !trusted, "{limit}");
+    }
+}
+
 /// Verify load-proof exhaustion leaves no cached authority and dependency-only targets require explicit marking.
 #[test]
 fn load_proof_work_exhaustion_withdraws_optional_trust() {
-    let graph = Graph::new(&[], &[]);
+    let graph = Graph::new(&[], &[], None);
     let limit = crate::resource_limits::MAX_ASSERTION_RESOLUTION_WORK;
     assert!(!graph.charge_load_work(limit));
     assert!(!graph.available((0, 1, 1), (1, 1, 1), &mut BTreeSet::new()));
@@ -308,7 +671,7 @@ fn exhausted_load_proof_reports_incompleteness_without_losing_direct_definitions
     session
         .state::<super::super::RubySession>()
         .unwrap()
-        .providers = Providers(BTreeMap::new(), true);
+        .providers = Providers(BTreeMap::new(), Some("work"), None);
     let result = super::super::RubyAdapter
         .extract_with_session(
             "Given('first') { work() }; Then('second') { work() }",

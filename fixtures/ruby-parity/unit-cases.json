@@ -3767,10 +3767,10 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
-          "name": "cucumber_expression_rejects_work_above_the_limit",
+          "name": "cucumber_expression_charges_hard_limit_refusals",
           "requiredStatus": "engine-invariant",
           "stage": "regex-compiler",
-          "rationale": "Adapter-independent stage `regex-compiler`: An expression exceeding the per-matcher parser work limit yields a resource refusal.",
+          "rationale": "Adapter-independent stage `regex-compiler`: Work rejected by the absolute parser limit still reaches the caller’s work accounting.",
           "behaviorClass": "shared-engine-invariant"
         },
         {

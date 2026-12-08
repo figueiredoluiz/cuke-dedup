@@ -205,9 +205,24 @@ pub(crate) fn is_unparseable_diagnostic(diagnostic: &ExtractionDiagnostic) -> bo
     }
 }
 
+/// The source-loading request that produced a resolved dependency.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SourceLoadRequest {
+    pub(crate) method: &'static str,
+    pub(crate) path: String,
+}
+
+/// The state of optional loading evidence retained with a resolved edge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LoadRequestEvidence {
+    Unproven,
+    Recorded(std::sync::Arc<SourceLoadRequest>),
+    BudgetExceeded,
+}
+
 /// A statically resolved source-loading edge.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SourceDependency {
     /// Source location of the loading call.
     pub location: SourceLocation,
@@ -215,7 +230,20 @@ pub struct SourceDependency {
     pub target: PathBuf,
     /// True only when discovery proves this target was not independently selected.
     pub dependency_only: bool,
+    /// Optional request evidence from discovery and why collection stopped.
+    pub(crate) request: LoadRequestEvidence,
 }
+
+impl PartialEq for SourceDependency {
+    /// Compares the public edge identity independently of optional discovery evidence.
+    fn eq(&self, other: &Self) -> bool {
+        self.location == other.location
+            && self.target == other.target
+            && self.dependency_only == other.dependency_only
+    }
+}
+
+impl Eq for SourceDependency {}
 
 impl SourceDependency {
     /// Supplies explicit dependency-only origin evidence; unknown origins must remain false.
@@ -230,6 +258,7 @@ impl SourceDependency {
             location,
             target,
             dependency_only: false,
+            request: LoadRequestEvidence::Unproven,
         }
     }
 }

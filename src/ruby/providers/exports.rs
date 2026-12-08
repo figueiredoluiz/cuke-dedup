@@ -4,16 +4,28 @@ use super::*;
 impl Graph<'_> {
     /// Require a unique non-value module whose declaration precedes this use in the load graph.
     pub(super) fn namespace_available(&self, key: &str, unit: usize, node: Node<'_>) -> bool {
+        self.namespace_available_with_inheritance(key, unit, node, !self.unknown_loads)
+    }
+
+    /// Proves namespace availability with the requested inherited load context.
+    pub(super) fn namespace_available_with_inheritance(
+        &self,
+        key: &str,
+        unit: usize,
+        node: Node<'_>,
+        allow_inherited: bool,
+    ) -> bool {
         self.namespaces.get(key) == Some(&1)
             && !self.definitions.contains_key(key)
             && self
                 .root_modules
                 .get(key)
                 .is_some_and(|(owner_unit, owner)| {
-                    self.available(
+                    self.available_with_inheritance(
                         self.position(unit, node, false),
                         self.position(*owner_unit, *owner, true),
                         &mut BTreeSet::new(),
+                        allow_inherited,
                     )
                 })
     }

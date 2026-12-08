@@ -27,7 +27,10 @@ fn cucumber_expression_rejects_nesting_before_parsing() {
             supported,
             "{matcher}"
         );
-        let parsed = parse_cucumber_expression(matcher);
+        let parsed = parse_cucumber_expression(matcher, |_| {
+            assert!(supported, "nested pattern reached the parser: {matcher}");
+            true
+        });
         if supported {
             assert!(parsed.is_ok(), "{matcher}");
         } else {
@@ -51,7 +54,7 @@ fn cucumber_expression_preserves_dangling_optional_fallback() {
     ] {
         assert!(
             matches!(
-                parse_cucumber_expression(text),
+                parse_cucumber_expression(text, |_| panic!("fallback must bypass parsing")),
                 Err(CucumberExpressionParseError::Unsupported)
             ),
             "{text}"
@@ -60,7 +63,7 @@ fn cucumber_expression_preserves_dangling_optional_fallback() {
     for text in ["open(unclosed {colour})", "open(unclosed {colour} {{size}}"] {
         assert!(
             matches!(
-                parse_cucumber_expression(text),
+                parse_cucumber_expression(text, |_| panic!("invalid nesting must bypass parsing")),
                 Err(CucumberExpressionParseError::InvalidNesting)
             ),
             "{text}"
@@ -93,18 +96,31 @@ fn cucumber_expression_admits_estimated_parse_work() {
             Some(expected),
             "{matcher}"
         );
-        assert!(parse_cucumber_expression(matcher).is_ok(), "{matcher}");
+        assert!(
+            parse_cucumber_expression(matcher, |work| work == expected).is_ok(),
+            "{matcher}"
+        );
+        assert!(matches!(
+            parse_cucumber_expression(matcher, |work| work < expected),
+            Err(CucumberExpressionParseError::ResourceLimit)
+        ));
     }
 }
 
-/// Rejects a single expression whose estimated work exceeds the parser limit.
+/// A hard parser refusal still reports its estimated cost to the enclosing work budget.
 #[test]
-fn cucumber_expression_rejects_work_above_the_limit() {
+fn cucumber_expression_charges_hard_limit_refusals() {
     let matcher = "a".repeat(MAX_CUCUMBER_EXPRESSION_WORK + 1);
+    let mut observed = None;
+    let result = parse_cucumber_expression(&matcher, |work| {
+        observed = Some(work);
+        true
+    });
     assert!(matches!(
-        parse_cucumber_expression(&matcher),
+        result,
         Err(CucumberExpressionParseError::ResourceLimit)
     ));
+    assert_eq!(observed, Some(matcher.len()));
 }
 
 /// Reads a file of exactly `limit` bytes and rejects one byte more as an input-limit error.
