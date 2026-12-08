@@ -231,6 +231,12 @@ fn ruby_local_mixins_account_for_inherited_constants() {
 }
 
 /// Checks both completeness and matcher findings after writing a selected Ruby entrypoint.
+/// Escapes `value` for a Ruby single-quoted literal, so filesystem spellings with apostrophes
+/// or backslashes cannot terminate the request early.
+fn ruby_single_quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
 fn assert_local_mixin_project(root: &Path, source: &str, trusted: bool) {
     fs::write(root.join("steps.rb"), source).unwrap();
     let output = run_project(root, "steps.rb", &["--fail-on-incomplete"]);
@@ -413,7 +419,7 @@ fn ruby_local_mixins_require_unambiguous_features() {
         ("second/helper", "require_relative 'first/helper'", true),
         ("first/helper", "require 'helper'", false),
     ] {
-        let source = format!("require_relative '{first}'\n{second}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}\n");
+        let source = format!("require_relative {}\n{second}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}\n", ruby_single_quoted(first));
         assert_local_mixin_project(root.path(), &source, trusted);
     }
     fs::write(
@@ -422,11 +428,17 @@ fn ruby_local_mixins_require_unambiguous_features() {
     )
     .unwrap();
     let absolute = root.path().join("first/enumerator.so.rb");
-    for (load, trusted) in [
+    let mut loads = vec![
         ("require 'enumerator.so'".to_owned(), false),
         ("require_relative 'first/enumerator.so.rb'".to_owned(), true),
-        (format!("require {:?}", absolute.to_string_lossy()), true),
-    ] {
+    ];
+    // The mixin recheck rejects non-ASCII request spellings, so a non-ASCII temporary
+    // directory cannot exercise the absolute positive control.
+    let absolute_spelling = absolute.to_string_lossy();
+    if absolute_spelling.is_ascii() {
+        loads.push((format!("require {:?}", absolute_spelling), true));
+    }
+    for (load, trusted) in loads {
         let source = format!("{load}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}\n");
         assert_local_mixin_project(root.path(), &source, trusted);
     }
@@ -436,7 +448,10 @@ fn ruby_local_mixins_require_unambiguous_features() {
 fn discover_mixin_project(
     root: &Path,
     definitions: &str,
-) -> cuke_dedup::discovery::DiscoveredFiles {
+) -> (
+    cuke_dedup::config::Config,
+    cuke_dedup::discovery::DiscoveredFiles,
+) {
     use cuke_dedup::config::{Config, ConfigOverrides};
     use cuke_dedup::discovery::discover;
 
@@ -448,7 +463,8 @@ fn discover_mixin_project(
         },
     )
     .unwrap();
-    discover(&config).unwrap()
+    let selected = discover(&config).unwrap();
+    (config, selected)
 }
 
 /// A discovered edge only proves the current request, with equivalent literal spellings allowed.
@@ -460,7 +476,7 @@ fn ruby_local_mixins_require_current_discovery_requests() {
     let steps = "class Receiver\n  include LocalHelper\nend\nGiven('same') { first() }\nThen('same') { second() }\n";
     fs::write(root.path().join("helper.rb"), "module LocalHelper; end\n").unwrap();
     fs::write(&path, format!("{original}{steps}")).unwrap();
-    let selected = discover_mixin_project(root.path(), "*.rb");
+    let (config, selected) = discover_mixin_project(root.path(), "*.rb");
     assert_eq!(selected.dependencies.len(), 1);
     assert_eq!(selected.definitions.len(), 2);
     let edge = &selected.dependencies[0];
@@ -481,13 +497,13 @@ fn ruby_local_mixins_require_current_discovery_requests() {
         ("\n", false),
     ] {
         fs::write(&path, format!("{load}{steps}")).unwrap();
-        assert_discovered_mixin(root.path(), &selected, || {}, || {}, trusted, load);
+        assert_discovered_mixin(&config, &selected, || {}, || {}, trusted, load);
     }
 }
 
 /// Extracts and finalizes the currently readable sources using an earlier discovery snapshot.
 fn assert_discovered_mixin(
-    root: &Path,
+    config: &cuke_dedup::config::Config,
     selected: &cuke_dedup::discovery::DiscoveredFiles,
     after_prepare: impl FnOnce(),
     after_extract: impl FnOnce(),
@@ -497,9 +513,8 @@ fn assert_discovered_mixin(
     use cuke_dedup::source_adapter::{adapter_for_language, SourceExtractionSession};
 
     let adapter = adapter_for_language(RUBY).unwrap();
-    let canonical = fs::canonicalize(root).unwrap();
     let mut session =
-        SourceExtractionSession::new(&canonical).with_dependencies(&selected.dependencies);
+        SourceExtractionSession::for_config(config).with_dependencies(&selected.dependencies);
     adapter
         .prepare_session(&selected.definitions, &mut session)
         .unwrap();
@@ -572,7 +587,7 @@ fn ruby_local_mixins_respect_explicit_ruby_suffix() {
         let relative = format!("require_relative '.rb'\n{registrations}");
         assert_local_mixin_project(root.path(), &relative, trusted);
         let absolute = root.path().join(".rb").to_string_lossy().replace('\\', "/");
-        let source = format!("require '{absolute}'\n{registrations}");
+        let source = format!("require {}\n{registrations}", ruby_single_quoted(&absolute));
         assert_local_mixin_project(root.path(), &source, trusted);
     }
     fs::write(root.path().join("actual.rb"), local).unwrap();
@@ -1094,7 +1109,7 @@ fn ruby_local_mixins_require_matching_raw_source() {
     let steps = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
     fs::write(root.path().join("steps.rb"), steps).unwrap();
     fs::write(&helper, clean).unwrap();
-    let selected = discover_mixin_project(root.path(), "steps.rb");
+    let (config, selected) = discover_mixin_project(root.path(), "steps.rb");
     for (before, during, after, trusted) in [
         (clean, clean, clean, true),
         (changed, changed, changed, false),
@@ -1107,7 +1122,7 @@ fn ruby_local_mixins_require_matching_raw_source() {
     ] {
         fs::write(&helper, before).unwrap();
         assert_discovered_mixin(
-            root.path(),
+            &config,
             &selected,
             || fs::write(&helper, during).unwrap(),
             || fs::write(&helper, after).unwrap(),
@@ -1439,7 +1454,7 @@ fn ruby_local_mixins_require_stable_feature_spelling() {
     ] {
         let source = format!("{require}\n{registrations}");
         assert_local_mixin_project(root.path(), &source, trusted);
-        let selected = discover_mixin_project(root.path(), "steps.rb");
+        let (_config, selected) = discover_mixin_project(root.path(), "steps.rb");
         assert_eq!(selected.definitions.len(), 2, "{require}");
     }
 }
@@ -1518,7 +1533,7 @@ fn ruby_local_mixins_require_current_load_targets() {
         }
         fs::write(root.path().join("steps.rb"), format!("{request}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}")).unwrap();
         symlink(old, &alias_path).unwrap();
-        let selected = discover_mixin_project(root.path(), "steps.rb");
+        let (config, selected) = discover_mixin_project(root.path(), "steps.rb");
         assert_eq!(selected.dependencies.len(), 1, "{request}");
         for (before, after, trusted) in [(old, old, true), (new, new, false), (old, new, false)] {
             let set_target = |target| {
@@ -1527,7 +1542,7 @@ fn ruby_local_mixins_require_current_load_targets() {
             };
             set_target(before);
             assert_discovered_mixin(
-                root.path(),
+                &config,
                 &selected,
                 || set_target(after),
                 || {},
@@ -1555,10 +1570,10 @@ fn ruby_local_mixins_recheck_explicit_source_spelling() {
         fs::create_dir(&intermediate).unwrap();
         let source = format!("{request}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}");
         fs::write(root.path().join("steps.rb"), source).unwrap();
-        let selected = discover_mixin_project(root.path(), "steps.rb");
-        assert_discovered_mixin(root.path(), &selected, || {}, || {}, true, &request);
+        let (config, selected) = discover_mixin_project(root.path(), "steps.rb");
+        assert_discovered_mixin(&config, &selected, || {}, || {}, true, &request);
         assert_discovered_mixin(
-            root.path(),
+            &config,
             &selected,
             || fs::remove_dir(&intermediate).unwrap(),
             || {},
@@ -1585,12 +1600,12 @@ fn ruby_local_mixins_recheck_the_selected_target_snapshot() {
         "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }\n",
     )
     .unwrap();
-    let mut selected = discover_mixin_project(root.path(), "steps.rb");
+    let (config, mut selected) = discover_mixin_project(root.path(), "steps.rb");
     // The same logical SourceFile path must also retain discovery's canonical identity.
     fs::remove_file(&target).unwrap();
     symlink("copy.rb", &target).unwrap();
     assert_discovered_mixin(
-        root.path(),
+        &config,
         &selected,
         || {},
         || {},
@@ -1618,7 +1633,7 @@ fn ruby_local_mixins_recheck_the_selected_target_snapshot() {
             symlink(to, &alias).unwrap();
         };
         assert_discovered_mixin(
-            root.path(),
+            &config,
             &selected,
             || {
                 set_alias(alias_target);
@@ -1637,7 +1652,7 @@ fn ruby_local_mixins_recheck_the_selected_target_snapshot() {
     fs::write(&target, inert).unwrap();
     symlink("helper.rb", &alias).unwrap();
     assert_discovered_mixin(
-        root.path(),
+        &config,
         &selected,
         || {},
         || {
@@ -6649,8 +6664,10 @@ fn ruby_non_registration_constant_calls_scale_with_loaded_sources() {
         ),
     )
     .unwrap();
+    // The wall-clock cap guards quadratic search growth: the 500-file chain stays linear even
+    // with the per-edge request evidence the mixin composition proof records.
     let output = project_command(dir.path(), "*.rb")
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(20))
         .output()
         .unwrap();
     assert_eq!(

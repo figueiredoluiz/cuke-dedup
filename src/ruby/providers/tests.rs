@@ -35,7 +35,7 @@ fn isolated_owner_shapes_retain_only_closed_constructor_proofs() {
         ))];
         assert!(!units[0].tree.root_node().has_error());
         let mut result = Providers::default();
-        Graph::new(&units, &[], None).isolated_instances(&mut result);
+        Graph::new(&units, &[]).isolated_instances(&mut result);
         assert_eq!(
             result
                 .0
@@ -56,7 +56,7 @@ fn forwarders_reject_ambiguous_and_protected_namespace_inventories() {
         .find(|n| n.kind() == "module")
         .unwrap();
     for (count, protected) in [(2, false), (1, true)] {
-        let mut graph = Graph::new(&units, &[], None);
+        let mut graph = Graph::new(&units, &[]);
         graph.namespaces.insert("Forward".into(), count);
         if protected {
             graph.protected_modules.insert(owner.id());
@@ -71,7 +71,7 @@ fn forwarders_reject_ambiguous_and_protected_namespace_inventories() {
 fn forwarders_reject_dynamic_namespace_names() {
     let units = [test_unit("module self::Forward; def self.register(pattern, &handler); REGISTER.call(pattern, &handler); end; end")];
     assert!(!units[0].tree.root_node().has_error());
-    let mut graph = Graph::new(&units, &[], None);
+    let mut graph = Graph::new(&units, &[]);
     graph.collect_forwarders();
     assert!(graph.forwarders.is_empty());
 }
@@ -85,7 +85,7 @@ fn registration_alias_shorthand_dispatch_does_not_gain_export_trust() {
     let nodes = descendants(units[0].tree.root_node());
     let references = identifier_references(&nodes, source);
     let mut result = Providers::default();
-    Graph::new(&units, &[], None).local_export_aliases(
+    Graph::new(&units, &[]).local_export_aliases(
         0,
         &nodes,
         &references,
@@ -116,7 +116,7 @@ fn exhausted_optional_budget_withdraws_proofs_and_retains_direct_findings() {
         let mut exhausted = false;
         let mut complete = false;
         for limit in (0..=size * 20).step_by((size / 4).max(1)) {
-            let graph = Graph::new(&units, &[], None);
+            let graph = Graph::new(&units, &[]);
             graph.set_proof_limit(limit);
             let (providers, assertions) = Providers::collect_proofs(&units, &[], None, graph);
             let incomplete = providers.proof_limit().is_some();
@@ -155,7 +155,7 @@ fn closed_execution_stops_after_prior_or_partial_budget_exhaustion() {
         .child_by_field_name("body")
         .unwrap();
     for prior in [false, true] {
-        let graph = Graph::new(&units, &[], None);
+        let graph = Graph::new(&units, &[]);
         graph.set_proof_limit(
             nodes.len() * 2
                 + 2
@@ -179,7 +179,7 @@ fn closed_execution_stops_after_prior_or_partial_budget_exhaustion() {
             usize::from(!prior)
         );
     }
-    let graph = Graph::new(&units, &[], None);
+    let graph = Graph::new(&units, &[]);
     let mut result = Providers::default();
     graph.closed_execution(&mut result);
     assert!(!graph.budget_exhausted());
@@ -202,7 +202,7 @@ fn ruby_local_mixins_respect_the_proof_budget() {
         (27, false, false),
         (complete_work, true, false),
     ] {
-        let mut graph = Graph::new(&units, &[], None);
+        let mut graph = Graph::new(&units, &[]);
         graph.set_proof_limit(limit);
         for declaration in super::super::bindings::semantic_children(units[0].tree.root_node()) {
             if declaration.kind() == "module" {
@@ -239,7 +239,7 @@ fn ruby_local_mixins_bound_the_shadow_index() {
         (&["Carrier", "Child"][..], 0, None),
         (&["Carrier", "Child"][..], 8192, Some(1)),
     ] {
-        let graph = Graph::new(&units, &[], None);
+        let graph = Graph::new(&units, &[]);
         graph.mixin_metadata.set(WorkBudget::new(limit));
         let operands = names
             .iter()
@@ -264,7 +264,7 @@ fn ruby_mixin_namespace_parsing_is_bounded() {
     ))];
     let operands = BTreeMap::from([("Carrier", 0)]);
     for (limit, complete) in [(64, false), (8192, true)] {
-        let graph = Graph::new(&units, &[], None);
+        let graph = Graph::new(&units, &[]);
         graph.set_proof_limit(limit);
         assert_eq!(
             graph
@@ -288,7 +288,7 @@ fn ruby_mixin_lexical_declarations_are_indexed_once() {
         "module Outer; module Prefix; end; {noise}{qualified} end"
     ))];
     let operands = BTreeMap::from([("Carrier", 0)]);
-    let graph = Graph::new(&units, &[], None);
+    let graph = Graph::new(&units, &[]);
     graph.set_proof_limit(4800);
     assert!(graph
         .mixin_shadows(&operands, &mut BTreeMap::new())
@@ -434,7 +434,7 @@ fn ruby_local_mixins_preserve_independent_provider_proofs() {
             "module Carrier; end; module Sandbox; {declarations}{reopenings} end; REGISTER = method(:Given); REGISTER.call('step') {{ work() }}; {body}"
         );
         let units = [test_unit(&source)];
-        let graph = Graph::new(&units, &[], None);
+        let graph = Graph::new(&units, &[]);
         graph.set_proof_limit(4800);
         let (providers, _) = Providers::collect_proofs(&units, &[], None, graph);
         let proof = providers.get(&units[0].file.path, &source).expect(body);
@@ -478,7 +478,7 @@ fn ruby_local_mixins_report_exhausted_load_resolution() {
             .unwrap();
         let canonical_root = crate::config::canonical_platform_path(root.path()).unwrap();
         let roots = crate::contained_read::input::InputRoots::new(&canonical_root, &[]);
-        let graph = Graph::new(&units, &files.dependencies, Some(&roots));
+        let graph = Graph::new(&units, &files.dependencies);
         if children == 0 {
             graph.set_proof_limit(1024);
         }
@@ -496,7 +496,7 @@ fn ruby_local_mixins_report_exhausted_load_resolution() {
             );
         }
         let mut session =
-            SourceExtractionSession::new(&canonical_root).with_dependencies(&files.dependencies);
+            SourceExtractionSession::for_config(&config).with_dependencies(&files.dependencies);
         let state = session.state::<super::super::RubySession>().unwrap();
         state.providers = providers;
         state.assertions = assertions;
@@ -537,7 +537,7 @@ fn ruby_local_mixins_report_exhausted_load_resolution() {
 fn optional_passes_share_exhaustion_without_resetting_load_work() {
     let source = "module Local; def self.safe; end; end; register = method(:Given); register.call('step') { work() }";
     let units = [test_unit(source)];
-    let graph = Graph::new(&units, &[], None);
+    let graph = Graph::new(&units, &[]);
     graph.set_proof_limit(2);
     assert!(!graph.charge_proof_work(1));
     assert!(!graph.charge_load_work(1));
@@ -562,7 +562,7 @@ fn isolated_constructor_requires_preceding_class_initialization() {
         "instance = Local.new; class Local; def run; end; end; instance.run",
     )];
     let mut result = Providers::default();
-    Graph::new(&units, &[], None).isolated_instances(&mut result);
+    Graph::new(&units, &[]).isolated_instances(&mut result);
     assert!(result.0.is_empty());
 }
 
@@ -578,7 +578,7 @@ fn optional_proof_collectors_fail_closed_at_each_work_boundary() {
     let mut completed = [false; 5];
     for limit in 0..nodes.len() * 4 {
         for collector in 0..5 {
-            let graph = Graph::new(&units, &[], None);
+            let graph = Graph::new(&units, &[]);
             graph.set_proof_limit(limit);
             let mut result = Providers::default();
             match collector {
@@ -625,7 +625,7 @@ fn optional_proof_collectors_fail_closed_at_each_work_boundary() {
 #[test]
 fn inherited_ruby_load_resolution_charges_each_visited_set_copy() {
     for (limit, trusted) in [(6, false), (12, true)] {
-        let mut graph = Graph::new(&[], &[], None);
+        let mut graph = Graph::new(&[], &[]);
         graph.set_proof_limit(limit);
         for dependency in 1..=3 {
             let caller = (dependency - 1, 10, 1);
@@ -644,7 +644,7 @@ fn inherited_ruby_load_resolution_charges_each_visited_set_copy() {
 /// Verify load-proof exhaustion leaves no cached authority and dependency-only targets require explicit marking.
 #[test]
 fn load_proof_work_exhaustion_withdraws_optional_trust() {
-    let graph = Graph::new(&[], &[], None);
+    let graph = Graph::new(&[], &[]);
     let limit = crate::resource_limits::MAX_ASSERTION_RESOLUTION_WORK;
     assert!(!graph.charge_load_work(limit));
     assert!(!graph.available((0, 1, 1), (1, 1, 1), &mut BTreeSet::new()));

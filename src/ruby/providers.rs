@@ -219,7 +219,7 @@ impl Providers {
         configured: &[String],
         roots: Option<&'a InputRoots<'a>>,
     ) -> (Self, super::assertions::AssertionProviders) {
-        Self::collect_proofs(units, configured, roots, Graph::new(units, edges, roots))
+        Self::collect_proofs(units, configured, roots, Graph::new(units, edges))
     }
 
     /// Collects bounded registration proofs using assertion origins only for independent isolation.
@@ -680,11 +680,7 @@ fn is_acyclic(unit_count: usize, edges: impl IntoIterator<Item = (usize, usize)>
 
 impl<'a> Graph<'a> {
     /// Create an empty proof graph over loaded units and dependency edges.
-    fn new(
-        units: &'a [Unit],
-        edges: &'a [SourceDependency],
-        roots: Option<&'a InputRoots<'a>>,
-    ) -> Self {
+    fn new(units: &'a [Unit], edges: &'a [SourceDependency]) -> Self {
         Self {
             units,
             edges,

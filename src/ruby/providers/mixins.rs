@@ -228,15 +228,28 @@ impl<'a> Graph<'a> {
             return false;
         };
         if !matches!(declaration.kind(), "class" | "module")
-            || name.kind() != "constant"
             || declaration.child_by_field_name("superclass").is_some()
         {
             return false;
         }
-        let key = text(name, source);
-        load_phase::fresh_path(key, false)
-            && self.namespaces.get(key) == Some(&1)
-            && !self.definitions.contains_key(key)
+        // A root-qualified `::Receiver` names the same fresh root namespace the graph indexes.
+        let key = match name.kind() {
+            "constant" => text(name, source).to_owned(),
+            "scope_resolution" => {
+                let spelled = text(name, source);
+                let Some(rest) = spelled.strip_prefix("::") else {
+                    return false;
+                };
+                if !load_phase::fresh_path(rest, false) {
+                    return false;
+                }
+                rest.to_owned()
+            }
+            _ => return false,
+        };
+        load_phase::fresh_path(&key, false)
+            && self.namespaces.get(&key) == Some(&1)
+            && !self.definitions.contains_key(&key)
     }
 
     /// Resolves only direct mixin syntax whose operand and receiving declaration are proven.

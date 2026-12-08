@@ -559,6 +559,11 @@ impl SourceExtractionSession {
         )
     }
 
+    /// The stored configuration for a rooted session (`None` for a default session).
+    pub(crate) fn config(&self) -> Option<&crate::config::Config> {
+        self.config.as_ref()
+    }
+
     /// Creates a session for `config`: its root, registrations, assertion modules and adapters.
     pub fn for_config(config: &crate::config::Config) -> Self {
         Self::with_adapters(

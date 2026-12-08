@@ -432,7 +432,7 @@ fn resolve_graph(
 }
 
 /// Uses the admitted load directories with the sharing flags of the native Ruby loader.
-fn source_roots<'a>(
+pub(super) fn source_roots<'a>(
     project: &'a Path,
     alias: Option<&'a Path>,
     libraries: &'a [PathBuf],

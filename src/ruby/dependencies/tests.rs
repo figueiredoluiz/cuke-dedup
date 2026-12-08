@@ -12,7 +12,7 @@ fn resolve_with_probes(
     budget: (usize, usize),
     candidate_limit: usize,
 ) -> DiscoveredFiles {
-    let config = Config::load(&root, Default::default()).unwrap();
+    let config = Config::load(root, Default::default()).unwrap();
     let mut files = DiscoveredFiles {
         definitions: selected
             .iter()
@@ -705,7 +705,7 @@ fn mixin_request_metadata_keeps_edges_at_the_byte_limit() {
         .unwrap();
         assert_eq!(outcome(&files), (vec![1, 2], Vec::new()));
         let mut session =
-            SourceExtractionSession::new(&root).with_dependencies(&files.dependencies);
+            SourceExtractionSession::for_config(&config).with_dependencies(&files.dependencies);
         let copied = session.dependency_edges();
         let stored =
             |edge: &SourceDependency| matches!(edge.request, LoadRequestEvidence::Recorded(_));

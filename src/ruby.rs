@@ -175,6 +175,45 @@ fn configured_assertion_modules(
     Ok(configured)
 }
 
+/// The owned discovery-root material a mixin recheck needs: the canonical project root, the
+/// admitted load directories with their verified spellings, and the project checkout alias.
+type MixinRecheckInputs = (
+    std::path::PathBuf,
+    Vec<std::path::PathBuf>,
+    Vec<Option<std::path::PathBuf>>,
+    Option<std::path::PathBuf>,
+);
+
+/// The owned discovery-root material a mixin recheck needs, rebuilt from the session's stored
+/// configuration. `None` for a session-less run keeps the conservative no-trust default.
+fn mixin_recheck_inputs(session: &SourceExtractionSession) -> Result<Option<MixinRecheckInputs>> {
+    let Some(config) = session.config() else {
+        return Ok(None);
+    };
+    let (libraries, library_aliases): (Vec<_>, Vec<_>) =
+        dependencies::authorized_load_roots(config)
+            .into_iter()
+            .unzip();
+    let root = crate::config::canonical_platform_path(&config.root)?;
+    let alias = config.requested_root().and_then(|requested| {
+        crate::contained_read::input::trusted_checkout_alias(requested, &root, &root)
+    });
+    Ok(Some((root, libraries, library_aliases, alias)))
+}
+
+/// Borrows the discovery-root material to build the roots a mixin recheck resolves against.
+fn mixin_recheck_roots<'a>(
+    inputs: Option<&'a MixinRecheckInputs>,
+) -> Option<crate::contained_read::input::InputRoots<'a>> {
+    let (root, libraries, library_aliases, alias) = inputs?;
+    Some(dependencies::source_roots(
+        root,
+        alias.as_deref(),
+        libraries,
+        library_aliases,
+    ))
+}
+
 impl StatefulSourceAdapter for RubyAdapter {
     type State = RubySession;
     /// Expand selected Ruby files through the bounded local dependency resolver.
@@ -272,6 +311,7 @@ impl SourceAdapter for RubyAdapter {
             providers::ProofSources::Untrusted => (None, false),
         };
         let edges = session.dependency_edges();
+        let mixin_inputs = mixin_recheck_inputs(session)?;
         let state = session.state::<RubySession>()?;
         state.proof_sources_exceeded = exceeded;
         state.prepared = files
@@ -280,10 +320,7 @@ impl SourceAdapter for RubyAdapter {
             .map(|file| file.path.clone())
             .collect();
         if let Some(units) = units {
-            let roots = state
-                .root
-                .as_deref()
-                .map(|project| crate::contained_read::input::InputRoots::new(project, &[]));
+            let roots = mixin_recheck_roots(mixin_inputs.as_ref());
             let (providers, assertions) = providers::Providers::from_units_with_assertions(
                 &units,
                 &edges,
@@ -308,6 +345,7 @@ impl SourceAdapter for RubyAdapter {
         session: &mut SourceExtractionSession,
     ) -> Result<SourceFinalization> {
         let mut result = SourceFinalization::default();
+        let mixin_inputs = mixin_recheck_inputs(session)?;
         let state = session.state::<RubySession>()?;
         result
             .advisories
@@ -329,10 +367,7 @@ impl SourceAdapter for RubyAdapter {
                 format!("Ruby assertion-provider provenance is incomplete{limit}"),
             ));
         }
-        let mixin_roots = state
-            .root
-            .as_deref()
-            .map(|project| crate::contained_read::input::InputRoots::new(project, &[]));
+        let mixin_roots = mixin_recheck_roots(mixin_inputs.as_ref());
         if !state.prepared.is_subset(&state.extracted)
             || !state
                 .providers
