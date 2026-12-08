@@ -78,11 +78,16 @@ impl AdapterSessionState for RubySession {
         assertion_modules: &[String],
         config: Option<&crate::config::Config>,
     ) -> Self {
+        // Provider resolution is the only consumer of the configured roots and the verified
+        // project spelling, and the shared session initializer runs for every adapter, so a
+        // run without assertion modules skips both canonicalization walks entirely.
+        let resolve_providers = !assertion_modules.is_empty();
         let roots = config
+            .filter(|_| resolve_providers)
             .map(dependencies::authorized_load_roots)
             .unwrap_or_default();
         let (libraries, library_aliases): (Vec<_>, Vec<_>) = roots.into_iter().unzip();
-        let project_alias = config.and_then(|config| {
+        let project_alias = config.filter(|_| resolve_providers).and_then(|config| {
             crate::contained_read::input::trusted_checkout_alias(
                 config.requested_root()?,
                 &config.root,

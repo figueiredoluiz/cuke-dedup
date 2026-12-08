@@ -1775,6 +1775,40 @@ fn config_load_names_a_missing_root() {
     assert!(error.to_string().contains("gone"), "{error}");
 }
 
+/// Authorized load roots admit nothing when a configured spelling cannot resolve to a directory,
+/// so provider sessions stay fail-closed instead of trusting a stale configuration.
+#[test]
+fn authorized_load_roots_fail_closed_to_no_admission() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = canonical_platform_path(directory.path()).unwrap();
+    std::fs::create_dir(root.join("lib")).unwrap();
+    std::fs::write(root.join("cuke.json"), r#"{"rubyLoadPaths":["lib"]}"#).unwrap();
+    let config = Config::load(
+        &root,
+        crate::config::ConfigOverrides {
+            config_file: Some(root.join("cuke.json")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // A configured directory that disappears after admission resolves no load roots at all.
+    std::fs::remove_dir(root.join("lib")).unwrap();
+    assert!(super::authorized_load_roots(&config).is_empty());
+
+    // A spelling that names a regular file cannot authorize a load directory.
+    std::fs::write(root.join("helper.rb"), "HELPER = 1\n").unwrap();
+    std::fs::write(root.join("cuke.json"), r#"{"rubyLoadPaths":["helper.rb"]}"#).unwrap();
+    let config = Config::load(
+        &root,
+        crate::config::ConfigOverrides {
+            config_file: Some(root.join("cuke.json")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(super::authorized_load_roots(&config).is_empty());
+}
+
 /// A root-switch request whose target leaves the authorized roots stays unresolved, and an
 /// explicit directory request walks to the tail and misses without erroring.
 #[cfg(unix)]

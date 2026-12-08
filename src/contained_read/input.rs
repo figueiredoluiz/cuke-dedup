@@ -199,22 +199,8 @@ impl<'a> InputRoots<'a> {
         } else {
             SOURCE_LINKS
         };
-        // A configured load root's verified alias binds deeper than the project prefix, so a
-        // request spelled through an intermediate symlink still lands in the authorized root.
-        for (index, root) in self.libraries.iter().enumerate() {
-            // A canonical match costs nothing; only the alias spelling charges its hops.
-            if let Some(relative) = normalized_checkout_prefixes(root, None, &normalized) {
-                return Ok((root, relative, 0));
-            }
-            if let Some(Some(alias)) = self.library_aliases.get(index) {
-                if let Some(relative) = normalized_checkout_prefixes(root, Some(alias), &normalized)
-                {
-                    let hops = platform::alias_hops(alias, limit).ok_or(OutsideRoots)?;
-                    return Ok((root, relative, hops));
-                }
-            }
-        }
-        // A canonical project prefix costs no hops; only a verified alias spelling does.
+        // macOS resolves /tmp, /var and /etc through system aliases on every spelling, so a
+        // matching prefix always spends that link whether it names the project or a library.
         #[cfg(target_os = "macos")]
         let system_alias = access != Access::Git
             && [b"/tmp/", b"/var/", b"/etc/"].iter().any(|prefix| {
@@ -225,6 +211,25 @@ impl<'a> InputRoots<'a> {
             });
         #[cfg(not(target_os = "macos"))]
         let system_alias = false;
+        // A configured load root's verified alias binds deeper than the project prefix, so a
+        // request spelled through an intermediate symlink still lands in the authorized root.
+        for (index, root) in self.libraries.iter().enumerate() {
+            // A canonical match only pays the platform system alias; the alias spelling also
+            // charges its own hops.
+            if let Some(relative) = normalized_checkout_prefixes(root, None, &normalized) {
+                return Ok((root, relative, usize::from(system_alias)));
+            }
+            if let Some(Some(alias)) = self.library_aliases.get(index) {
+                if let Some(relative) = normalized_checkout_prefixes(root, Some(alias), &normalized)
+                {
+                    let hops = platform::alias_hops(alias, limit)
+                        .ok_or(OutsideRoots)?
+                        .max(usize::from(system_alias));
+                    return Ok((root, relative, hops));
+                }
+            }
+        }
+        // A canonical project prefix costs no hops; only a verified alias spelling does.
         if let Some(relative) = normalized_checkout_prefixes(self.project, None, &normalized) {
             return Ok((self.project, relative, usize::from(system_alias)));
         }
@@ -652,10 +657,14 @@ mod platform {
                     && !behind_links
                     && !matches!(access, Access::Git) =>
             {
+                // O_PATH is Linux-only and O_EVTONLY is Apple-only; other unix targets have
+                // neither, so they keep the plain open error for unreadable spellings.
                 #[cfg(target_os = "linux")]
                 let access = OFlags::PATH;
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(target_vendor = "apple")]
                 let access = OFlags::from_bits_retain(libc::O_EVTONLY as _);
+                #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+                let access = OFlags::RDONLY;
                 File::from(
                     openat(
                         parent,
