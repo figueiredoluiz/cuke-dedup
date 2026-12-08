@@ -47,7 +47,7 @@ fn git_changed_files_with_limits(
             // Select rename destinations without loading historical blobs for similarity scoring.
             "--no-renames",
             "--ignore-submodules=dirty",
-            "--diff-filter=ACMR",
+            "--diff-filter=ACMRT",
             &base_oid,
             "--",
         ],
