@@ -2384,7 +2384,7 @@
         }
       ]
     },
-    "src/discovery/ignore_rules.rs": {
+    "src/discovery/ignore_rules/tests.rs": {
       "tests": [
         {
           "name": "malformed_utf8_ignore_lines_match_the_crate_parser",
