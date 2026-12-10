@@ -6126,9 +6126,8 @@
         },
         {
           "name": "feature_symlinks_use_the_repository_boundary_for_nested_suites",
-          "requiredStatus": "engine-invariant",
-          "stage": "bounded-io",
-          "rationale": "A nested root can use a sibling feature file in the same verified checkout.",
+          "requiredStatus": "partial",
+          "rationale": "The CLI test exercises a sibling feature link from a nested Ruby suite in a verified checkout. Completion needs a Ruby evidence target that can run this nested CLI test.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -6140,16 +6139,14 @@
         },
         {
           "name": "feature_symlinks_rejected_suite_discards_only_provisional_omissions",
-          "requiredStatus": "engine-invariant",
-          "stage": "session-plumbing",
-          "rationale": "Rejected provisional ownership leaves the established suite and its diagnostics intact.",
+          "requiredStatus": "partial",
+          "rationale": "The CLI test exercises rejected provisional Ruby ownership alongside a configured JavaScript suite. Completion needs a Ruby evidence target for the omitted-link diagnostic and completeness controls.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
           "name": "feature_symlinks_preserve_mixed_suite_selection",
-          "requiredStatus": "engine-invariant",
-          "stage": "session-plumbing",
-          "rationale": "A conventional file alias participates in its own suite, with a broken alias as a negative control.",
+          "requiredStatus": "partial",
+          "rationale": "The CLI test checks mixed Ruby suite selection, definition counts, and findings with a usable or broken link. Completion needs a Ruby evidence target that can run this nested CLI test.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -6161,30 +6158,26 @@
         },
         {
           "name": "feature_symlinks_standalone_routing_uses_surviving_features",
-          "requiredStatus": "engine-invariant",
-          "stage": "session-plumbing",
-          "rationale": "Ordinary outside features can prevent conventional routing while omitted outside aliases preserve independent Ruby findings.",
+          "requiredStatus": "partial",
+          "rationale": "The CLI test checks standalone routing and Ruby duplicate matchers with usable and omitted features. Completion needs a Ruby evidence target that can run this nested CLI test.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
           "name": "feature_symlinks_require_features_in_each_mixed_suite",
-          "requiredStatus": "engine-invariant",
-          "stage": "session-plumbing",
-          "rationale": "Each resolved mixed suite needs a feature in strict mode and unresolved ownership has its own diagnostic.",
+          "requiredStatus": "partial",
+          "rationale": "The CLI test exercises strict feature requirements and duplicate matchers in a mixed Ruby suite. Completion needs a Ruby evidence target for the resolved and unresolved ownership cases.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
           "name": "feature_symlinks_selected_omissions_preserve_definition_findings",
-          "requiredStatus": "engine-invariant",
-          "stage": "session-plumbing",
-          "rationale": "An explicitly selected omitted feature preserves independent definition findings in proved Ruby scopes.",
+          "requiredStatus": "partial",
+          "rationale": "The CLI test checks preserved Ruby duplicate matchers and withdrawn unused-definition findings in standalone and mixed scopes. Completion needs a Ruby evidence target that can run this nested CLI test.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
           "name": "feature_symlinks_preserve_git_comparison_discovery",
-          "requiredStatus": "engine-invariant",
-          "stage": "session-plumbing",
-          "rationale": "The Git walkers preserve ordinary worktree and snapshot behavior with real and materialized links.",
+          "requiredStatus": "partial",
+          "rationale": "The CLI test covers Git comparison with real and materialized links using feature files alone. Completion needs Ruby evidence for preservation of discovery and findings in both Git modes with those link forms.",
           "behaviorClass": "shared-engine-invariant"
         }
       ]
