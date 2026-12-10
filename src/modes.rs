@@ -143,6 +143,34 @@ fn git_executable(root: &Path) -> Result<PathBuf> {
         .context("could not locate Git in PATH")
 }
 
+/// Resolves a verified enclosing checkout, falling back to the analysis root.
+pub(crate) fn feature_repository_root(root: &Path) -> PathBuf {
+    let verified = || -> Result<PathBuf> {
+        let marker = root
+            .ancestors()
+            .find(|dir| crate::contained_read::candidate_exists(&dir.join(".git")))
+            .context("no enclosing checkout")?;
+        if marker == root {
+            return Ok(root.to_owned());
+        }
+        let executable = git_executable(root)?;
+        let scratch = tempfile::tempdir()?;
+        let bytes = checked_git_output(
+            checkout_metadata_git(executable.as_os_str(), root, scratch.path())
+                .args(["rev-parse", "--show-toplevel"]),
+            "cannot determine feature repository root",
+        )?;
+        let worktree = canonical_platform_path(&git_output_path(&bytes)?)?;
+        anyhow::ensure!(
+            worktree == marker,
+            "Git worktree does not match enclosing checkout"
+        );
+        Ok(worktree)
+    };
+    // fail-closed: only a verified enclosing checkout can admit sibling targets.
+    verified().unwrap_or_else(|_| root.to_owned())
+}
+
 /// Checks that a Git executable candidate is a regular executable file on Unix.
 #[cfg(unix)]
 fn git_file_is_executable(path: &Path) -> bool {

@@ -66,6 +66,7 @@ fn mixed_extraction_requires_proven_feature_ownership_and_definitions() {
         format: gherkin::FeatureFormat::Gherkin,
         pattern: "shared.feature".to_owned(),
         owner: discovery::FeatureOwner::Unresolved,
+        symlink: false,
     };
     let mut files = discovery::DiscoveredFiles {
         mixed_suite: Some(discovery::MixedSuite {
@@ -143,6 +144,11 @@ fn mixed_extraction_requires_proven_feature_ownership_and_definitions() {
                 .any(|warning| warning.contains("unresolved feature ownership")),
             !require_inputs,
         );
+        assert!(diagnostics
+            .errors
+            .iter()
+            .chain(diagnostics.warnings.iter())
+            .all(|message| !message.contains("suite has no discovered feature files")));
         assert_eq!(
             diagnostics
                 .errors

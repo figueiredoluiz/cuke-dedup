@@ -11,6 +11,9 @@ mod automatic_file;
 mod diagnostic_oracle;
 #[path = "common/feature_expansion.rs"]
 mod feature_fixtures;
+#[cfg(any(unix, windows))]
+#[path = "common/feature_links.rs"]
+mod feature_links;
 
 /// Git exports `GIT_DIR`, `GIT_INDEX_FILE`, and friends to the processes it spawns. When this
 /// suite runs from a Git hook, those variables outrank the `current_dir` and `-C` of a nested

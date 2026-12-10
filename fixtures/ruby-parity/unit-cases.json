@@ -1804,8 +1804,40 @@
         }
       ]
     },
+    "src/discovery/feature_links/tests.rs": {
+      "tests": [
+        {
+          "name": "feature_link_probe_classifies_containment_and_metadata_failures",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Contained regular targets supply metadata, and outside refusals and metadata failures give distinct omissions.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_link_omission_is_retained_for_unresolved_ownership",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "Unresolved ownership keeps selected omission evidence without altering the independent proven suite.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/discovery/mixed/tests.rs": {
       "tests": [
+        {
+          "name": "mixed_selection_rejection_charges_configured_links_once",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A provisional target lost after observation cannot charge a surviving configured link twice.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "mixed_selection_requires_usable_links_for_ownership_and_budget",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "Denied folded aliases do not withdraw ownership and unusable provisional aliases do not consume selected-file capacity.",
+          "behaviorClass": "shared-engine-invariant"
+        },
         {
           "name": "mixed_selection_case_aliases_are_unresolved",
           "requiredStatus": "rust-evidence",
@@ -3224,6 +3256,13 @@
     },
     "src/modes/tests.rs": {
       "tests": [
+        {
+          "name": "feature_repository_root_checks_the_enclosing_git_directory",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Only the enclosing Git marker or its verified checkout may widen the analysis root for contained reads.",
+          "behaviorClass": "shared-engine-invariant"
+        },
         {
           "name": "retained_output_baseline_is_replaced_only_at_or_under_the_write_ceiling",
           "requiredStatus": "engine-invariant",
@@ -6066,6 +6105,87 @@
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: JavaScript/TypeScript grammar selection by language id; the Ruby adapter uses its grammar directly, with no lookup. Semantic residue: none.",
           "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
+    "tests/common/feature_links.rs": {
+      "tests": [
+        {
+          "name": "feature_symlinks_select_only_feature_file_entries",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Selected logical names retain their parser and resolve only file targets.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_aggregate_external_links_and_promote_only_on_request",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Outside targets produce one bounded diagnostic while regular features remain available.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_use_the_repository_boundary_for_nested_suites",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A nested root can use a sibling feature file in the same verified checkout.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_distinguish_unresolved_from_external_targets",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Unresolvable targets produce a distinct incomplete result.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_rejected_suite_discards_only_provisional_omissions",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "Rejected provisional ownership leaves the established suite and its diagnostics intact.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_preserve_mixed_suite_selection",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "A conventional file alias participates in its own suite, with a broken alias as a negative control.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_incomplete_preserves_file_baseline",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "A selected unavailable working-tree feature link leaves the file baseline untouched.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_standalone_routing_uses_surviving_features",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "Ordinary outside features can prevent conventional routing while omitted outside aliases preserve independent Ruby findings.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_require_features_in_each_mixed_suite",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "Each resolved mixed suite needs a feature in strict mode and unresolved ownership has its own diagnostic.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_selected_omissions_preserve_definition_findings",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "An explicitly selected omitted feature preserves independent definition findings in proved Ruby scopes.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_preserve_git_comparison_discovery",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "The Git walkers preserve ordinary worktree and snapshot behavior with real and materialized links.",
+          "behaviorClass": "shared-engine-invariant"
         }
       ]
     },
