@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname, resolve, delimiter } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { test } from "node:test";
 
 /** Locate Git Bash when its executable is absent from the native Windows PATH. */
@@ -19,6 +19,11 @@ function bashExecutable() {
 /** The caller's environment without Git's repository overrides, which a hook run from a linked worktree inherits. */
 function isolatedEnvironment() {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+}
+
+/** Put fixture commands first in the hook's Bash search path while native Git keeps its inherited environment. */
+function runHook(args, options) {
+  return spawnSync(bashExecutable(), ["-c", 'PATH="$PWD/bin:$PATH" exec "$BASH" "$@"', "fixture", ...args], options);
 }
 
 /** Exercise the real hook and checker with immutable commits and a cheap full-gate stand-in. */
@@ -40,7 +45,7 @@ function documentationContract() {
   /** Invoke the hook with Git's ref-update protocol. */
   function push(head, remote = "0".repeat(40)) {
     // The hook loads TypeScript, which can pass 10 s on a slow Windows host.
-    return spawnSync(bashExecutable(), [".githooks/pre-push", "origin"], {
+    return runHook([".githooks/pre-push", "origin"], {
       cwd: root, env, encoding: "utf8", timeout: 60_000,
       input: `refs/heads/topic ${head} refs/heads/topic ${remote}\n`,
     });
@@ -55,7 +60,6 @@ function documentationContract() {
     writeFileSync(join(root, "package.json"), '{"type":"module"}');
     mkdirSync(join(root, "bin"));
     writeFileSync(join(root, "bin/actionlint"), "#!/bin/sh\ntouch actionlint-ran\n", { mode: 0o755 });
-    env.PATH = join(root, "bin") + delimiter + env.PATH;
     writeFileSync(join(root, ".gitignore"), "full-gate-ran\nactionlint-ran\n");
     writeFileSync(join(root, "scripts/check/check.sh"), "#!/bin/sh\ntouch full-gate-ran\n", { mode: 0o755 });
     const base = snapshot();
@@ -145,7 +149,7 @@ test("fixture Git ignores the caller's repository overrides", () => {
 test("commit checks staged workspace and tools manifests", () => {
   const root = mkdtempSync(join(tmpdir(), "cuke-manifest-hook-"));
   const bin = join(root, "bin");
-  const env = { ...isolatedEnvironment(), PATH: bin + delimiter + process.env.PATH };
+  const env = isolatedEnvironment();
   const hook = ".githooks/pre-commit";
   try {
     mkdirSync(bin);
@@ -158,7 +162,7 @@ test("commit checks staged workspace and tools manifests", () => {
       writeFileSync(join(root, path), "broken\n");
       execFileSync("git", ["add", "--", path], { cwd: root, env });
       writeFileSync(join(root, path), "{}\n");
-      const result = spawnSync(bashExecutable(), [hook], { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+      const result = runHook([hook], { cwd: root, env, encoding: "utf8", timeout: 20_000 });
       assert.equal(result.status, path.startsWith("fixtures/") ? 0 : 1, result.stderr);
       execFileSync("git", ["add", "--", path], { cwd: root, env });
     }
@@ -170,7 +174,7 @@ test("commit checks staged workspace and tools manifests", () => {
     execFileSync("git", ["update-ref", "HEAD", base], options);
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { ...options, input: "{}" }).trim();
     execFileSync("git", ["update-index", "--cacheinfo", `120000,${blob},npm/platforms/example/package.json`], options);
-    const linked = spawnSync(bashExecutable(), [hook], { ...options, timeout: 20_000 });
+    const linked = runHook([hook], { ...options, timeout: 20_000 });
     assert.equal(linked.status, 1);
     assert.match(linked.stderr, /regular staged manifest/);
   } finally {
