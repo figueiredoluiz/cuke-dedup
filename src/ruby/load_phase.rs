@@ -442,27 +442,27 @@ fn mixin_keyword_count_supported(
         return true;
     }
     let mut names = BTreeSet::new();
-    for pair in node
+    let mut pairs = node
         .named_children(&mut cursor)
-        .filter(|child| child.kind() == "pair")
-    {
-        let Some(key) = pair.child_by_field_name("key") else {
-            return false; // fail-closed: an incomplete pair cannot prove its keyword name.
-        };
-        let spelling = text(key, source);
-        let name = match key.kind() {
-            "simple_symbol" => spelling.strip_prefix(':').unwrap_or(spelling),
-            _ => spelling,
-        };
-        // Unmodeled quoting can overestimate the distinct count. Repeated spellings need one slot.
-        if !names.contains(name) {
-            if names.len() == limit || !admit(64) {
-                return false;
+        .filter(|child| child.kind() == "pair");
+    pairs
+        .try_for_each(|pair| {
+            let key = pair.child_by_field_name("key")?;
+            let spelling = text(key, source);
+            let name = match key.kind() {
+                "simple_symbol" => spelling.strip_prefix(':').unwrap_or(spelling),
+                _ => spelling,
+            };
+            // Unmodeled quoting can overestimate the distinct count. Repeated spellings need one slot.
+            if !names.contains(name) {
+                if names.len() == limit || !admit(64) {
+                    return None;
+                }
+                names.insert(name);
             }
-            names.insert(name);
-        }
-    }
-    true
+            Some(())
+        })
+        .is_some()
 }
 
 /// Compares comment text at its original offsets without the line terminator.

@@ -196,12 +196,11 @@ fn ruby_local_mixins_respect_the_proof_budget() {
         "module First; extend self; end\nmodule Second; extend self; end\nGiven('step') { work() }";
     let units = [test_unit(source)];
     let complete_work = 28 + source.len() + units[0].tree.root_node().descendant_count();
-    for (limit, prior, complete) in [
-        (complete_work, false, true),
-        (complete_work - 1, false, false),
-        (27, false, false),
-        (complete_work, true, false),
-    ] {
+    for (limit, prior) in (0..=complete_work)
+        .map(|limit| (limit, false))
+        .chain([(complete_work, true)])
+    {
+        let complete = limit == complete_work && !prior;
         let mut graph = Graph::new(&units, &[]);
         graph.set_proof_limit(limit);
         for declaration in super::super::bindings::semantic_children(units[0].tree.root_node()) {
@@ -274,6 +273,150 @@ fn ruby_mixin_namespace_parsing_is_bounded() {
             "{limit}"
         );
         assert_eq!(graph.budget_exhausted(), !complete, "{limit}");
+    }
+}
+
+/// Every partial shadow-index budget must withdraw the complete result, including reopening sites.
+#[test]
+fn ruby_mixin_reopenings_are_atomic_at_work_and_storage_boundaries() {
+    let source = "module Sandbox; module Group; end; module Group::Carrier; end; module Group; class Carrier::Target; end; end; end; module Other; module Carrier; module Target; end; end; end; class ::Carrier::Target; end; module Extra; class Carrier::Unindexed; end; class Carrier::Another; end; end";
+    let units = [test_unit(source)];
+    let operands = BTreeMap::from([("Carrier", 0), ("Target", 1)]);
+    let root_child = source.find("class ::Carrier::Target").unwrap();
+    // Sweep work units and retained entries separately, including the first complete result.
+    for storage in [false, true] {
+        let mut exhausted = false;
+        let mut complete = false;
+        for allowance in 0..=1024 {
+            let graph = Graph::new(&units, &[]);
+            if storage {
+                graph.mixin_metadata.set(WorkBudget::new(allowance * 256));
+            } else {
+                graph.set_proof_limit(allowance);
+            }
+            match graph.mixin_shadows(&operands, &mut BTreeMap::new()) {
+                None => {
+                    assert!(graph.budget_exhausted() || !graph.mixin_metadata.get().fits(0));
+                    exhausted = true;
+                }
+                Some(shadows) => {
+                    assert_eq!(shadows.sites[&(0, 1)], [(0, 1, root_child + 1)]);
+                    complete = true;
+                    break;
+                }
+            }
+        }
+        assert!(exhausted && complete, "storage={storage}");
+    }
+}
+
+/// Every eager call must have a unique, current target under the configured roots.
+#[test]
+fn ruby_mixin_load_edges_need_unique_authorized_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    std::fs::write(
+        root.join("helper.rb"),
+        "module Helper; end; module Child; end; module Helper::Child; end",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("steps.rb"),
+        "require_relative 'helper'\nclass Receiver; include Helper; end\nGiven('step') { work() }",
+    )
+    .unwrap();
+    let config = crate::config::Config::load(
+        &root,
+        crate::config::ConfigOverrides {
+            definitions: Some(vec!["steps.rb".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let selected = crate::discovery::discover(&config).unwrap();
+    assert_eq!(selected.dependencies.len(), 1);
+    let units = load_units(&selected.definitions, (2, 1024))
+        .unwrap()
+        .unwrap();
+    let roots = super::super::dependencies::source_roots(&config.root, None, &[], &[]);
+    let edge = &selected.dependencies[0];
+    for (count, authorized, expected) in [(1, true, true), (1, false, false), (2, true, false)] {
+        let edges = vec![edge.clone(); count];
+        let proof = Providers::from_units(&units, &edges, authorized.then_some(&roots)).unwrap();
+        assert_eq!(proof.proof_limit(), None);
+        assert_eq!(proof.mixins_require_matching_sources(), expected);
+        if expected {
+            assert_eq!(proof.2.unwrap().len(), 1);
+        }
+    }
+    let mut outside = edge.clone();
+    outside.location.path = root.join("unselected.rb");
+    let edges = [edge.clone(), outside];
+    let mut complete = false;
+    for limit in 0..=4096 {
+        let graph = Graph::new(&units, &edges);
+        graph.set_proof_limit(limit);
+        let (providers, _) = Providers::collect_proofs(&units, &[], Some(&roots), graph);
+        if providers.proof_limit().is_some() {
+            assert!(!providers.mixins_require_matching_sources());
+            continue;
+        }
+        assert_eq!(providers.2.as_ref().map(Vec::len), Some(1));
+        complete = true;
+        break;
+    }
+    assert!(complete);
+}
+
+/// Cross-file proof requires every intermediate owner, a consistent kind and a complete budget.
+#[test]
+fn ruby_mixin_qualified_owners_require_complete_evidence() {
+    let source = "module Local; extend self; end; module Parent; module Child; end; end; module Parent::Child::Member; end; Given('step') { work() }";
+    for (other, compatible) in [
+        ("# An independently selected file has no provider.", true),
+        ("class Parent::Child::Member; end", false),
+    ] {
+        let mut helper = test_unit(other);
+        helper.file.path = "helper.rb".into();
+        helper.canonical_path = helper.file.path.clone();
+        let units = [test_unit(source), helper];
+        for storage in [false, true] {
+            let mut saw_limit = false;
+            let mut finished = false;
+            for allowance in 0..=4096 {
+                let graph = Graph::new(&units, &[]);
+                if storage {
+                    graph.mixin_metadata.set(WorkBudget::new(allowance * 256));
+                } else {
+                    graph.set_proof_limit(allowance);
+                }
+                let (providers, _) = Providers::collect_proofs(&units, &[], None, graph);
+                if providers.proof_limit().is_some() {
+                    assert!(!providers.mixins_require_matching_sources());
+                    saw_limit = true;
+                    continue;
+                }
+                assert_eq!(
+                    providers.mixins_require_matching_sources(),
+                    compatible,
+                    "{other}"
+                );
+                if compatible {
+                    for input in &units {
+                        let proof = &providers.0[&input.file.path];
+                        assert_eq!(proof.source, input.source);
+                        assert!(proof.mixin_snapshot.is_some());
+                        assert_eq!(
+                            proof.load_mixins.len(),
+                            usize::from(input.file.path == units[0].file.path)
+                        );
+                    }
+                }
+                finished = true;
+                break;
+            }
+            assert!(saw_limit && finished, "storage={storage}, {other}");
+        }
     }
 }
 

@@ -241,6 +241,10 @@
     "message": "unexpected void value expression",
     "test": "src/ruby/tests.rs::receiver_registration_follows_the_value_of_every_argument_kind"
   },
+  "4bf6d1203acd4d1724305093e30759856ef857a99113e29ac771ff0ede3053ce": {
+    "message": "invalid hex escape sequence",
+    "test": "src/ruby/load_phase/tests.rs::ruby_mixin_syntax_rejects_uncertain_literal_forms"
+  },
   "4d02baad438a9f62b015bd618170f777426f9eb44b6d938714244e0748a2bcb1": {
     "message": "invalid Unicode escape sequence",
     "test": "tests/ruby.rs::ruby_unicode_escape_matcher_outcomes"
@@ -451,6 +455,10 @@
   "87073e5499311a276cbd2be653e12d62ed703965f2ff25f337cedf3ab9fbf030": {
     "message": "too big number for repeat range",
     "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
+  },
+  "870e9057938f5bf000f34cbda88450b34626667e6f395e3a22d676997a314b2d": {
+    "message": "empty range in char class",
+    "test": "src/ruby/load_phase/tests.rs::ruby_mixin_syntax_rejects_uncertain_literal_forms"
   },
   "8d1e1c545a12a76bafe794cfacf1ef612aed90e6c27c55b316553be9cfc311e1": {
     "message": "dynamic constant assignment",

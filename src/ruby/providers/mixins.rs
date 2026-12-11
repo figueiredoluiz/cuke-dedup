@@ -21,8 +21,7 @@ impl MixinLoad {
     /// Checks that the request still resolves to its prepared canonical target. Without
     /// authorized roots the prepared identity cannot be rechecked, so the load fails closed.
     pub(super) fn current(&self, roots: Option<&InputRoots<'_>>, probes: &mut WorkBudget) -> bool {
-        // fail-closed: without authorized roots the prepared target cannot be rechecked, so the
-        // load loses its mixin evidence instead of passing unverified.
+        // fail-closed: a load without authorized roots cannot revalidate its target.
         let Some(roots) = roots else {
             return false;
         };
@@ -121,14 +120,10 @@ impl<'a> Graph<'a> {
             }
             result.push(sites);
         }
-        if result.iter().all(BTreeSet::is_empty)
-            || !self.compatible_declaration_kinds(
-                &mut lexical_declarations,
-                &shadows.local_declarations,
-            )
-        {
+        if result.iter().all(BTreeSet::is_empty) {
             return None;
         }
+        self.check_declaration_kinds(&mut lexical_declarations, &shadows.local_declarations)?;
         // Every edge shares its caller and target with the prepared file snapshots.
         let paths: Vec<_> = self
             .units
@@ -234,24 +229,20 @@ impl<'a> Graph<'a> {
         {
             return false;
         }
-        // A root-qualified `::Receiver` names the same fresh root namespace the graph indexes.
-        let key = match name.kind() {
-            "constant" => text(name, source).to_owned(),
-            "scope_resolution" => {
-                let spelled = text(name, source);
-                let Some(rest) = spelled.strip_prefix("::") else {
-                    return false;
-                };
-                if !load_phase::fresh_path(rest, false) {
-                    return false;
-                }
-                rest.to_owned()
-            }
-            _ => return false,
+        // The Ruby grammar admits a constant or scoped name on a class or module.
+        let spelled = text(name, source);
+        let key = if name.kind() == "constant" {
+            spelled
+        } else {
+            // fail-closed: only an explicitly rooted name is independent of its lexical scope.
+            let Some(rooted) = spelled.strip_prefix("::") else {
+                return false;
+            };
+            rooted
         };
-        load_phase::fresh_path(&key, false)
-            && self.namespaces.get(&key) == Some(&1)
-            && !self.definitions.contains_key(&key)
+        load_phase::fresh_path(key, false)
+            && self.namespaces.get(key) == Some(&1)
+            && !self.definitions.contains_key(key)
     }
 
     /// Resolves only direct mixin syntax whose operand and receiving declaration are proven.
@@ -384,10 +375,7 @@ impl<'a> Graph<'a> {
         for scope in std::iter::successors(Some(declaration), Node::parent)
             .filter(|scope| matches!(scope.kind(), "class" | "module"))
         {
-            // fail-closed: a body with an unrecognized owner cannot establish a reopening.
-            let Some(name) = scope.child_by_field_name("name") else {
-                return Some(NamespaceOwner::Body(unit, declaration.id()));
-            };
+            let name = scope.child_by_field_name("name")?;
             let spelling = text(name, source);
             if self.charge_proof_work(spelling.len().saturating_add(1)) {
                 return None;
@@ -709,11 +697,11 @@ impl<'a> Graph<'a> {
     }
 
     /// Refuses eager declarations that can give the same constant conflicting class/module kinds.
-    fn compatible_declaration_kinds(
+    fn check_declaration_kinds(
         &self,
         lexical_declarations: &mut LexicalDeclarations<'a>,
         compatible_reopenings: &BTreeMap<usize, BTreeSet<usize>>,
-    ) -> bool {
+    ) -> Option<()> {
         let mut kinds = BTreeMap::<(Option<&str>, &str), [DeclarationParents<'a>; 2]>::new();
         let anchored = std::cell::OnceCell::new();
         for (unit, input) in self.units.iter().enumerate() {
@@ -725,13 +713,10 @@ impl<'a> Graph<'a> {
                     // The reopening proof already checked all possible parents against this suite.
                     continue;
                 }
-                // fail-closed: an unrecognized declaration has no constant identity.
-                let Some(name) = declaration.child_by_field_name("name") else {
-                    return false;
-                };
+                let name = declaration.child_by_field_name("name")?;
                 let spelling = text(name, &input.source);
                 if self.charge_proof_work(spelling.len().saturating_add(1)) {
-                    return false;
+                    return None;
                 }
                 let name = spelling.trim_start_matches("::");
                 let (prefix, leaf) = name.rsplit_once("::").unwrap_or(("", name));
@@ -756,11 +741,11 @@ impl<'a> Graph<'a> {
                                 )
                         })
                     }) {
-                        return false;
+                        return None;
                     }
                 }
                 if self.budget_exhausted() || !self.mixin_metadata.get().fits(0) {
-                    return false;
+                    return None;
                 }
                 let parent_suffix = match &parent {
                     Some(segments) => segments.last().copied(),
@@ -777,17 +762,17 @@ impl<'a> Graph<'a> {
                 if !opposite.is_empty()
                     && (parent.is_none() || opposite.contains(&None) || opposite.contains(&parent))
                 {
-                    return false;
+                    return None;
                 }
                 if !own.contains(&parent) {
                     if !self.admit_shadow_entries(1) {
-                        return false;
+                        return None;
                     }
                     own.insert(parent);
                 }
             }
         }
-        true
+        Some(())
     }
 
     /// Rejects cross-file exemptions with a possible kind conflict in the same full namespace.
@@ -926,3 +911,6 @@ fn mixin_operand<'a>(call: Node<'a>, source: &'a str) -> Option<(&'a str, Node<'
         _ => None, // fail-closed: no proof for any other operand count.
     }
 }
+
+#[cfg(test)]
+mod tests;

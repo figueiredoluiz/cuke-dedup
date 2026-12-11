@@ -186,19 +186,19 @@ type MixinRecheckInputs = (
 
 /// The owned discovery-root material a mixin recheck needs, rebuilt from the session's stored
 /// configuration. `None` for a session-less run keeps the conservative no-trust default.
-fn mixin_recheck_inputs(session: &SourceExtractionSession) -> Result<Option<MixinRecheckInputs>> {
-    let Some(config) = session.config() else {
-        return Ok(None);
-    };
+fn mixin_recheck_inputs(session: &SourceExtractionSession) -> Option<MixinRecheckInputs> {
+    let config = session.config()?;
     let (libraries, library_aliases): (Vec<_>, Vec<_>) =
         dependencies::authorized_load_roots(config)
             .into_iter()
             .unzip();
-    let root = crate::config::canonical_platform_path(&config.root)?;
+    // fail-closed: an unresolvable root cannot recheck any mixin load, so trust degrades to
+    // withdrawn instead of failing suites that never declared a mixin.
+    let root = crate::config::canonical_platform_path(&config.root).ok()?;
     let alias = config.requested_root().and_then(|requested| {
         crate::contained_read::input::trusted_checkout_alias(requested, &root, &root)
     });
-    Ok(Some((root, libraries, library_aliases, alias)))
+    Some((root, libraries, library_aliases, alias))
 }
 
 /// Borrows the discovery-root material to build the roots a mixin recheck resolves against.
@@ -311,7 +311,7 @@ impl SourceAdapter for RubyAdapter {
             providers::ProofSources::Untrusted => (None, false),
         };
         let edges = session.dependency_edges();
-        let mixin_inputs = mixin_recheck_inputs(session)?;
+        let mixin_inputs = mixin_recheck_inputs(session);
         let state = session.state::<RubySession>()?;
         state.proof_sources_exceeded = exceeded;
         state.prepared = files
@@ -345,7 +345,7 @@ impl SourceAdapter for RubyAdapter {
         session: &mut SourceExtractionSession,
     ) -> Result<SourceFinalization> {
         let mut result = SourceFinalization::default();
-        let mixin_inputs = mixin_recheck_inputs(session)?;
+        let mixin_inputs = mixin_recheck_inputs(session);
         let state = session.state::<RubySession>()?;
         result
             .advisories
@@ -369,11 +369,7 @@ impl SourceAdapter for RubyAdapter {
         }
         let mixin_roots = mixin_recheck_roots(mixin_inputs.as_ref());
         if !state.prepared.is_subset(&state.extracted)
-            || !state
-                .providers
-                .mixin_snapshot_current(mixin_roots.as_ref().unwrap_or(
-                    &crate::contained_read::input::InputRoots::new(Path::new(""), &[]),
-                ))
+            || !state.providers.mixin_snapshot_current(mixin_roots.as_ref())
         {
             state.effects.open_load_phase();
             if state.providers.mixins_require_matching_sources() {

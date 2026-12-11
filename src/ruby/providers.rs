@@ -524,11 +524,6 @@ impl Providers {
             }
         }
         graph.named_handlers(&mut result, Some(&assertions));
-        for unit in units {
-            if let Some(proof) = result.0.get_mut(&unit.file.path) {
-                proof.source = unit.source.clone();
-            }
-        }
         if graph.budget_exhausted() {
             return without_registration_proof(Self(BTreeMap::new(), Some("work"), None));
         }
@@ -548,13 +543,7 @@ impl Providers {
         }) = mixins
         {
             for (unit, ((input, calls), path)) in units.iter().zip(sites).zip(paths).enumerate() {
-                let proof = result
-                    .0
-                    .entry(input.file.path.clone())
-                    .or_insert_with(|| Proof {
-                        source: input.source.clone(),
-                        ..Proof::default()
-                    });
+                let proof = result.0.entry(input.file.path.clone()).or_default();
                 proof.load_mixins = calls;
                 proof.mixin_local_declarations =
                     local_declarations.remove(&unit).unwrap_or_default();
@@ -568,6 +557,11 @@ impl Providers {
                 });
             }
             result.2 = Some(loads);
+        }
+        for unit in units {
+            if let Some(proof) = result.0.get_mut(&unit.file.path) {
+                proof.source = unit.source.clone();
+            }
         }
         (result, assertions)
     }
@@ -583,7 +577,7 @@ impl Providers {
     }
 
     /// Rechecks the analyzed files and eager load targets before finalizing mixin registrations.
-    pub(super) fn mixin_snapshot_current(&self, roots: &InputRoots<'_>) -> bool {
+    pub(super) fn mixin_snapshot_current(&self, roots: Option<&InputRoots<'_>>) -> bool {
         self.2.as_ref().is_none_or(|loads| {
             let sources_match = self.0.iter().all(|(file, proof)| {
                 proof.mixin_snapshot.as_ref().is_none_or(|snapshot| {
@@ -602,10 +596,7 @@ impl Providers {
             });
             let mut probes =
                 WorkBudget::new(crate::resource_limits::MAX_DEPENDENCY_CANDIDATE_PROBES);
-            sources_match
-                && loads
-                    .iter()
-                    .all(|load| load.current(Some(roots), &mut probes))
+            sources_match && loads.iter().all(|load| load.current(roots, &mut probes))
         })
     }
 

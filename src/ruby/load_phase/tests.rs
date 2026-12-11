@@ -149,6 +149,56 @@ fn mixin_native_escape_depth_is_bounded() {
     }
 }
 
+/// Dynamic or invalid escaped symbols and ambiguous regexes cannot establish mixin syntax.
+#[test]
+fn ruby_mixin_syntax_rejects_uncertain_literal_forms() {
+    for (source, valid) in [
+        (r"def f; %I[\x41]; end", true),
+        (r"def f; %I[\x41#{value}]; end", false),
+        (r"def f; %I[\x]; end", false),
+        ("def f; /[a--b]/; end", false),
+        ("def f; /[a~~b]/; end", false),
+        ("def f; /[ab]/; end", true),
+    ] {
+        let tree = parse(source);
+        assert_eq!(
+            super::mixin_syntax_supported(source, tree.root_node(), |_| true),
+            valid,
+            "{source}"
+        );
+    }
+}
+
+/// Comment evidence needs storage and deeply modified escapes cannot reach native parsing.
+#[test]
+fn mixin_syntax_requires_bounded_escapes_and_comment_storage() {
+    for (source, store, valid) in [
+        ("# suite\nGiven('step') { work }", true, true),
+        ("# suite\nGiven('step') { work }", false, false),
+        (r"def f; '\c\c\c'; end", true, false),
+    ] {
+        let tree = parse(source);
+        let permitted = |bytes| store || bytes != 2 * size_of::<std::ops::Range<usize>>();
+        assert_eq!(
+            super::mixin_syntax_supported(source, tree.root_node(), permitted),
+            valid,
+            "{source}, {store}"
+        );
+    }
+}
+
+/// Reject unfinished escapes before interning expanded symbols, including an out-of-range Unicode scalar.
+#[test]
+fn mixin_symbol_words_require_a_complete_escape() {
+    for (word, valid) in [
+        (r"%I[\x41]", true),
+        (r"%I[\u{110000}]", false),
+        ("%I[word\\", false),
+    ] {
+        assert_eq!(super::mixin_symbol_array_supported(word), valid, "{word}");
+    }
+}
+
 /// Cucumber's group builder consumes escapes in pairs and treats bracket contents as literal.
 #[test]
 fn cucumber_step_groups_follow_escape_parity_and_class_state() {
@@ -194,6 +244,8 @@ fn mixin_keyword_counts_respect_each_list() {
         ("send_it(x: 1, y: 2, **rest)", 1, true),
         ("send_it(x: 1, y: 2, 0 => 3)", 1, true),
         ("send_it(x: 1, x: 2)", 1, true),
+        ("send_it(:x => 1, x: 2)", 1, true),
+        ("send_it('x' => 1, y: 2)", 1, true),
         ("self[x: 1, y: 2]", 1, false),
         ("def f; yield(x: 1, y: 2); end", 1, false),
         ("def f; super(x: 1, y: 2); end", 1, false),

@@ -2262,3 +2262,24 @@ fn oversized_explicit_spellings_miss_their_direct_probe() {
     assert!(gaps.is_empty(), "unexpected gaps: {gaps:?}");
     assert!(edges.is_empty());
 }
+
+/// Only a caller with a parent can anchor a plain require request during rechecking.
+#[test]
+fn mixin_target_recheck_needs_a_caller_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical_platform_path(temp.path()).unwrap();
+    let target = root.join("helper.rb");
+    std::fs::write(&target, "module Helper; end").unwrap();
+    let request = SourceLoadRequest {
+        method: "require",
+        path: "./helper.rb".into(),
+    };
+    let roots = source_roots(&root, None, &[], &[]);
+    for (caller, expected) in [(root.join("steps.rb"), true), (PathBuf::new(), false)] {
+        let mut probes = WorkBudget::new(MAX_DEPENDENCY_CANDIDATE_PROBES);
+        assert_eq!(
+            current_load_target(&roots, &request, &target, &caller, &mut probes).unwrap(),
+            expected
+        );
+    }
+}

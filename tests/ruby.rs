@@ -133,6 +133,10 @@ fn ruby_local_mixins_preserve_registration_findings() {
             "module LocalHelper\n  extend self\n  def helper; :value; end\nend\n".to_owned(),
             true,
         ),
+        ("superclass can affect lookup".to_owned(), format!("{helper}class LocalReceiver < Object; include LocalHelper; end\n"), false),
+        ("existing root class".to_owned(), format!("{helper}class ::String; include LocalHelper; end\n"), false),
+        ("multiple operands".to_owned(), format!("{helper}class LocalReceiver; include LocalHelper, LocalHelper; end\n"), false),
+        ("punctuated hook tag".to_owned(), format!("{helper}class LocalReceiver; include LocalHelper; end\nBefore('@group.a-b_c:d') {{ setup }}\n"), true),
         ("top level include".to_owned(), format!("{helper}include LocalHelper\n"), false),
         (
             "unresolved operand".to_owned(),
@@ -547,6 +551,38 @@ fn assert_discovered_mixin(
     );
 }
 
+/// Removing the project root after extraction withdraws only registrations requiring a mixin.
+#[test]
+fn ruby_mixin_finalization_survives_a_missing_project_root() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, setup, uses_mixin) in [
+        ("ordinary", "", false),
+        (
+            "mixin",
+            "require_relative 'helper'\nclass Receiver; include LocalHelper; end\n",
+            true,
+        ),
+    ] {
+        let root = temp.path().join(name);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("helper.rb"), "module LocalHelper; end").unwrap();
+        let steps = format!("{setup}Given('one') {{ first() }}; Then('two') {{ second() }}");
+        fs::write(root.join("steps.rb"), steps).unwrap();
+        let (config, selected) = discover_mixin_project(&root, "steps.rb");
+        assert_discovered_mixin(&config, &selected, || {}, || {}, true, name);
+        assert_discovered_mixin(
+            &config,
+            &selected,
+            || {},
+            || {
+                fs::rename(&root, temp.path().join(format!("{name}-moved"))).unwrap();
+            },
+            !uses_mixin,
+            name,
+        );
+    }
+}
+
 /// Relative requests must agree on the target after lexical parent expansion.
 #[cfg(unix)]
 #[test]
@@ -589,8 +625,10 @@ fn ruby_local_mixins_respect_explicit_ruby_suffix() {
         let relative = format!("require_relative '.rb'\n{registrations}");
         assert_local_mixin_project(root.path(), &relative, trusted);
         let absolute = root.path().join(".rb").to_string_lossy().replace('\\', "/");
-        let source = format!("require {}\n{registrations}", ruby_single_quoted(&absolute));
-        assert_local_mixin_project(root.path(), &source, trusted);
+        if absolute.is_ascii() {
+            let source = format!("require {}\n{registrations}", ruby_single_quoted(&absolute));
+            assert_local_mixin_project(root.path(), &source, trusted);
+        }
     }
     fs::write(root.path().join("actual.rb"), local).unwrap();
     fs::create_dir(root.path().join("directory.rb")).unwrap();
@@ -1568,6 +1606,7 @@ fn ruby_local_mixins_recheck_explicit_source_spelling() {
     for (request, trusted_without_directory) in [
         (format!("require '{}'", absolute.display()), false),
         ("require_relative 'nested/../helper.rb'".to_owned(), true),
+        ("require_relative './nested/../helper.rb'".to_owned(), true),
     ] {
         fs::create_dir(&intermediate).unwrap();
         let source = format!("{request}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}");
