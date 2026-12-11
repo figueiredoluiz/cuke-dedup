@@ -32,6 +32,39 @@ fn fixture_git() -> Command {
     command
 }
 
+/// A root at the Git marker is accepted. A different configured worktree cannot expand that boundary.
+#[test]
+fn feature_repository_root_checks_the_enclosing_git_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = canonical_platform_path(directory.path()).unwrap();
+    let checkout = base.join("checkout");
+    let nested = checkout.join("project");
+    let other = base.join("other");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(nested.join("feature.txt"), "fixture").unwrap();
+    initialize_repository(&checkout);
+    assert_eq!(feature_repository_root(&checkout), checkout);
+    assert_eq!(feature_repository_root(&nested), checkout);
+
+    let config = fixture_git()
+        .args(["config", "core.worktree"])
+        .arg(&other)
+        .current_dir(&checkout)
+        .output()
+        .unwrap();
+    assert!(config.status.success(), "{:?}", config.stderr);
+    let reported = fixture_git()
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(&nested)
+        .output()
+        .unwrap();
+    assert!(reported.status.success(), "{:?}", reported.stderr);
+    let advertised_root = canonical_platform_path(&git_output_path(&reported.stdout).unwrap());
+    assert_eq!(advertised_root.unwrap(), other);
+    assert_eq!(feature_repository_root(&nested), nested);
+}
+
 /// Builds a duplicate-matcher finding with primary and shared related locations beneath the supplied root.
 fn finding(root: &Path, file: &str) -> Finding {
     Finding {

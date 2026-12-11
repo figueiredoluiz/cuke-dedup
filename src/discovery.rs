@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+mod feature_links;
 mod ignore_rules;
 mod mixed;
 use ignore_rules::IgnoreRules;
@@ -32,6 +33,7 @@ pub struct FeatureFile {
     /// Effective glob pattern that selected this file.
     pub pattern: String,
     pub(crate) owner: FeatureOwner,
+    pub(crate) symlink: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,6 +59,7 @@ pub struct DiscoveredFiles {
     /// Configured definition patterns that matched no files.
     pub unmatched_definition_patterns: Vec<String>,
     pub(crate) mixed_suite: Option<MixedSuite>,
+    pub(crate) feature_links: feature_links::FeatureLinks,
 }
 
 /// Discovers configured feature and definition files while respecting ignore rules, within a
@@ -165,7 +168,25 @@ pub(crate) fn discover_within(
     config: &Config,
     budget: &DiscoveryBudget,
 ) -> Result<DiscoveredFiles> {
-    discover_within_case_policy(config, budget, cfg!(any(windows, target_os = "macos")))
+    discover_within_case_policy(
+        config,
+        budget,
+        cfg!(any(windows, target_os = "macos")),
+        true,
+    )
+}
+
+/// Preserves original Git-mode discovery on the live and reference trees.
+pub(crate) fn discover_regular_files(
+    config: &Config,
+    budget: &DiscoveryBudget,
+) -> Result<DiscoveredFiles> {
+    discover_within_case_policy(
+        config,
+        budget,
+        cfg!(any(windows, target_os = "macos")),
+        false,
+    )
 }
 
 /// Discovers sources with an optional Cucumber.js case-alias check during mixed selection.
@@ -173,6 +194,7 @@ fn discover_within_case_policy(
     config: &Config,
     budget: &DiscoveryBudget,
     check_case_aliases: bool,
+    include_feature_links: bool,
 ) -> Result<DiscoveredFiles> {
     let feature_globs = compile_pattern_matchers(&config.features, "feature", false)?;
     let definition_globs = if config.definitions.is_empty() {
@@ -250,7 +272,8 @@ fn discover_within_case_policy(
             }
         };
         match entry.file_type() {
-            Some(file_type) if file_type.is_file() => {}
+            Some(file_type)
+                if file_type.is_file() || (include_feature_links && file_type.is_symlink()) => {}
             Some(file_type) if file_type.is_dir() && entry.depth() == 1 => {
                 if let Some(candidate) = &mut conventional {
                     candidate.observe_directory(entry.path());
@@ -275,14 +298,16 @@ fn discover_within_case_policy(
                 break;
             }
         }
+        let symlink = entry.path_is_symlink();
         if let Some(pattern) = feature_pattern {
             let format = FeatureFormat::from_path(relative);
-            admit_selected(budget, &entry, true)?;
+            admit_selected(budget, &entry, !symlink)?;
             files.features.push(FeatureFile {
                 format,
                 path: entry.into_path(),
                 pattern: pattern.clone(),
                 owner: FeatureOwner::Framework,
+                symlink,
             });
             continue;
         }
@@ -295,15 +320,24 @@ fn discover_within_case_policy(
                     break;
                 }
             }
-            if case_alias {
+            if case_alias
+                && (!symlink || files.feature_links.usable_case_alias(config, entry.path()))
+            {
                 candidate.withhold_framework_ownership();
                 case_alias_globs.clear();
+            }
+            if symlink {
+                candidate.observe_link(config, entry.path(), &mut files.feature_links)?;
+                continue;
             }
             if candidate.observe_feature(entry.path()) {
                 continue;
             }
         }
 
+        if symlink {
+            continue;
+        }
         if let Some(adapter) = config.adapters().adapter_for_path(relative) {
             let language = adapter.language();
             let opt_in = !adapter.discover_by_default();
@@ -355,12 +389,7 @@ fn discover_within_case_policy(
         &config.root,
         files.features.iter().map(|file| &file.path),
     )?;
-    if let Some(candidate) = conventional {
-        candidate.select(config, budget, &mut files)?;
-    }
-    if files.mixed_suite.is_none() {
-        select_conventional_suite(config, budget, &mut files)?;
-    }
+    select_feature_suites(config, budget, &mut files, conventional)?;
     files
         .features
         .sort_by(|left, right| left.path.cmp(&right.path));
@@ -385,6 +414,26 @@ fn discover_within_case_policy(
         .adapters()
         .discover_dependencies(config, &excludes, &mut files);
     Ok(files)
+}
+
+/// Resolves link admission and suite ownership after the discovery walk.
+fn select_feature_suites(
+    config: &Config,
+    budget: &DiscoveryBudget,
+    files: &mut DiscoveredFiles,
+    conventional: Option<mixed::ConventionalCandidate>,
+) -> Result<()> {
+    let links_resolved = if let Some(candidate) = conventional {
+        candidate.select(config, budget, files)?
+    } else {
+        false
+    };
+    if !links_resolved {
+        let mut omitted = Vec::new();
+        files.resolve_feature_links(config, budget, |path| omitted.push(path))?;
+        select_conventional_suite(config, budget, files, &omitted)?;
+    }
+    Ok(())
 }
 
 /// Finds the walked spelling of a conventional top-level directory without following links.
@@ -412,19 +461,25 @@ pub(crate) fn conventional_directory<'a>(
         })
 }
 
-/// Selects a standalone conventional suite from files that already passed the walk's filters.
+/// Selects a standalone conventional suite using admitted features or selected omissions.
 fn select_conventional_suite(
     config: &Config,
     budget: &DiscoveryBudget,
     files: &mut DiscoveredFiles,
+    omitted: &[PathBuf],
 ) -> Result<()> {
     if !config.definitions.is_empty()
         || !files.definitions.is_empty()
-        || files.features.is_empty()
         || files.skipped_definitions.is_empty()
     {
         return Ok(());
     }
+    // When a feature survives, only the admitted set can establish conventional ownership.
+    let omitted_evidence = if files.features.is_empty() {
+        omitted
+    } else {
+        &[]
+    };
     let mut scopes = config
         .adapters()
         .registrations()
@@ -437,7 +492,13 @@ fn select_conventional_suite(
                     .features
                     .iter()
                     .take(1)
-                    .map(|feature| feature.path.as_path()),
+                    .map(|feature| feature.path.as_path())
+                    .chain(
+                        omitted_evidence
+                            .iter()
+                            .filter(|path| path.extension().is_some_and(|ext| ext == "feature"))
+                            .map(PathBuf::as_path),
+                    ),
             )?;
             files
                 .features

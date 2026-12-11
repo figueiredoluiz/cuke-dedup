@@ -109,7 +109,7 @@ impl<'a> Contained<'a> {
     }
 
     /// Opens `path` without blocking and verifies the handle.
-    fn open(&self, path: &Path, kind: &'static str) -> Result<File> {
+    pub(crate) fn open(&self, path: &Path, kind: &'static str) -> Result<File> {
         let file = open_nonblocking(path)
             .map_err(|error| -> anyhow::Error {
                 // An unopenable socket or dangling link still has a non-regular entry.

@@ -1,5 +1,6 @@
 //! Evidence for conventional and configured feature ownership in automatic CLI runs.
 
+use super::feature_links::{FeatureLinks, FeatureTarget};
 use super::{
     admit_source_bytes, DiscoveredFiles, DiscoveryBudget, FeatureFile, FeatureFormat,
     SourceLanguage, FILES, MAX_DISCOVERY_SELECTED_FILES,
@@ -30,7 +31,8 @@ pub(super) struct ConventionalCandidate {
     expected_root: PathBuf,
     walked_root: Option<PathBuf>,
     language: SourceLanguage,
-    additional_features: Vec<PathBuf>,
+    additional_features: Vec<(PathBuf, bool)>,
+    provisional_omissions: FeatureLinks,
     omitted_features: bool,
     proven_framework_paths: bool,
 }
@@ -65,6 +67,7 @@ impl ConventionalCandidate {
             walked_root: None,
             language,
             additional_features: Vec::new(),
+            provisional_omissions: FeatureLinks::default(),
             omitted_features: false,
             proven_framework_paths: config.mixed_feature_selection
                 == MixedFeatureSelection::Framework,
@@ -88,19 +91,46 @@ impl ConventionalCandidate {
 
     /// Buffers only conventional features missing from the configured selection.
     pub(super) fn observe_feature(&mut self, path: &Path) -> bool {
-        if !self
-            .walked_root
-            .as_ref()
-            .is_some_and(|root| conventional_feature(path, root))
-        {
+        if !self.can_observe(path) {
             return false;
         }
+        self.retain(path, false);
+        true
+    }
+
+    /// Collects potential feature links separately from the selected-file accounting.
+    pub(super) fn observe_link(
+        &mut self,
+        config: &Config,
+        path: &Path,
+        links: &mut FeatureLinks,
+    ) -> Result<()> {
+        if self.can_observe(path) {
+            match links.target(config, path) {
+                FeatureTarget::Regular(_) => self.retain(path, true),
+                FeatureTarget::Omitted(reason) => {
+                    self.provisional_omissions
+                        .omit(reason, path.strip_prefix(&config.root)?);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A provisional feature must be inside the observed conventional root.
+    fn can_observe(&self, path: &Path) -> bool {
+        self.walked_root
+            .as_ref()
+            .is_some_and(|root| conventional_feature(path, root))
+    }
+
+    /// Keeps usable conventional features within the existing retained-path cap.
+    fn retain(&mut self, path: &Path, symlink: bool) {
         if self.additional_features.len() == MAX_DISCOVERY_SELECTED_FILES {
             self.omitted_features = true;
         } else {
-            self.additional_features.push(path.to_path_buf());
+            self.additional_features.push((path.to_path_buf(), symlink));
         }
-        true
     }
 
     /// Withdraws exclusive ownership when a runner glob can match a case alias.
@@ -109,18 +139,23 @@ impl ConventionalCandidate {
     }
 
     /// Activates two-domain routing when both source selections and a conventional feature exist.
+    /// Returns whether configured links were resolved, even if provisional routing was rejected.
     pub(super) fn select(
         self,
         config: &Config,
         budget: &DiscoveryBudget,
         files: &mut DiscoveredFiles,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(root) = self.walked_root else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(first) = files.definitions.first() else {
-            return Ok(());
+            return Ok(false);
         };
+        let configured_conventional = files
+            .features
+            .iter()
+            .any(|feature| conventional_feature(&feature.path, &root));
         let adapters = config.adapters();
         let domain = adapters.comparison_domain(first.language);
         if adapters.comparison_domain(self.language) == domain
@@ -132,13 +167,9 @@ impl ConventionalCandidate {
                 .skipped_definitions
                 .iter()
                 .any(|file| file.language == self.language && file.path.starts_with(&root))
-            || (self.additional_features.is_empty()
-                && !files
-                    .features
-                    .iter()
-                    .any(|feature| conventional_feature(&feature.path, &root)))
+            || (self.additional_features.is_empty() && !configured_conventional)
         {
-            return Ok(());
+            return Ok(false);
         }
         if self.omitted_features {
             bail!("discovery exceeds {MAX_DISCOVERY_SELECTED_FILES} selected files in the conventional feature tree");
@@ -149,10 +180,15 @@ impl ConventionalCandidate {
                 feature.owner = FeatureOwner::Unresolved;
             }
         }
-        for path in self.additional_features {
-            budget.spend(FILES, 1)?;
-            admit_source_bytes(budget, path.symlink_metadata().ok())?;
-            files.features.push(FeatureFile {
+        files.resolve_feature_links(config, budget, drop)?;
+        let selected_omissions = files.feature_links.clone();
+        let owner = if framework_paths {
+            FeatureOwner::Conventional
+        } else {
+            FeatureOwner::Unresolved
+        };
+        for (path, symlink) in self.additional_features {
+            let feature = FeatureFile {
                 path,
                 format: FeatureFormat::Gherkin,
                 pattern: format!(
@@ -162,13 +198,35 @@ impl ConventionalCandidate {
                         .unwrap_or_default()
                         .to_string_lossy()
                 ),
-                owner: if framework_paths {
-                    FeatureOwner::Conventional
-                } else {
-                    FeatureOwner::Unresolved
-                },
-            });
+                owner,
+                symlink,
+            };
+            if feature.symlink {
+                if !files.feature_links.admit(config, budget, &feature)? {
+                    continue;
+                }
+                budget.spend(FILES, 1)?;
+            } else {
+                budget.spend(FILES, 1)?;
+                admit_source_bytes(budget, feature.path.symlink_metadata().ok())?;
+            }
+            files.features.push(feature);
         }
+        if !configured_conventional
+            && !files
+                .features
+                .iter()
+                .any(|feature| conventional_feature(&feature.path, &root))
+        {
+            files.feature_links = selected_omissions;
+            for feature in &mut files.features {
+                feature.owner = FeatureOwner::Framework;
+            }
+            return Ok(true);
+        }
+        files
+            .feature_links
+            .include_omissions(&self.provisional_omissions, owner);
         for file in std::mem::take(&mut files.skipped_definitions) {
             if file.language == self.language && file.path.starts_with(&root) {
                 admit_source_bytes(budget, file.path.symlink_metadata().ok())?;
@@ -180,7 +238,7 @@ impl ConventionalCandidate {
         files.mixed_suite = Some(MixedSuite {
             conventional_language: self.language,
         });
-        Ok(())
+        Ok(true)
     }
 }
 

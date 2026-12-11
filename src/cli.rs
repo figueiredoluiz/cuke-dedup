@@ -77,6 +77,10 @@ struct CheckOptions {
     #[arg(long, global = true)]
     fail_on_incomplete: bool,
 
+    /// Fail with exit code 2 when a selected feature symlink resolves outside the repository.
+    #[arg(long, global = true, conflicts_with_all = ["changed_since", "baseline_from_ref"])]
+    fail_on_external_feature_symlinks: bool,
+
     /// Fail with exit code 2 when a discovered source file cannot be parsed. By default an
     /// unparseable file still contributes its error-recovered definitions, and the run is reported
     /// as incomplete rather than aborted.
@@ -213,6 +217,7 @@ struct ExtractedCorpus {
     parsed_feature_files: usize,
     feature_files_without_steps: usize,
     feature_ownership_incomplete: bool,
+    feature_links_omitted: bool,
     incomplete: bool,
 }
 
@@ -284,11 +289,16 @@ fn execute(cli: Cli) -> Result<i32> {
     let changed_files = resolve_changed_files(config, options.changed_since.as_deref())?;
     let discovery_started = Instant::now();
     let discovery_budget = discovery::DiscoveryBudget::default();
-    let files = discovery::discover_within(config, &discovery_budget)?;
+    let files = if options.changed_since.is_some() || options.baseline_from_ref.is_some() {
+        discovery::discover_regular_files(config, &discovery_budget)?
+    } else {
+        discovery::discover_within(config, &discovery_budget)?
+    };
     let discovery_ms = elapsed_ms(discovery_started);
 
     let parsing_started = Instant::now();
     let mut diagnostics = discovery_diagnostics(config, &files, &changed_files);
+    report_feature_links(&files, options, &mut diagnostics);
     let mut feature_budget = gherkin::FeatureStepBudget::default();
     let extracted = extract_selected_corpora(
         config,
@@ -486,6 +496,38 @@ fn discovery_diagnostics(
     diagnostics
 }
 
+/// Describes selected link omissions with a bounded sample for each reason.
+fn report_feature_links(
+    files: &discovery::DiscoveredFiles,
+    options: &CheckOptions,
+    diagnostics: &mut Diagnostics,
+) {
+    for (links, description, strict) in [
+        (
+            files.feature_links.external(),
+            "external feature symlink(s) outside the repository",
+            options.fail_on_external_feature_symlinks,
+        ),
+        (
+            files.feature_links.unresolved(),
+            "feature symlink(s) without a readable regular-file target",
+            false,
+        ),
+    ] {
+        if let Some((count, first)) = links {
+            let path = first
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let message = format!("skipped {count} {description} (including {path})");
+            if strict {
+                diagnostics.errors.push(message);
+            } else {
+                diagnostics.warnings.push(message);
+            }
+        }
+    }
+}
+
 /// Warning naming the count, adapters and suffixes of opt-in sources that were not analyzed.
 fn skipped_definitions_warning(
     adapters: &source_adapter::AdapterRegistry,
@@ -587,6 +629,7 @@ fn extract_selected_corpora(
                 .collect(),
             dependencies,
             dependency_gaps,
+            feature_links: files.feature_links.scoped(owner),
             ..discovery::DiscoveredFiles::default()
         };
         let mut extracted = extract_corpus(
@@ -596,11 +639,14 @@ fn extract_selected_corpora(
             diagnostics,
             feature_budget,
         );
-        // Mixed selection already proved a conventional feature exists. A configured suite can
-        // still have no matches for its own pattern; unresolved ownership is diagnosed above.
-        let missing_features = !conventional && !unresolved && scoped.features.is_empty();
+        let missing_features = !unresolved && scoped.features.is_empty();
         if missing_features {
-            let message = "configured suite has no discovered feature files; unused-definition findings are disabled for this incomplete corpus".to_owned();
+            let scope = if conventional {
+                "conventional"
+            } else {
+                "configured"
+            };
+            let message = format!("{scope} suite has no discovered feature files; unused-definition findings are disabled for this incomplete corpus");
             if config.require_features {
                 diagnostics.errors.push(message);
             } else {
@@ -720,7 +766,8 @@ fn extract_corpus(
         parsed_feature_files: 0,
         feature_files_without_steps: 0,
         feature_ownership_incomplete: false,
-        incomplete: false,
+        feature_links_omitted: files.feature_links.incomplete(),
+        incomplete: files.feature_links.incomplete(),
     };
     extract_definitions(config, files, changed_files, diagnostics, &mut corpus);
     extract_feature_steps(config, files, diagnostics, &mut corpus, feature_budget);
@@ -1003,7 +1050,22 @@ fn extract_feature_steps(
     budget: &mut gherkin::FeatureStepBudget,
 ) {
     for file in &files.features {
-        match gherkin::extract_file_with_budget(&file.path, file.format, budget) {
+        let steps = if file.symlink {
+            use crate::contained_read::{Contained, LINK_REMEDY};
+            let root = files.feature_links.read_root(&config.root);
+            Contained::new(root, LINK_REMEDY)
+                .read_utf8(
+                    &file.path,
+                    "feature file",
+                    crate::resource_limits::MAX_PROJECT_INPUT_BYTES,
+                )
+                .and_then(|source| {
+                    gherkin::extract_with_budget(&source, &file.path, file.format, budget)
+                })
+        } else {
+            gherkin::extract_file_with_budget(&file.path, file.format, budget)
+        };
+        match steps {
             Ok(extracted) => {
                 corpus.parsed_feature_files += 1;
                 if extracted.is_empty()
@@ -1079,13 +1141,14 @@ fn analyze_corpus(
         parsed_feature_files,
         feature_files_without_steps,
         feature_ownership_incomplete,
+        feature_links_omitted,
         incomplete: mut corpus_incomplete,
     } = extracted;
     let mut effective_config = config.clone();
     let (patterns, type_diagnostics) =
         analysis::merge_parameter_types(parameter_types, &config.parameter_types);
     effective_config.parameter_types = patterns;
-    if feature_ownership_incomplete {
+    if feature_ownership_incomplete || feature_links_omitted {
         // Omitted steps can exercise an overlap, but cannot invalidate a proven ambiguity.
         effective_config
             .rules
@@ -1097,6 +1160,7 @@ fn analyze_corpus(
     // A missing or unreadable feature corpus cannot establish that a definition is unused.
     // A Markdown conversion can parse successfully while losing every step.
     let evaluate_unused = !feature_ownership_incomplete
+        && !feature_links_omitted
         && selected_feature_files > 0
         && parsed_feature_files == selected_feature_files
         && feature_files_without_steps == 0;
@@ -1256,7 +1320,7 @@ fn apply_baseline_mode(
         // default and reported. `--fail-on-incomplete` flows through `base_config` to surface that
         // incompleteness as an error and reject the baseline.
         let base_config = config.with_reference_root(root);
-        let files = discovery::discover_within(&base_config, discovery_budget)?;
+        let files = discovery::discover_regular_files(&base_config, discovery_budget)?;
         if reference_skips_current_suite(config, &base_config, &files, &result.definitions) {
             bail!(
                 "baseline revision `{revision}` is incomplete: the reference skipped the conventional source suite. Select it explicitly with --definitions"

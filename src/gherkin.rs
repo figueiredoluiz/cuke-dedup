@@ -86,7 +86,7 @@ pub fn extract_with_format(
 }
 
 /// Parses and admits a whole feature before materializing any concrete steps.
-fn extract_with_budget(
+pub(crate) fn extract_with_budget(
     source: &str,
     path: &Path,
     format: FeatureFormat,
