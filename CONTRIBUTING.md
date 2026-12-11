@@ -38,19 +38,18 @@ npm ci --prefix scripts/check/tools
 git config core.hooksPath .githooks
 ```
 
-The pre-commit hook scans the staged patch for secrets and runs the quick gate. The pre-push hook
-runs the full gate on a clean checkout of the pushed commit. Fetch `origin main` before pushing.
+The commit hook checks the staged patch for secrets, whitespace errors and malformed npm manifests. The push hook checks the outgoing range on a clean checkout, including function documentation for source edits and workflow lint for workflow or local Action metadata edits. Fetch `origin main` before the first push of a new branch.
 
 ## Running the checks
 
 | Command | What it does |
 | --- | --- |
 | `scripts/check/preflight.sh` | Whitespace, `rustfmt`, Ruby keyword table, checker unit tests, language boundaries, docs parity. Fastest feedback. |
-| `scripts/check/check.sh --quick` | Preflight plus clippy and the test suite. Runs in pre-commit. |
-| `scripts/check/check.sh` | The complete gate CI runs. Runs in pre-push. |
+| `scripts/check/check.sh --quick` | Preflight plus clippy and the test suite. Run when changing Rust behavior. |
+| `scripts/check/check.sh` | Run the complete project checks on demand. |
 | `cargo test --all-targets --all-features --locked` | Unit and integration tests only. |
 | `cargo build --release --locked && npm run corpus:check` | End-to-end corpus, recall and reporter parity. Needs a fresh release build. |
-| `node scripts/check/check-docstrings.mjs --base origin/main` | Every function touched by the branch needs a doc comment; pre-push enforces 100%. |
+| `node scripts/check/check-docstrings.mjs --base origin/main` | Every function touched by the branch needs a doc comment; CI checks the complete PR. |
 
 Build the release binary before any corpus or benchmark command; the checkers run whatever binary
 is on disk.
@@ -85,7 +84,7 @@ that fails if the analyzer stops reporting the rule. Never add a known miss to m
 - Describe the user-visible problem, the chosen behaviour and the validation you ran.
 - One behaviour class per pull request. Maintainers may ask to split a change that mixes parser,
   rule, reporter and distribution work.
-- Run `scripts/check/check.sh` before opening the PR if the pre-push hook was bypassed.
+- Run the closest regression before opening the PR. CI selects jobs from the complete change.
 - CI runs on Linux, macOS and Windows: tests at the MSRV and on stable, coverage (97% line floor),
   clippy and rustdoc, dependency policy, secret history scan, the parser fuzz target, clean-room
   Cargo and npm installs, the corpus and reporter parity, the npm launcher, and release packaging.

@@ -13,4 +13,15 @@ fi
 git -C "$project_root" diff --cached --binary --no-ext-diff \
   | gitleaks stdin --redact --no-banner
 
-exec "$project_root/scripts/check/check.sh" --quick
+cd "$project_root"
+git diff --cached --check
+git diff --cached --no-renames --diff-filter=AMT --name-only -z -- package.json package-lock.json \
+  ':(glob)npm/platforms/*/package.json' scripts/check/tools/package.json scripts/check/tools/package-lock.json |
+  while IFS= read -r -d '' manifest; do
+    # Validate the staged blob even if the unstaged file has since been corrected.
+    case "$(git ls-files --stage -- "$manifest")" in
+      100644\ *|100755\ *) ;;
+      *) echo "Expected a regular staged manifest: $manifest" >&2; exit 1 ;;
+    esac
+    git show ":$manifest" | node -e 'JSON.parse(require("node:fs").readFileSync(0, "utf8"))'
+  done

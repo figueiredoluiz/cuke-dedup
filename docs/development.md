@@ -12,7 +12,7 @@ Release steps are in [releasing.md](releasing.md).
   the pin must be the MSRV's release (`x.y` means `x.y.0`), and the sentences listed in its
   `DOC_STATEMENTS` (README, CONTRIBUTING, this file, `docs/safety-and-limitations.md`) must state
   those values; a stale, reworded or missing sentence fails. Other mentions are not checked.
-  `docs:check` runs on every gate run, Markdown-only changes included. CI's metadata job runs
+  `docs:check` runs for documentation changes and in the full suite. CI's metadata job runs
   `--print msrv` for the MSRV jobs; the release metadata job runs `--print pin` for the builds. It
   reads TOML with Python 3.11+; TOML 1.1 syntax, which Cargo accepts, needs 3.15, and CI runs 3.15.
 - `rustup update stable` refreshes the separate stable quality checks (clippy, rustdoc, shear).
@@ -20,23 +20,21 @@ Release steps are in [releasing.md](releasing.md).
 
 ## Hooks and gates
 
-| Gate | Runs | Contents |
-| --- | --- | --- |
-| `scripts/check/preflight.sh` | start of both gates | whitespace, `rustfmt`, Ruby keyword metadata, Ruby source compilation, checker unit tests, language boundaries, docs parity; no compilation |
-| `scripts/check/check.sh --quick` | pre-commit | preflight, clippy, tests; dependency checks only when the staged patch touches an Action, manifest, lock or policy file |
-| `scripts/check/check.sh` | pre-push, CI | everything: rustdoc with `-D warnings`, `cargo package --list`, release build, corpus, matcher-window corpus, Ruby and language parity regression, Ruby fixture execution, memory, duplication, benchmark smoke, skills, versions, pack, `actionlint`, `cargo-audit`, `cargo-deny`, `cargo-shear` |
+| Stage | Checks |
+| --- | --- |
+| Commit | Staged secrets, whitespace and changed npm manifest syntax. |
+| Push | Outgoing whitespace, changed function documentation for source edits, and actionlint for workflow or local Action metadata edits. |
+| Pull request | Project metadata and secret scanning always run. Ordinary prose edits select documentation checks. Rust integration tests select Rust tests, quality, coverage and the corpus job that enforces the test census and duplication limits. Changes to npm tests select the npm matrix. Launcher edits also select packaging and corpus integration. Dependency policy edits select the supply-chain checks. Mixed changes combine their checks. Code changes receive CodeQL and function documentation checks. The Rust suite also checks the rule reference embedded in its reporter tests. |
+| Main | Full CI, including platform, packaging, dependency policy, fuzz build and corpus jobs. |
 
-The pre-commit hook also scans the staged patch for secrets. The pre-push hook requires a clean
-checkout at the pushed commit, derives conditional checks from the outgoing changes, and runs the
-full gate, so the tree that is tested is the tree that leaves the clone.
+Changes to the router, unfamiliar paths, deletions and file type changes select full CI. The `CI required` check verifies every selected job succeeded. Run `scripts/check/preflight.sh`, `scripts/check/check.sh --quick` or `scripts/check/check.sh` directly when investigating a broader failure.
 
 The corpus check and `npm run benchmark` run every case after a failure, report each failing case
 under its name, then exit 1; the benchmark prints no results after a failure.
 
 ### Docstring guard
 
-Pre-push requires documentation for 100% of locally detected touched named functions and test
-callbacks in the cumulative diff against `origin/main`, three context lines included.
+The push hook checks detected named functions and test callbacks in the outgoing diff. CI checks the cumulative PR diff. Both include three lines of context and require documentation for every detected function.
 
 - Rust doc comments, JavaScript/TypeScript JSDoc and Python docstrings count; tests and fixtures
   are included.
