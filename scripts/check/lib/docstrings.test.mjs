@@ -161,3 +161,29 @@ test("loop callable ownership stays local", () => {
   assert.equal(result.passed, true);
   assert.deepEqual(result.functions.map(fn => fn.name), ["run"]);
 });
+
+/** Match Git's quoted UTF-8 bytes, escaped punctuation and optional tab separator to the actual source. */
+test("documentation follows the exact destination path", () => {
+  for (const [header, path] of [
+    ['"b/\\343\\202\\271 café.ts"','ス café.ts'],
+    ['"b/a\\tb\\n\\\\c\\".ts"','a\tb\n\\c".ts'],
+    ['b/plain space.ts\t','plain space.ts'],
+  ]) {
+    const diff = patch("name").replace("+++ b/name", "+++ " + header);
+    assert.deepEqual([...touchedLines(diff).keys()], [path]);
+    assert.equal(coverage(diff, () => "function missing() {}").passed, false);
+  }
+});
+
+/** Preserve syntax checking for ordinary scripts and documentation checks after the known malformed escape. */
+test("the malformed matcher fixture admits only its intentional syntax error", () => {
+  const fixture = "fixtures/corpus/malformed-matcher/steps.js";
+  const malformed = String.raw`Given('broken \xZZ', () => brokenMatcher());`;
+  assert.throws(() => coverage(patch("ordinary.js"), () => malformed), /Cannot parse/);
+  assert.throws(() => coverage(patch(fixture), () => "function {"), /Cannot parse/);
+  for (const doc of ["", "/** Describe the control. */\n"]) {
+    const result = coverage(patch(fixture), () => malformed + "\n" + doc + "function control() {}");
+    assert.equal(result.functions.length, 1);
+    assert.equal(result.passed, Boolean(doc));
+  }
+});
