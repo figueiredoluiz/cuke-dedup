@@ -234,11 +234,16 @@ fn ruby_local_mixins_account_for_inherited_constants() {
     }
 }
 
-/// Checks both completeness and matcher findings after writing a selected Ruby entrypoint.
 /// Escapes `value` for a Ruby single-quoted literal, so filesystem spellings with apostrophes
 /// or backslashes cannot terminate the request early.
 fn ruby_single_quoted(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Builds an absolute require for mixin proofs, which only recheck ASCII requests.
+fn ascii_mixin_require(path: &Path) -> Option<String> {
+    let spelling = path.to_str().filter(|s| s.is_ascii())?;
+    Some(format!("require {}", ruby_single_quoted(spelling)))
 }
 
 /// Runs the project CLI with `--fail-on-incomplete` and asserts the mixin trust outcome, so the
@@ -438,11 +443,8 @@ fn ruby_local_mixins_require_unambiguous_features() {
         ("require 'enumerator.so'".to_owned(), false),
         ("require_relative 'first/enumerator.so.rb'".to_owned(), true),
     ];
-    // The mixin recheck rejects non-ASCII request spellings, so a non-ASCII temporary
-    // directory cannot exercise the absolute positive control.
-    let absolute_spelling = absolute.to_string_lossy();
-    if absolute_spelling.is_ascii() {
-        loads.push((format!("require {:?}", absolute_spelling), true));
+    if let Some(request) = ascii_mixin_require(&absolute) {
+        loads.push((request, true));
     }
     for (load, trusted) in loads {
         let source = format!("{load}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}\n");
@@ -515,7 +517,7 @@ fn assert_discovered_mixin(
     after_extract: impl FnOnce(),
     trusted: bool,
     case: &str,
-) {
+) -> cuke_dedup::source_adapter::SourceFinalization {
     use cuke_dedup::source_adapter::{adapter_for_language, SourceExtractionSession};
 
     let adapter = adapter_for_language(RUBY).unwrap();
@@ -549,6 +551,46 @@ fn assert_discovered_mixin(
         trusted,
         "{case}: {result:?}"
     );
+    result
+}
+
+/// A stale proof reports the namespace lookup that had justified a qualified declaration.
+#[test]
+fn ruby_local_mixins_locate_qualified_declarations_after_a_load_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let support = root.path().join("support.rb");
+    let steps = "module Carrier; end; module Target; end\nmodule Sandbox; module Carrier; end; end\nrequire_relative 'support'\nclass Receiver; include Carrier; include Target; end\nGiven('same') { first() }; Then('same') { second() }";
+    fs::write(root.path().join("steps.rb"), steps).unwrap();
+    for kind in ["class", "module"] {
+        fs::write(
+            &support,
+            format!("module Sandbox\n  {kind} Carrier::Target; end\nend"),
+        )
+        .unwrap();
+        let (config, mut selected) = discover_mixin_project(root.path(), "steps.rb");
+        // Extract the qualified declaration first so its location supplies the diagnostic.
+        selected
+            .definitions
+            .sort_by_key(|file| !file.path.ends_with("support.rb"));
+        assert_discovered_mixin(&config, &selected, || {}, || {}, true, kind);
+        let result = assert_discovered_mixin(
+            &config,
+            &selected,
+            || {},
+            || fs::remove_file(&support).unwrap(),
+            false,
+            kind,
+        );
+        assert!(
+            result.uncertainties.iter().any(|item| {
+                item.message.contains("Ruby qualified declaration at ")
+                    && item
+                        .message
+                        .contains("support.rb:2:3 may dispatch dynamically during namespace lookup")
+            }),
+            "{result:?}"
+        );
+    }
 }
 
 /// Removing the project root after extraction withdraws only registrations requiring a mixin.
@@ -624,9 +666,8 @@ fn ruby_local_mixins_respect_explicit_ruby_suffix() {
         fs::write(root.path().join(".rb.rb"), decoy).unwrap();
         let relative = format!("require_relative '.rb'\n{registrations}");
         assert_local_mixin_project(root.path(), &relative, trusted);
-        let absolute = root.path().join(".rb").to_string_lossy().replace('\\', "/");
-        if absolute.is_ascii() {
-            let source = format!("require {}\n{registrations}", ruby_single_quoted(&absolute));
+        if let Some(request) = ascii_mixin_require(&root.path().join(".rb")) {
+            let source = format!("{request}\n{registrations}");
             assert_local_mixin_project(root.path(), &source, trusted);
         }
     }
@@ -1471,17 +1512,11 @@ fn ruby_local_mixins_require_stable_feature_spelling() {
     for helper in ["plain.rb", "native.so.rb", "é.rb"] {
         fs::write(root.path().join(helper), "module LocalHelper; end").unwrap();
     }
-    let absolute = root
-        .path()
-        .join("native.so")
-        .to_string_lossy()
-        .replace('\\', "/");
-    for (require, trusted) in [
+    let mut requests = vec![
         ("require_relative 'plain'".to_owned(), true),
         ("require_relative 'plain.rb'".to_owned(), true),
         ("require_relative 'native.so'".to_owned(), false),
         ("require_relative 'native.so/'".to_owned(), false),
-        (format!("require '{absolute}'"), false),
         ("require_relative 'é'".to_owned(), false),
         (
             "# encoding: ISO-8859-1\nrequire_relative \"\\xC3\\xA9\"".to_owned(),
@@ -1491,7 +1526,11 @@ fn ruby_local_mixins_require_stable_feature_spelling() {
             "# encoding: ISO-8859-1\nrequire_relative 'plain'".to_owned(),
             true,
         ),
-    ] {
+    ];
+    if let Some(request) = ascii_mixin_require(&root.path().join("native.so")) {
+        requests.push((request, false));
+    }
+    for (require, trusted) in requests {
         let source = format!("{require}\n{registrations}");
         assert_local_mixin_project(root.path(), &source, trusted);
         let (_config, selected) = discover_mixin_project(root.path(), "steps.rb");
@@ -1597,17 +1636,23 @@ fn ruby_local_mixins_require_current_load_targets() {
 #[cfg(unix)]
 #[test]
 fn ruby_local_mixins_recheck_explicit_source_spelling() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("suite's-")
+        .tempdir()
+        .unwrap();
     let intermediate = root.path().join("nested");
     fs::write(root.path().join("helper.rb"), "module LocalHelper; end").unwrap();
     let absolute = fs::canonicalize(root.path())
         .unwrap()
         .join("nested/../helper.rb");
-    for (request, trusted_without_directory) in [
-        (format!("require '{}'", absolute.display()), false),
+    let mut requests = vec![
         ("require_relative 'nested/../helper.rb'".to_owned(), true),
         ("require_relative './nested/../helper.rb'".to_owned(), true),
-    ] {
+    ];
+    if let Some(request) = ascii_mixin_require(&absolute) {
+        requests.push((request, false));
+    }
+    for (request, trusted_without_directory) in requests {
         fs::create_dir(&intermediate).unwrap();
         let source = format!("{request}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}");
         fs::write(root.path().join("steps.rb"), source).unwrap();
@@ -2772,7 +2817,10 @@ fn ruby_dependency_cycles_load_order_and_exclusions_preserve_outcomes() {
 #[test]
 fn ruby_dependency_boundaries_and_parse_failures_keep_independent_findings() {
     let dir = tempfile::tempdir().unwrap();
-    let external = tempfile::tempdir().unwrap();
+    let external = tempfile::Builder::new()
+        .prefix("support's-")
+        .tempdir()
+        .unwrap();
     fs::write(
         external.path().join("provider.rb"),
         "Given('external') { work() }",
@@ -2782,7 +2830,7 @@ fn ruby_dependency_boundaries_and_parse_failures_keep_independent_findings() {
     fs::write(dir.path().join("native.so"), "not Ruby source").unwrap();
     let outside = external.path().join("provider.rb");
     let requests = [
-        format!("require '{}'", outside.display()),
+        format!("require {}", ruby_single_quoted(&outside.to_string_lossy())),
         "require_relative 'native.so'".to_owned(),
         "require_relative 'broken'".to_owned(),
     ];

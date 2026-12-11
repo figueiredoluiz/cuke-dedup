@@ -477,13 +477,13 @@ fn ruby_mixins_allocate_only_the_first_contained_location() {
         )
     };
     let first = collect("first.rb");
-    assert!(first.escaped_call().is_none());
+    assert!(first.escaped_effect().is_none());
     assert_eq!(allocated.get(), 1);
     let mut suite = RegistrationEffects::default();
     suite.extend(first);
     suite.extend(collect("second.rb"));
     suite.open_load_phase();
-    let location = suite.escaped_call().unwrap();
+    let (location, _) = suite.escaped_effect().unwrap();
     assert_eq!(location.path, Path::new("first.rb"));
     assert_eq!(location.column, calls[0] + 1);
 }

@@ -376,11 +376,13 @@ impl SourceAdapter for RubyAdapter {
                 state.effects.invalidate(None);
             }
         }
-        // A call contained in an instance method runs during load once the suite's load phase is
-        // open, exactly like any other unresolved effect.
-        let escaped = state.effects.escaped_call().map(|site| {
+        let escaped = state.effects.escaped_effect().map(|(site, kind)| {
+            let (construct, risk) = match kind {
+                ownership::ContainedKind::Call => ("call", "that may redefine the DSL or dispatch dynamically can run during load"),
+                ownership::ContainedKind::QualifiedDeclaration => ("qualified declaration", "may dispatch dynamically during namespace lookup"),
+            };
             format!(
-                "Ruby call at {}:{}:{} that may redefine the DSL or dispatch dynamically can run during load because the suite's load-time code is not limited to registrations, literal loads and plain class definitions",
+                "Ruby {construct} at {}:{}:{} {risk} because the suite's load-time code is not limited to registrations, literal loads and plain class definitions",
                 site.path.display(),
                 site.line,
                 site.column
