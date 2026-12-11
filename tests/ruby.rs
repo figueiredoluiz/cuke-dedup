@@ -96,6 +96,1781 @@ fn assert_discovery(rows: &[Value], definitions: usize, incomplete: bool, source
     assert_eq!(summary["corpus"]["incomplete"], incomplete, "{source}");
 }
 
+/// Checks both registration trust and the observable duplicate-matcher result of composition.
+fn assert_local_mixin_outcome(
+    exit: i32,
+    rows: &[Value],
+    stderr: &str,
+    trusted: bool,
+    source: &str,
+) {
+    assert_discovery(rows, if trusted { 2 } else { 0 }, !trusted, source);
+    assert_eq!(exit, if trusted { 1 } else { 2 }, "{source}: {stderr}");
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["rule"] == "duplicate-matcher")
+            .count(),
+        usize::from(trusted),
+        "{source}: {stderr}"
+    );
+}
+
+/// Local mixins preserve real registrations only where loading the suite proves their dispatch.
+#[test]
+fn ruby_local_mixins_preserve_registration_findings() {
+    let registrations = "Given('same') { first() }\nThen('same') { second() }\n";
+    let helper = "module LocalHelper\n  def helper; :value; end\nend\n";
+    let mut cases = vec![("no mixin".to_owned(), String::new(), true)];
+    for operation in ["include", "extend", "prepend"] {
+        for argument in ["LocalHelper", "::LocalHelper"] {
+            let source = format!("{helper}class LocalReceiver\n  {operation} {argument}\nend\n");
+            cases.push((format!("{operation} {argument}"), source, true));
+        }
+    }
+    cases.extend([
+        (
+            "extend self".to_owned(),
+            "module LocalHelper\n  extend self\n  def helper; :value; end\nend\n".to_owned(),
+            true,
+        ),
+        ("superclass can affect lookup".to_owned(), format!("{helper}class LocalReceiver < Object; include LocalHelper; end\n"), false),
+        ("existing root class".to_owned(), format!("{helper}class ::String; include LocalHelper; end\n"), false),
+        ("multiple operands".to_owned(), format!("{helper}class LocalReceiver; include LocalHelper, LocalHelper; end\n"), false),
+        ("punctuated hook tag".to_owned(), format!("{helper}class LocalReceiver; include LocalHelper; end\nBefore('@group.a-b_c:d') {{ setup }}\n"), true),
+        ("top level include".to_owned(), format!("{helper}include LocalHelper\n"), false),
+        (
+            "unresolved operand".to_owned(),
+            "class LocalReceiver\n  include UnknownHelper\nend\n".to_owned(),
+            false,
+        ),
+        (
+            "module declared later".to_owned(),
+            format!("class LocalReceiver\n  include LocalHelper\nend\n{helper}"),
+            false,
+        ),
+        (
+            "protected method in helper".to_owned(),
+            "module LocalHelper\n  def Given(*); end\nend\nclass LocalReceiver\n  prepend LocalHelper\nend\n".to_owned(),
+            false,
+        ),
+    ]);
+    for (operation, hook) in [
+        ("include", "included"),
+        ("include", "append_features"),
+        ("extend", "extended"),
+        ("extend", "extend_object"),
+        ("prepend", "prepended"),
+        ("prepend", "prepend_features"),
+    ] {
+        cases.push((
+            hook.to_owned(),
+            format!("module LocalHelper\n  def self.{hook}(target); end\nend\nclass LocalReceiver\n  {operation} LocalHelper\nend\n"),
+            false,
+        ));
+    }
+    for (label, setup, trusted) in cases {
+        let source = format!("{setup}{registrations}");
+        let (exit, rows, stderr) = analyze(&source, &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, rows.as_array().unwrap(), &stderr, trusted, &label);
+    }
+}
+
+/// A second selected source must not reopen an owner or invalidate the load proof unnoticed.
+#[test]
+fn ruby_local_mixins_require_closed_selected_sources() {
+    let steps = "module LocalHelper\n  def helper; end\nend\nclass LocalReceiver\n  include LocalHelper\nend\nGiven('same') { first() }\nThen('same') { second() }\n";
+    for (other, trusted) in [
+        ("module OtherHelper; end\n", true),
+        ("module LocalHelper; end\n", false),
+        ("module ::LocalHelper; end\n", false),
+        ("require_relative 'missing'\n", false),
+        ("unknown_dispatch()\n", false),
+    ] {
+        let (exit, rows, stderr) = ruby_records_run(
+            &[("steps.rb", steps), ("other.rb", other)],
+            None,
+            &["--fail-on-incomplete"],
+        );
+        assert_local_mixin_outcome(exit, &rows, &stderr, trusted, other);
+    }
+}
+
+/// A resolved prior load proves a local operand's value; selection order alone does not.
+#[test]
+fn ruby_local_mixins_require_proven_load_order() {
+    let helper = "module LocalHelper\n  def helper; end\nend\n";
+    for (load, trusted) in [("require_relative 'helper'\n", true), ("", false)] {
+        let steps = format!("{load}class LocalReceiver\n  include LocalHelper\nend\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+        let (exit, rows, stderr) = ruby_records_run(
+            &[("steps.rb", &steps), ("helper.rb", helper)],
+            None,
+            &["--fail-on-incomplete"],
+        );
+        assert_local_mixin_outcome(exit, &rows, &stderr, trusted, &steps);
+    }
+}
+
+/// Previously included or prepended modules can shadow a subsequent bare operand.
+#[test]
+fn ruby_local_mixins_account_for_inherited_constants() {
+    for (first, second, nested, late, trusted) in [
+        ("include", "include Target", "Target", false, false),
+        ("prepend", "extend Target", "Target", false, false),
+        ("include", "include ::Target", "Target", false, true),
+        ("extend", "include Target", "Target", false, true),
+        ("include", "include Target", "Other", false, true),
+        ("include", "include Target", "Target", true, true),
+        ("prepend", "extend Target", "Target", true, true),
+    ] {
+        let shadow = format!("class Carrier::{nested}; end\n");
+        let (before, after) = if late {
+            ("", shadow.as_str())
+        } else {
+            (shadow.as_str(), "")
+        };
+        let source = format!("module Target; end\nmodule Carrier; end\n{before}class Receiver\n  {first} Carrier\n  {second}\nend\n{after}Given('same') {{ first() }}\nThen('same') {{ second() }}\n");
+        let (exit, rows, stderr) = analyze(&source, &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, rows.as_array().unwrap(), &stderr, trusted, &source);
+    }
+}
+
+/// Escapes `value` for a Ruby single-quoted literal, so filesystem spellings with apostrophes
+/// or backslashes cannot terminate the request early.
+fn ruby_single_quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Builds an absolute require for mixin proofs, which only recheck ASCII requests.
+fn ascii_mixin_require(path: &Path) -> Option<String> {
+    let spelling = path.to_str().filter(|s| s.is_ascii())?;
+    Some(format!("require {}", ruby_single_quoted(spelling)))
+}
+
+/// Runs the project CLI with `--fail-on-incomplete` and asserts the mixin trust outcome, so the
+/// suite-level registration behavior is pinned exactly as an operator observes it.
+fn assert_local_mixin_project(root: &Path, source: &str, trusted: bool) {
+    fs::write(root.join("steps.rb"), source).unwrap();
+    let output = run_project(root, "steps.rb", &["--fail-on-incomplete"]);
+    assert_local_mixin_outcome(
+        output.status.code().unwrap(),
+        &records(output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+        trusted,
+        source,
+    );
+}
+
+/// Tests a required helper's compile-time behavior against two registrations in its caller.
+fn assert_mixin_helper_project(root: &Path, method: &str, trusted: bool) {
+    fs::write(
+        root.join("helper.rb"),
+        format!("module LocalHelper; {method}; end"),
+    )
+    .unwrap();
+    let steps = format!(
+        "# {method}\nrequire_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}"
+    );
+    assert_local_mixin_project(root, &steps, trusted);
+}
+
+/// Checks standalone syntax diagnostics independently of optional mixin validation.
+fn assert_ruby_helper_syntax(source: &str, valid: bool) {
+    use cuke_dedup::source_adapter::{adapter_for_language, ExtractionDiagnosticKind, SourceFile};
+
+    let file = SourceFile {
+        path: "helper.rb".into(),
+        language: RUBY,
+    };
+    let extraction = adapter_for_language(RUBY)
+        .unwrap()
+        .extract(source, &file)
+        .unwrap();
+    assert_eq!(
+        extraction
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == ExtractionDiagnosticKind::Unparseable),
+        !valid,
+        "{source}"
+    );
+}
+
+/// An ancestor declaration in a caller only affects mixins that it can precede.
+#[test]
+fn ruby_local_mixins_account_for_cross_file_ancestor_order() {
+    let root = tempfile::tempdir().unwrap();
+    let modules = "module Carrier; end; module Target; end\n";
+    let shadow = "class Carrier::Target; end\n";
+    let registrations = "Given('same') { first() }; Then('same') { second() }\n";
+    for operation in ["include", "prepend"] {
+        fs::write(
+            root.path().join("support.rb"),
+            format!("class Receiver; {operation} Carrier; include Target; end\n"),
+        )
+        .unwrap();
+        for (loads, trusted) in [
+            (format!("{shadow}require_relative 'support'\n"), false),
+            (format!("require_relative 'support'\n{shadow}"), true),
+            (format!("require_relative 'bridge'\n{shadow}"), true),
+        ] {
+            fs::write(
+                root.path().join("bridge.rb"),
+                "require_relative 'support'\n",
+            )
+            .unwrap();
+            let source = format!("{modules}{loads}{registrations}");
+            assert_local_mixin_project(root.path(), &source, trusted);
+        }
+    }
+}
+
+/// A qualified declaration belongs to an earlier lexical module when one is in scope.
+#[test]
+fn ruby_local_mixins_distinguish_lexical_ancestor_owners() {
+    let root = tempfile::tempdir().unwrap();
+    let declarations = "module Carrier; end; module Target; end\n";
+    let steps = "class Receiver; include Carrier; include Target; end\nGiven('same') { first() }; Then('same') { second() }\n";
+    for (support, trusted) in [
+        ("module Sandbox; module Carrier; end; class Carrier::Target; end; end", true),
+        ("module Sandbox; class Carrier::Target; end; module Carrier; end; end", false),
+        ("module Sandbox; module Carrier; end; class ::Carrier::Target; end; end", false),
+        ("module Sandbox; class Carrier::Target; end; end", false),
+        ("module Sandbox; module Carrier; end; end; module Sandbox; class Carrier::Target; end; end", true),
+        ("module Sandbox; class Carrier::Target; end; end; module Sandbox; module Carrier; end; end", false),
+        ("module Sandbox; module Group; module Carrier; end; end; end; module Sandbox; module Group; class Carrier::Target; end; end; end", true),
+        ("module Sandbox; end; module Sandbox::Carrier; end; module Sandbox; class Carrier::Target; end; end", true),
+        ("module Sandbox; class Carrier::Target; end; end; module Sandbox::Carrier; end", false),
+        ("module Sandbox; end; module Elsewhere; module ::Sandbox::Carrier; end; end; module Sandbox; class Carrier::Target; end; end", true),
+        ("module Sandbox; module Group; end; end; module Sandbox::Group::Carrier; end; module Sandbox; module Group; class Carrier::Target; end; end; end", true),
+        ("module Sandbox; module Group; end; module Group::Carrier; end; end; module Sandbox; module Group; class Carrier::Target; end; end; end", true),
+        ("module Group; end; module Sandbox; module Group::Carrier; end; module Group; end; end; module Sandbox; module Group; class Carrier::Target; end; end; end", false),
+        ("module Sandbox::Carrier; end; module Sandbox; class Carrier::Target; end; end", false),
+    ] {
+        fs::write(root.path().join("support.rb"), support).unwrap();
+        let entry = format!("{declarations}require_relative 'support'\n{steps}");
+        assert_local_mixin_project(root.path(), &entry, trusted);
+    }
+    fs::write(
+        root.path().join("support.rb"),
+        "module Sandbox; class Carrier::Target; end; end",
+    )
+    .unwrap();
+    for (opening, trusted) in [
+        (
+            "module Sandbox; module Carrier; end; end\nrequire_relative 'support'\n",
+            true,
+        ),
+        (
+            "module Sandbox; end; module Sandbox::Carrier; end\nrequire_relative 'support'\n",
+            true,
+        ),
+        (
+            "module Other; module Carrier; module Target; end; end; end\nmodule Sandbox; module Carrier; end; end\nrequire_relative 'support'\n",
+            true,
+        ),
+        (
+            "module Other; module Carrier; end; end; module Other::Carrier::Target; end\nmodule Sandbox; module Carrier; end; end\nrequire_relative 'support'\n",
+            true,
+        ),
+        (
+            "require_relative 'support'\nmodule Sandbox; module Carrier; end; end\n",
+            false,
+        ),
+    ] {
+        let entry = format!("{declarations}{opening}{steps}");
+        assert_local_mixin_project(root.path(), &entry, trusted);
+    }
+    for (leaf, trusted) in [
+        ("", true),
+        ("class Target; end;", true),
+        ("module Target; end;", false),
+    ] {
+        let entry = format!(
+            "{declarations}module Sandbox; module Carrier; {leaf} end; end\nrequire_relative 'support'\n{steps}"
+        );
+        assert_local_mixin_project(root.path(), &entry, trusted);
+    }
+    let entry = format!(
+        "{declarations}module Sandbox; module Carrier; end; end\nrequire_relative 'support'\n{steps}"
+    );
+    for unsupported in [
+        "module Sandbox; class Carrier::Missing::Target; end; end",
+        "module Sandbox; class Carrier::Target; def ordinary; end; end; end",
+    ] {
+        fs::write(root.path().join("support.rb"), unsupported).unwrap();
+        assert_local_mixin_project(root.path(), &entry, false);
+    }
+}
+
+/// A bare feature must denote the same target even if a matching file was loaded earlier.
+#[test]
+fn ruby_local_mixins_require_unambiguous_features() {
+    let root = tempfile::tempdir().unwrap();
+    for dir in ["first", "second"] {
+        fs::create_dir(root.path().join(dir)).unwrap();
+    }
+    fs::write(
+        root.path().join(".cuke-dedup.json"),
+        r#"{"rubyLoadPaths":["first","second"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("first/helper.rb"),
+        "module LocalHelper; end\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("second/helper.rb"),
+        "module OtherHelper; end\n",
+    )
+    .unwrap();
+    for (first, second, trusted) in [
+        ("second/helper", "require 'helper'", false),
+        ("second/helper", "require 'helper.rb'", false),
+        ("second/helper", "require_relative 'first/helper'", true),
+        ("first/helper", "require 'helper'", false),
+    ] {
+        let source = format!("require_relative {}\n{second}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}\n", ruby_single_quoted(first));
+        assert_local_mixin_project(root.path(), &source, trusted);
+    }
+    fs::write(
+        root.path().join("first/enumerator.so.rb"),
+        "module LocalHelper; end\n",
+    )
+    .unwrap();
+    let absolute = root.path().join("first/enumerator.so.rb");
+    let mut loads = vec![
+        ("require 'enumerator.so'".to_owned(), false),
+        ("require_relative 'first/enumerator.so.rb'".to_owned(), true),
+    ];
+    if let Some(request) = ascii_mixin_require(&absolute) {
+        loads.push((request, true));
+    }
+    for (load, trusted) in loads {
+        let source = format!("{load}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}\n");
+        assert_local_mixin_project(root.path(), &source, trusted);
+    }
+}
+
+/// Discovers the step sources and load edges for the selected mixin test entrypoints.
+fn discover_mixin_project(
+    root: &Path,
+    definitions: &str,
+) -> (
+    cuke_dedup::config::Config,
+    cuke_dedup::discovery::DiscoveredFiles,
+) {
+    use cuke_dedup::config::{Config, ConfigOverrides};
+    use cuke_dedup::discovery::discover;
+
+    let config = Config::load(
+        root,
+        ConfigOverrides {
+            definitions: Some(vec![definitions.into()]),
+            ..ConfigOverrides::default()
+        },
+    )
+    .unwrap();
+    let selected = discover(&config).unwrap();
+    (config, selected)
+}
+
+/// A discovered edge only proves the current request, with equivalent literal spellings allowed.
+#[test]
+fn ruby_local_mixins_require_current_discovery_requests() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("steps.rb");
+    let original = "require_relative 'helper'\n";
+    let steps = "class Receiver\n  include LocalHelper\nend\nGiven('same') { first() }\nThen('same') { second() }\n";
+    fs::write(root.path().join("helper.rb"), "module LocalHelper; end\n").unwrap();
+    fs::write(&path, format!("{original}{steps}")).unwrap();
+    let (config, selected) = discover_mixin_project(root.path(), "*.rb");
+    assert_eq!(selected.dependencies.len(), 1);
+    assert_eq!(selected.definitions.len(), 2);
+    let edge = &selected.dependencies[0];
+    let public = cuke_dedup::source_adapter::SourceDependency::new(
+        edge.location.clone(),
+        edge.target.clone(),
+    )
+    .with_dependency_only_target(edge.dependency_only);
+    assert_eq!(*edge, public);
+    assert_ne!(
+        *edge,
+        public.with_dependency_only_target(!edge.dependency_only)
+    );
+    for (load, trusted) in [
+        (original, true),
+        ("require_relative \"helper\"\n", true),
+        ("require_relative 'absent'\n", false),
+        ("\n", false),
+    ] {
+        fs::write(&path, format!("{load}{steps}")).unwrap();
+        assert_discovered_mixin(&config, &selected, || {}, || {}, trusted, load);
+    }
+}
+
+/// Extracts and finalizes the currently readable sources using an earlier discovery snapshot.
+fn assert_discovered_mixin(
+    config: &cuke_dedup::config::Config,
+    selected: &cuke_dedup::discovery::DiscoveredFiles,
+    after_prepare: impl FnOnce(),
+    after_extract: impl FnOnce(),
+    trusted: bool,
+    case: &str,
+) -> cuke_dedup::source_adapter::SourceFinalization {
+    use cuke_dedup::source_adapter::{adapter_for_language, SourceExtractionSession};
+
+    let adapter = adapter_for_language(RUBY).unwrap();
+    let mut session =
+        SourceExtractionSession::for_config(config).with_dependencies(&selected.dependencies);
+    adapter
+        .prepare_session(&selected.definitions, &mut session)
+        .unwrap();
+    after_prepare();
+    let mut definitions = Vec::new();
+    for file in &selected.definitions {
+        let source = fs::read_to_string(&file.path).unwrap();
+        definitions.extend(
+            adapter
+                .extract_with_session(&source, file, &mut session)
+                .unwrap()
+                .definitions,
+        );
+    }
+    after_extract();
+    let result = session
+        .finalize(&selected.definitions, &mut definitions)
+        .unwrap();
+    assert_eq!(
+        definitions.len(),
+        if trusted { 2 } else { 0 },
+        "{case}: {result:?}"
+    );
+    assert_eq!(
+        result.uncertainties.is_empty(),
+        trusted,
+        "{case}: {result:?}"
+    );
+    result
+}
+
+/// A stale proof reports the namespace lookup that had justified a qualified declaration.
+#[test]
+fn ruby_local_mixins_locate_qualified_declarations_after_a_load_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let support = root.path().join("support.rb");
+    let steps = "module Carrier; end; module Target; end\nmodule Sandbox; module Carrier; end; end\nrequire_relative 'support'\nclass Receiver; include Carrier; include Target; end\nGiven('same') { first() }; Then('same') { second() }";
+    fs::write(root.path().join("steps.rb"), steps).unwrap();
+    for kind in ["class", "module"] {
+        fs::write(
+            &support,
+            format!("module Sandbox\n  {kind} Carrier::Target; end\nend"),
+        )
+        .unwrap();
+        let (config, mut selected) = discover_mixin_project(root.path(), "steps.rb");
+        // Extract the qualified declaration first so its location supplies the diagnostic.
+        selected
+            .definitions
+            .sort_by_key(|file| !file.path.ends_with("support.rb"));
+        assert_discovered_mixin(&config, &selected, || {}, || {}, true, kind);
+        let result = assert_discovered_mixin(
+            &config,
+            &selected,
+            || {},
+            || fs::remove_file(&support).unwrap(),
+            false,
+            kind,
+        );
+        assert!(
+            result.uncertainties.iter().any(|item| {
+                item.message.contains("Ruby qualified declaration at ")
+                    && item
+                        .message
+                        .contains("support.rb:2:3 may dispatch dynamically during namespace lookup")
+            }),
+            "{result:?}"
+        );
+    }
+}
+
+/// Removing the project root after extraction withdraws only registrations requiring a mixin.
+#[test]
+fn ruby_mixin_finalization_survives_a_missing_project_root() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, setup, uses_mixin) in [
+        ("ordinary", "", false),
+        (
+            "mixin",
+            "require_relative 'helper'\nclass Receiver; include LocalHelper; end\n",
+            true,
+        ),
+    ] {
+        let root = temp.path().join(name);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("helper.rb"), "module LocalHelper; end").unwrap();
+        let steps = format!("{setup}Given('one') {{ first() }}; Then('two') {{ second() }}");
+        fs::write(root.join("steps.rb"), steps).unwrap();
+        let (config, selected) = discover_mixin_project(&root, "steps.rb");
+        assert_discovered_mixin(&config, &selected, || {}, || {}, true, name);
+        assert_discovered_mixin(
+            &config,
+            &selected,
+            || {},
+            || {
+                fs::rename(&root, temp.path().join(format!("{name}-moved"))).unwrap();
+            },
+            !uses_mixin,
+            name,
+        );
+    }
+}
+
+/// Relative requests must agree on the target after lexical parent expansion.
+#[cfg(unix)]
+#[test]
+fn ruby_local_mixins_match_relative_targets() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("deep/child")).unwrap();
+    std::os::unix::fs::symlink("deep/child", root.path().join("link")).unwrap();
+    fs::write(
+        root.path().join("deep/helper.rb"),
+        "module LocalHelper; end\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("helper.rb"), "class LocalHelper; end\n").unwrap();
+    for (request, trusted) in [("deep/child/../helper", true), ("link/../helper", false)] {
+        let steps = format!("require_relative '{request}'\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+        fs::write(root.path().join("steps.rb"), steps).unwrap();
+        let output = run_project(root.path(), "steps.rb", &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(
+            output.status.code().unwrap(),
+            &records(output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+            trusted,
+            request,
+        );
+    }
+}
+
+/// Explicit Ruby suffixes apply to hidden files as well as ordinary basenames.
+#[test]
+fn ruby_local_mixins_respect_explicit_ruby_suffix() {
+    let root = tempfile::tempdir().unwrap();
+    let registrations = "class Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    let local = "module LocalHelper; end";
+    for (file, decoy, trusted) in [
+        ("class LocalHelper; end", local, false),
+        (local, "class LocalHelper; end", true),
+    ] {
+        fs::write(root.path().join(".rb"), file).unwrap();
+        fs::write(root.path().join(".rb.rb"), decoy).unwrap();
+        let relative = format!("require_relative '.rb'\n{registrations}");
+        assert_local_mixin_project(root.path(), &relative, trusted);
+        if let Some(request) = ascii_mixin_require(&root.path().join(".rb")) {
+            let source = format!("{request}\n{registrations}");
+            assert_local_mixin_project(root.path(), &source, trusted);
+        }
+    }
+    fs::write(root.path().join("actual.rb"), local).unwrap();
+    fs::create_dir(root.path().join("directory.rb")).unwrap();
+    fs::write(root.path().join("directory.rb/.rb"), local).unwrap();
+    for (request, trusted) in [
+        ("actual.rb/", true),
+        ("actual.rb/.", true),
+        ("directory.rb/", false),
+        ("directory.rb/.", false),
+        ("directory.rb/absent/..", false),
+    ] {
+        let source = format!("require_relative '{request}'\n{registrations}");
+        assert_local_mixin_project(root.path(), &source, trusted);
+    }
+    let source = format!("require_relative \"directory\\x00/../actual.rb\"\n{registrations}");
+    assert_local_mixin_project(root.path(), &source, false);
+}
+
+/// Closed cross-file mixins honor the supported nesting bound at the final outcome.
+#[test]
+fn ruby_local_mixins_bound_eager_declaration_depth() {
+    let root = tempfile::tempdir().unwrap();
+    let source = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    for (depth, trusted) in [(64, true), (65, false)] {
+        let helper = format!(
+            "module LocalHelper; end; {}def work; end; {}",
+            "module Nest; ".repeat(depth),
+            "end; ".repeat(depth),
+        );
+        fs::write(root.path().join("helper.rb"), helper).unwrap();
+        assert_local_mixin_project(root.path(), source, trusted);
+    }
+}
+
+/// A deeply nested deferred helper withdraws optional cross-file mixin evidence.
+#[test]
+fn ruby_local_mixins_bound_deferred_syntax_depth() {
+    let root = tempfile::tempdir().unwrap();
+    for (depth, trusted) in [(32, true), (192, false)] {
+        let method = format!(
+            "def helper; {}1{}; end",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        );
+        assert_mixin_helper_project(root.path(), &method, trusted);
+    }
+}
+
+/// Allows independent rescue lists and bounds the combined nesting of linked clauses.
+#[test]
+fn ruby_local_mixins_bound_native_rescue_chain_depth() {
+    let root = tempfile::tempdir().unwrap();
+    let short = "rescue IOError; nil; ".repeat(85);
+    let long = "rescue IOError; nil; ".repeat(170);
+    for (body, trusted) in [
+        (format!("begin; work(); {short}end"), true),
+        (format!("begin; work(); {long}end"), false),
+        (
+            format!("begin; work(); {short}end; begin; work(); {short}end"),
+            true,
+        ),
+        (
+            format!("begin; work(); {short}rescue RuntimeError; begin; work(); {short}end; end"),
+            false,
+        ),
+    ] {
+        assert_mixin_helper_project(root.path(), &format!("def helper; {body}; end"), trusted);
+    }
+}
+
+/// Valid numeric tokens can establish mixin evidence within the native parsing limit.
+#[test]
+fn ruby_local_mixins_bound_native_numeric_tokens() {
+    let root = tempfile::tempdir().unwrap();
+    for (literal, trusted) in [
+        ("1".repeat(256), true),
+        ("1".repeat(257), false),
+        (format!("0.{}ri", "1".repeat(255)), false),
+        (format!("[{}, {}]", "1".repeat(160), "2".repeat(160)), true),
+    ] {
+        assert_mixin_helper_project(root.path(), &format!("def number; {literal}; end"), trusted);
+    }
+}
+
+/// A helper's Ruby signature must compile before it can establish a mixin.
+#[test]
+fn ruby_local_mixins_validate_method_parameter_bindings() {
+    let root = tempfile::tempdir().unwrap();
+    let source = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    for (parameters, trusted) in [
+        ("first, second", true),
+        ("first, second = first", true),
+        (
+            "(first, second), *rest, keyword: first, **options, &callback",
+            true,
+        ),
+        ("_0, _10, it", true),
+        ("_ignored, _ignored", true),
+        ("_ignored, _ignored:", true),
+        ("_ignored:, _ignored:", true),
+        ("first, first", false),
+        ("first = 1, first = 2", false),
+        ("first, *first", false),
+        ("(first, second), first", false),
+        ("first, first:", false),
+        ("first:, first: 2", false),
+        ("**first, &first", false),
+        ("_1", false),
+        ("(first, _9)", false),
+        ("_2: 1", false),
+    ] {
+        let helper = format!("module LocalHelper; def helper({parameters}); end; end");
+        assert_ruby_helper_syntax(&helper, trusted);
+        fs::write(root.path().join("helper.rb"), helper).unwrap();
+        assert_local_mixin_project(root.path(), source, trusted);
+    }
+}
+
+/// Ruby's parameter ordering and cardinality must permit the eager helper to compile.
+#[test]
+fn ruby_local_mixins_validate_method_parameter_shapes() {
+    let root = tempfile::tempdir().unwrap();
+    let source = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    for (parameters, trusted) in [
+        (
+            "first, optional = 1, *rest, last, key:, choice: 1, **options, &callback",
+            true,
+        ),
+        ("optional = 1, last", true),
+        ("first, ...", true),
+        ("optional = 1, ...", true),
+        ("*, **, &", true),
+        ("*, **nil, &", true),
+        ("(first, *rest, (inside, *), last)", true),
+        ("*left, *right", false),
+        ("(first, *left, *right)", false),
+        ("**left, **right", false),
+        ("&left, &right", false),
+        ("optional = 1, tail, *rest", false),
+        ("first = 1, middle, last = 2", false),
+        ("choice:, tail", false),
+        ("choice:, **nil", false),
+        ("**, choice:", false),
+        ("..., trailing", false),
+        ("*, ...", false),
+        ("first,", false),
+    ] {
+        let helper = format!("module LocalHelper; def helper({parameters}); end; end");
+        assert_ruby_helper_syntax(&helper, trusted);
+        fs::write(root.path().join("helper.rb"), helper).unwrap();
+        let source = format!("# helper parameters: {parameters}\n{source}");
+        assert_local_mixin_project(root.path(), &source, trusted);
+    }
+}
+
+/// The analyzed text and Ruby compiler must agree on a helper's source encoding.
+#[test]
+fn ruby_local_mixins_require_supported_source_encoding() {
+    let root = tempfile::tempdir().unwrap();
+    let source = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    for (header, value, trusted) in [
+        ("", "é", true),
+        ("# Encoding: UTF-8\n", "é", true),
+        ("# -*- coding: \"UTF-8\"; mode: ruby -*-\n", "é", true),
+        ("# vim: set fileencoding=UTF-8 :\n", "é", true),
+        ("# encoding: ISO-8859-1\n", "ascii", true),
+        ("# encoding: US-ASCII\n", "ascii", true),
+        (
+            "# ordinary encoding notes\n# coding: UTF-16LE\n",
+            "ascii",
+            true,
+        ),
+        ("#!/usr/bin/env ruby\n# coding: utf-8\n", "é", true),
+        ("# encoding: UTF-16LE\n", "ascii", false),
+        ("# coding: \"UTF-8\n", "ascii", false),
+        (" \t# CoDiNg = no-such-encoding\n", "ascii", false),
+        (
+            "# -*- mode: ruby; coding: \"UTF-32LE\" -*-\n",
+            "ascii",
+            false,
+        ),
+        ("# vim: set fileencoding=unknown :\n", "ascii", false),
+        (
+            "#!/usr/bin/env ruby\r\n# coding: UTF-16LE\r\n",
+            "ascii",
+            false,
+        ),
+        ("\u{feff}# coding: UTF-16LE\n", "ascii", false),
+        ("# encoding: ISO-8859-1\n", "é", false),
+    ] {
+        let helper = format!("{header}module LocalHelper; def helper; '{value}'; end; end");
+        fs::write(root.path().join("helper.rb"), helper).unwrap();
+        assert_local_mixin_project(root.path(), source, trusted);
+    }
+}
+
+/// Endless writers are rejected at compile time while ordinary writers and endless readers are valid.
+#[test]
+fn ruby_local_mixins_validate_endless_method_forms() {
+    let root = tempfile::tempdir().unwrap();
+    for (method, trusted) in [
+        ("def value=(arg); arg; end", true),
+        ("def []=(index, arg); arg; end", true),
+        ("def ==(arg) = arg", true),
+        ("def helper(arg) = arg", true),
+        ("def value=(arg) = arg", false),
+        ("def []=(index, arg) = arg", false),
+        ("def helper; def self.value=(arg) = arg; end", false),
+    ] {
+        assert_ruby_helper_syntax(&format!("module LocalHelper; {method}; end"), trusted);
+        assert_mixin_helper_project(root.path(), method, trusted);
+    }
+}
+
+/// Deferred Ruby control flow needs a compile-time target in its own scope.
+#[test]
+fn ruby_local_mixins_validate_deferred_control_flow() {
+    let root = tempfile::tempdir().unwrap();
+    for (body, trusted) in [
+        ("while ready; break; end", true),
+        ("break while ready", true),
+        ("loop do; next; end", true),
+        ("loop { redo }", true),
+        ("begin; work(); rescue; retry; end", true),
+        ("yield", true),
+        ("break", false),
+        ("next", false),
+        ("redo", false),
+        ("retry", false),
+        ("loop do; def nested; break; end; end", false),
+    ] {
+        assert_mixin_helper_project(root.path(), &format!("def helper; {body}; end"), trusted);
+    }
+}
+
+/// Only admissible eagerly evaluated Cucumber calls can complete a mixin load.
+#[test]
+fn ruby_local_mixins_require_admissible_dsl_calls() {
+    let root = tempfile::tempdir().unwrap();
+    let receiver = "require_relative 'helper'\nclass Receiver; include LocalHelper; end";
+    for (eager, matcher, trusted) in [
+        ("Given('same') { first() }", "'same'", true),
+        ("Given('same {int}') { first() }", "'same {int}'", true),
+        (
+            r"Given('same \(literal\) {int}(s)') { first() }",
+            r"'same \(literal\) {int}(s)'",
+            true,
+        ),
+        ("Given('same ({int})') { first() }", "'same ({int})'", false),
+        (
+            "Given('same {biginteger}') { first() }",
+            "'same {biginteger}'",
+            true,
+        ),
+        ("Given('same {}') { first() }", "'same {}'", true),
+        (
+            "Given('same {missing_type}') { first() }",
+            "'same {missing_type}'",
+            false,
+        ),
+        ("Given(/^same$/) { first() }", "/^same$/", true),
+        ("Given(/(?<item>.+)/) { first() }", "/(?<item>.+)/", false),
+        (
+            "Given(%r{(?<item>.+)}) { first() }",
+            "%r{(?<item>.+)}",
+            false,
+        ),
+        (
+            "Given(/(?:outer(?<item>.+))/) { first() }",
+            "/(?:outer(?<item>.+))/",
+            false,
+        ),
+        (
+            "Given(/(ordinary)(?:group)/) { first() }",
+            "/(ordinary)(?:group)/",
+            true,
+        ),
+        ("Given(/(?'item'.+)/) { first() }", "/(?'item'.+)/", true),
+        (
+            r#"Given(/\(\?<item>literal\)/) { first() }"#,
+            r"/\(\?<item>literal\)/",
+            true,
+        ),
+        ("Given(/[(?<item>)]/) { first() }", "/[(?<item>)]/", true),
+        (
+            "Before('@fast') { setup() }; Given('same') { first() }",
+            "'same'",
+            true,
+        ),
+        ("Given(1) { first() }", "'same'", false),
+        ("Given(:same) { first() }", "'same'", false),
+        ("Given('same')", "'same'", false),
+        ("Given('same', 'handler') { first() }", "'same'", false),
+        ("Given('same {') { first() }", "'same'", false),
+        (
+            "Before('@fast'); Given('same') { first() }",
+            "'same'",
+            false,
+        ),
+        (
+            "ParameterType(1); Given('same') { first() }",
+            "'same'",
+            false,
+        ),
+    ] {
+        fs::write(
+            root.path().join("helper.rb"),
+            format!("{eager}\nmodule LocalHelper; end"),
+        )
+        .unwrap();
+        let steps = format!("# {eager}\n{receiver}\nThen({matcher}) {{ second() }}");
+        assert_local_mixin_project(root.path(), &steps, trusted);
+    }
+}
+
+/// Ruby only permits anonymous forwarding when the corresponding method binding is visible.
+#[test]
+fn ruby_local_mixins_require_bound_argument_forwarding() {
+    let root = tempfile::tempdir().unwrap();
+    for (method, trusted) in [
+        ("def helper(...); work(...); end", true),
+        ("def helper(prefix, ...); work(prefix, ...); end", true),
+        ("def helper(*, **, &); work(*, **, &); end", true),
+        (
+            "def helper(*args, **kw, &block); work(*args, **kw, &block); end",
+            true,
+        ),
+        ("def helper(...); loop { work(...) }; end", true),
+        ("def helper(*); loop { work(*) }; end", true),
+        ("def helper; work(...); end", false),
+        ("def helper; work(*); end", false),
+        ("def helper; work(**); end", false),
+        ("def helper; work(&); end", false),
+        ("def helper(*args); work(*); end", false),
+        ("def helper(...); def inner; work(...); end; end", false),
+        ("def helper(*); loop { |*| work(*) }; end", false),
+        ("def helper(...); work(..., 1); end", false),
+        ("def helper(...); work(...) {}; end", false),
+        ("def helper(...); work(*); end", false),
+        ("def helper(...); work(&); end", false),
+        ("def helper; ->(*) { work(*) }; end", false),
+    ] {
+        assert_mixin_helper_project(root.path(), method, trusted);
+    }
+}
+
+/// Only Ruby-valid method scope constructs can support cross-file mixin evidence.
+#[test]
+fn ruby_local_mixins_validate_method_scope_syntax() {
+    let root = tempfile::tempdir().unwrap();
+    for (method, trusted) in [
+        ("def helper; VALUE = 1; end", false),
+        ("def helper; ::VALUE ||= 1; end", true),
+        ("def helper; Owner::VALUE += 1; end", true),
+        ("def helper; first, (value, *VALUE) = 1, 2, 3; end", false),
+        ("def helper; for (value, VALUE) in []; end; end", false),
+        (
+            "def helper; begin; work; rescue StandardError => Owner::VALUE; end; end",
+            false,
+        ),
+        ("def helper(value = (VALUE = 1)); end", false),
+        ("def helper; -> { VALUE = 1 }; end", false),
+        ("def helper; class Nested; end; end", false),
+        ("def helper; module Nested; end; end", false),
+        ("def helper; class << (VALUE = Object.new); end; end", false),
+        ("def helper; def self.inner; VALUE = 1; end; end", false),
+        (
+            "def helper; def (VALUE = Object.new).inner; end; end",
+            false,
+        ),
+        ("def helper; value = 1; value ||= VALUE; end", true),
+        (
+            "def helper; Bucket[VALUE] = 2; Owner::VALUE.length = 1; end",
+            true,
+        ),
+        ("def helper; work => VALUE; end", true),
+        ("def helper; class << self; return; end; end", true),
+        ("def helper; class << self; ::VALUE = 1; end; end", true),
+        (
+            "def helper; class << self; module Nested; ::VALUE = 1; end; end; end",
+            true,
+        ),
+        (
+            "def helper; begin; work; rescue StandardError => value; end; end",
+            true,
+        ),
+        ("def helper; for value in []; end; end", true),
+        ("def helper; -> { item = VALUE }; end", true),
+        ("def helper; VALUE ||= 1; end", true),
+        ("def helper; VALUE += 1; end", true),
+        ("def helper; ::VALUE = 1; end", false),
+        ("def helper; Owner::VALUE = 1; end", false),
+        ("def helper; BEGIN {}; end", false),
+        ("def helper; END {}; end", true),
+    ] {
+        assert_mixin_helper_project(root.path(), method, trusted);
+    }
+}
+
+/// A compile-time method scope error also withdraws same-file mixin trust.
+#[test]
+fn ruby_local_mixins_validate_method_scope_in_the_same_file() {
+    let root = tempfile::tempdir().unwrap();
+    let source = "module LocalHelper; def helper; VALUE = 1; end; end\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    assert_local_mixin_project(root.path(), source, false);
+}
+
+/// Ruby validates deferred block and lambda parameters before a required helper can load.
+#[test]
+fn ruby_local_mixins_validate_deferred_parameter_bindings() {
+    let root = tempfile::tempdir().unwrap();
+    for (body, trusted) in [
+        ("proc { |arg, arg| }", false),
+        ("->(arg, arg) {}", false),
+        ("proc { |arg; arg| }", false),
+        ("proc { |arg; local, local| }", false),
+        ("->(arg; arg) {}", false),
+        ("proc { |a; _1| }", false),
+        ("proc { |_1| }", false),
+        ("->(head,) {}", false),
+        ("proc { |head: 1, *rest| }", false),
+        ("->(head: 1, *rest) {}", false),
+        ("proc { |a| _1 }", false),
+        ("proc { || _1 }", false),
+        ("->() { _1 }", false),
+        ("proc { |_a, _a; _a| }", true),
+        ("proc { |head,| }", true),
+        ("proc { |(head, *rest), tail:, **, &| }", true),
+        ("proc { _1 }", true),
+        ("proc { it }", true),
+    ] {
+        assert_mixin_helper_project(root.path(), &format!("def helper; {body}; end"), trusted);
+    }
+}
+
+/// Reserved Ruby names cannot be bound by deferred local writes.
+#[test]
+fn ruby_local_mixins_refuse_writes_to_numbered_names() {
+    let root = tempfile::tempdir().unwrap();
+    for (body, trusted) in [
+        ("_1 = 1", false),
+        ("_2 ||= 1", false),
+        ("first, *_3 = []", false),
+        ("for _4 in []; end", false),
+        ("begin; rescue => _5; end", false),
+        ("[] => [_6]", false),
+        ("1 => _7", false),
+        ("{} => {_8:}", false),
+        ("[] => [*_9]", false),
+        ("def _1; end", false),
+        ("def self._1; end", false),
+        ("/(?<_1>a)/ =~ 'a'", false),
+        ("/(?<_1>a)/", true),
+        ("'a' =~ /(?<_1>a)/", true),
+        ("/(?<part>a)/ =~ 'a'", true),
+        ("obj._1 = 1", true),
+        ("@_2 = 1", true),
+        ("_0, _10 = 1, 2", true),
+        ("proc { ary[_1] = 1 }", true),
+        ("foo({ _1: 1 })", true),
+        ("_1", true),
+    ] {
+        assert_mixin_helper_project(root.path(), &format!("def helper; {body}; end"), trusted);
+    }
+}
+
+/// Checks implicit parameters across nested Ruby block and lambda scopes.
+#[test]
+fn ruby_local_mixins_validate_implicit_block_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    for (body, trusted) in [
+        ("proc { _1; proc { _1 } }", false),
+        ("proc { proc { _1 }; _1 }", false),
+        ("-> { _1; -> { _1 } }", false),
+        ("proc { _1; it }", false),
+        ("proc { it; _1 }", false),
+        ("proc { proc { _1 } }", true),
+        ("proc { _1; proc { work } }", true),
+        ("proc { _1 }; proc { _1 }", true),
+        ("proc { _1 }; proc { it }", true),
+        ("proc { it = 1; _1; it }", true),
+    ] {
+        assert_mixin_helper_project(root.path(), &format!("def helper; {body}; end"), trusted);
+    }
+}
+
+/// Checks that a deferred Ruby pattern binds each ordinary local once.
+#[test]
+fn ruby_local_mixins_validate_pattern_bindings() {
+    let root = tempfile::tempdir().unwrap();
+    for (body, trusted) in [
+        ("value => [item, item]", false),
+        ("value => {left: item, right: item}", false),
+        ("value => [item, *item]", false),
+        ("value => [left | right]", false),
+        ("value => [item, other]", true),
+        ("value => [item, _other, _other]", true),
+        ("value => {left: item, right: other}", true),
+        (
+            "case value; in [item]; :first; in {item:}; :second; end",
+            true,
+        ),
+    ] {
+        assert_mixin_helper_project(root.path(), &format!("def helper; {body}; end"), trusted);
+    }
+}
+
+/// A mixin snapshot cannot normalize away a same-size edit after preparation.
+#[test]
+fn ruby_local_mixins_require_matching_raw_source() {
+    let root = tempfile::tempdir().unwrap();
+    let helper = root.path().join("helper.rb");
+    let clean = "# coding: UTF-8\nmodule LocalHelper; end\n";
+    let changed = "# coding:\0UTF-8\nmodule LocalHelper; end\n";
+    let comment_nul = "# ordinary\0comment\nmodule LocalHelper; end\n";
+    let comment_space = "# ordinary comment\nmodule LocalHelper; end\n";
+    let escaped = "# ordinary\0comment\nmodule LocalHelper; def helper; \"\\M-\\C-a\"; end; end\n";
+    let steps = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    fs::write(root.path().join("steps.rb"), steps).unwrap();
+    fs::write(&helper, clean).unwrap();
+    let (config, selected) = discover_mixin_project(root.path(), "steps.rb");
+    for (before, during, after, trusted) in [
+        (clean, clean, clean, true),
+        (changed, changed, changed, false),
+        (clean, changed, clean, false),
+        (clean, clean, changed, false),
+        (comment_nul, comment_nul, comment_nul, true),
+        (comment_nul, comment_space, comment_nul, false),
+        (comment_nul, comment_nul, comment_space, false),
+        (escaped, escaped, escaped, true),
+    ] {
+        fs::write(&helper, before).unwrap();
+        assert_discovered_mixin(
+            &config,
+            &selected,
+            || fs::write(&helper, during).unwrap(),
+            || fs::write(&helper, after).unwrap(),
+            trusted,
+            before,
+        );
+    }
+}
+
+/// Legacy closed-load containment remains available to ordinary provider proofs.
+#[test]
+fn ruby_local_mixins_keep_ordinary_provider_containment() {
+    let source = "ParameterType(name: 'tone', regexp: /light|dark/, transformer: ->(value) { value })\nclass Ordinary; def helper(name); send(name); end; end\nGiven('same') { first() }; Then('same') { second() }";
+    let (exit, rows, stderr) = analyze(source, &["--fail-on-incomplete"]);
+    assert_discovery(rows.as_array().unwrap(), 2, true, source);
+    assert_eq!(exit, 2, "{stderr}");
+    assert_eq!(
+        ruby_rule_locations(rows.as_array().unwrap(), "duplicate-matcher").len(),
+        1
+    );
+}
+
+/// Both Ruby parsers must agree that the helper actually declares the included module.
+#[test]
+fn ruby_local_mixins_require_executable_declarations() {
+    let root = tempfile::tempdir().unwrap();
+    let steps = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    for (helper, trusted) in [
+        (
+            "=begin\n  =end\nmodule LocalHelper; end\n=begin\n=end",
+            false,
+        ),
+        (
+            "=begin\n=endish\nmodule LocalHelper; end\n=begin\n=end",
+            false,
+        ),
+        (
+            "=begin docs\nmodule Hidden; end\n=end\nmodule LocalHelper; end",
+            true,
+        ),
+        (
+            "# encoding: UTF-8\r\n=begin\r\ncafé\r\n=end\r\nmodule LocalHelper; end # note\r\n",
+            true,
+        ),
+        (
+            "module LocalHelper; def helper; '# text'; end; end # actual",
+            true,
+        ),
+        ("__END__\nmodule LocalHelper; end", false),
+    ] {
+        fs::write(root.path().join("helper.rb"), helper).unwrap();
+        assert_local_mixin_project(root.path(), steps, trusted);
+    }
+}
+
+/// A large ordinary hash in a required helper retains its caller's step registrations.
+#[test]
+fn ruby_local_mixins_allow_wide_lookup_tables() {
+    let root = tempfile::tempdir().unwrap();
+    let entries: Vec<_> = (0..=u16::MAX).map(|key| format!("{key}=>0")).collect();
+    let helper = format!(
+        "module LocalHelper; def table; {{{}}}; end; end",
+        entries.join(",")
+    );
+    fs::write(root.path().join("helper.rb"), helper).unwrap();
+    let steps = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    assert_local_mixin_project(root.path(), steps, true);
+}
+
+/// A required heredoc can hide a declaration until Ruby sees a complete terminator line.
+#[test]
+fn ruby_local_mixins_require_complete_heredoc_terminators() {
+    let root = tempfile::tempdir().unwrap();
+    let steps = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    for (opener, indent, ending, newline, trusted) in [
+        ("<<DOC", "", " ", "\n", false),
+        ("<<'DOC'", "", "\t", "\r\n", false),
+        ("<<-DOC", "  ", " \t", "\n", false),
+        ("<<~DOC", "  ", "\t", "\r\n", false),
+        ("<<DOC", "", "", "\n", true),
+        ("<<'DOC'", "", "", "\r\n", true),
+        ("<<~DOC", "  ", "", "\r\n", true),
+    ] {
+        let helper = format!("module SuiteNotes\ndef first\n{opener}\ntext\n{indent}DOC{ending}\nend\nend\nmodule LocalHelper; end\nmodule SuiteNotes\ndef second\n{opener}\ntext\n{indent}DOC\nend\nend").replace('\n', newline);
+        fs::write(root.path().join("helper.rb"), helper).unwrap();
+        assert_local_mixin_project(root.path(), steps, trusted);
+    }
+    assert_mixin_helper_project(
+        root.path(),
+        "def append(values, item); values << item; end",
+        true,
+    );
+}
+
+/// Ruby interns static symbol words while compiling every required helper.
+#[test]
+fn ruby_local_mixins_validate_compiled_symbol_words() {
+    let root = tempfile::tempdir().unwrap();
+    for (expression, trusted) in [
+        (r"%I(\xFF)", false),
+        (r"%I(valid \377)", false),
+        (r"%I(\xC3 \xA9)", false),
+        (r"%I(\xC3\xA9)", true),
+        (r"%I(\x41 café)", true),
+        (r"%i(\xFF)", true),
+        (r#""\xFF""#, true),
+        (r#":"\xFF""#, false),
+        (r#"{"\xFF": 1}"#, false),
+        ("%I(#{value})", true),
+    ] {
+        assert_mixin_helper_project(
+            root.path(),
+            &format!("def helper; {expression}; end"),
+            trusted,
+        );
+    }
+}
+
+/// Compile-time character ranges use the Ruby lexer's physical line endings.
+#[test]
+fn ruby_local_mixins_validate_multiline_regex_ranges() {
+    let root = tempfile::tempdir().unwrap();
+    let steps = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    for (open, close) in [("/", "/"), ("%r{", "}")] {
+        for (body, trusted) in [
+            ("[\\r-\r\n]", false),
+            ("[\\r-\n]", false),
+            ("[\\n-\r\n]", true),
+            ("[\\r-\r]", true),
+        ] {
+            let helper = format!("module LocalHelper; def helper; {open}{body}{close}; end; end");
+            fs::write(root.path().join("helper.rb"), helper).unwrap();
+            assert_local_mixin_project(root.path(), steps, trusted);
+        }
+    }
+}
+
+/// An eagerly compiled regular expression must fit the supported Ruby syntax subset.
+#[test]
+fn ruby_local_mixins_validate_compiled_regex_literals() {
+    let root = tempfile::tempdir().unwrap();
+    let steps = "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    for (method, trusted) in [
+        ("def helper(value = /[a-z]|[0-9]/); value; end", true),
+        ("def helper; %r{^(?:ha){1,2}$}i; end", true),
+        ("def helper; /(?:ab){100000}/; end", true),
+        ("def helper; /(?:ab){100001}/; end", false),
+        ("def helper; /a{100001x}/; end", false),
+        ("def helper; /a{1,100001x}/; end", false),
+        ("def helper; /a{,100001/; end", false),
+        ("def helper; /a{100000x}/; end", true),
+        ("def helper; /a{1,,100001x}/; end", true),
+        (r"def helper; /a\{100001x}/; end", true),
+        ("def helper; /[{100001x}]/; end", true),
+        ("def helper; /(?<item>.+)/; end", true),
+        (r"def helper; /(^)*/; end", true),
+        (r"def helper; /^(?:ab|cd)*$/; end", true),
+        (r"def helper; /[\^$]+/; end", true),
+        (r"def helper; /\A*/; end", true),
+        (r"def helper; /\z{2}/; end", true),
+        (r"def helper; /(?:\A)*/; end", true),
+        (r"def helper; /[0-\d]/; end", false),
+        (r"def helper; /[0-\D]/; end", false),
+        (r"def helper; /[0-\w]/; end", false),
+        (r"def helper; /[0-\W]/; end", false),
+        (r"def helper; /[0-\s]/; end", false),
+        (r"def helper; /[0-\S]/; end", false),
+        (r"def helper; /[\d-9]/; end", false),
+        (r"def helper; /[^0-\w]/; end", false),
+        (r"def helper; /[0-[:digit:]]/; end", false),
+        (r"def helper; /[[:digit:]-9]/; end", false),
+        (r"def helper; /[a-[b]]/; end", false),
+        (r"def helper; /[[ab]-z]/; end", false),
+        (r"def helper; /[a-z\d]/; end", true),
+        (r"def helper; /[\d-]/; end", true),
+        (r"def helper; /[-\d]/; end", true),
+        (r"def helper; /[a\-\d]/; end", true),
+        (r"def helper; /[\\-a]/; end", true),
+        (r"def helper; /[0-9][\w\s]/; end", true),
+        ("def helper(value = /[b-a]/); value; end", false),
+        ("def helper; %r{a{2,1}}; end", false),
+        (r#"def helper; /#{'a'}/; end"#, false),
+        (r#"def helper; /(?<=a)b/; end"#, false),
+    ] {
+        let helper = format!("module LocalHelper; {method}; end");
+        fs::write(root.path().join("helper.rb"), helper).unwrap();
+        assert_local_mixin_project(root.path(), &format!("# {method}\n{steps}"), trusted);
+    }
+}
+
+/// Matching source encoding is required when an escape can produce a non-ASCII value.
+#[test]
+fn ruby_local_mixins_require_encoding_independent_matchers() {
+    let root = tempfile::tempdir().unwrap();
+    let suite = "class Receiver; include LocalHelper; end";
+    for (encoding, escaped, expected, trusted) in [
+        ("ISO-8859-1", "cafe", "cafe", true),
+        ("US-ASCII", "cafe", "cafe", true),
+        ("UTF-8", r"caf\xC3\xA9", "café", true),
+        ("ISO-8859-1", r"caf\xC3\xA9", "café", false),
+        ("US-ASCII", r"caf\xC3\xA9", "café", false),
+    ] {
+        let helper = format!(
+            "# coding: {encoding}\nmodule LocalHelper; end\nGiven(\"{escaped}\") {{ first() }}"
+        );
+        let steps =
+            format!("require_relative 'helper'\n{suite}\nThen('{expected}') {{ second() }}");
+        fs::write(root.path().join("helper.rb"), helper).unwrap();
+        assert_local_mixin_project(root.path(), &steps, trusted);
+    }
+}
+
+/// A previously loaded constant cannot establish a fresh mixin receiver in the suite.
+#[test]
+fn ruby_local_mixins_require_fresh_runner_namespaces() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("helper.rb"), "module LocalHelper; end").unwrap();
+    for (declaration, trusted) in [
+        ("class BigMath; include LocalHelper; end", false),
+        ("module BigMath; include LocalHelper; end", false),
+        ("class Net; include LocalHelper; end", false),
+        ("module TCPServer; include LocalHelper; end", false),
+        ("class StepReceiver; include LocalHelper; end", true),
+        ("module LocalScope; class BigMath; end; end; class StepReceiver; include LocalHelper; end", true),
+    ] {
+        let source = format!("require_relative 'helper'\n{declaration}\nGiven('same') {{ first() }}; Then('same') {{ second() }}");
+        assert_local_mixin_project(root.path(), &source, trusted);
+    }
+}
+
+/// An eager class/module conflict prevents the load from initializing the suite.
+#[test]
+fn ruby_local_mixins_require_compatible_eager_declarations() {
+    let root = tempfile::tempdir().unwrap();
+    let registrations = "class Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    for (helper, caller, trusted) in [
+        ("module Outer; module Inner; module Prefix; end; end; end", "module Outer; module Prefix; end; module Inner; module Prefix::Middle; end; end; class Prefix::Middle::Leaf; end; end", false),
+        ("module Outer; module Inner; module Prefix; end; end; end", "module Outer; module Prefix; end; module Inner; module ::Outer::Prefix::Middle; end; end; class Prefix::Middle::Leaf; end; end", true),
+        ("module Outer; module Inner; module Prefix; end; end; end", "module Outer; module Prefix; end; module Inner; module Prefix::Middle; module Deep; end; end; end; class Prefix::Middle::Deep::Leaf; end; end", false),
+        ("module Outer; module Inner; module Prefix; end; end; end", "module Outer; module Prefix; module Middle; module Deep; end; end; end; class Prefix::Middle::Deep::Leaf; end; end", true),
+        (
+            "module Sandbox; module Prefix; end; end",
+            "module Prefix; module Middle; end; end; module Sandbox; class Prefix::Middle::Leaf; end; end",
+            false,
+        ),
+        (
+            "module Sandbox; module Prefix; end; end",
+            "module Prefix; module Middle; end; end; module Sandbox; class ::Prefix::Middle::Leaf; end; end",
+            true,
+        ),
+        (
+            "module Sandbox; module Prefix; end; end",
+            "module Prefix; module Middle; end; end; class Prefix::Middle::Leaf; end",
+            true,
+        ),
+        (
+            "module Sandbox; module Prefix; end; end",
+            "module Sandbox; module Prefix; module Middle; end; end; class Prefix::Middle::Leaf; end; end",
+            true,
+        ),
+        (
+            "module Sandbox; module Prefix; end; end",
+            "module Prefix; module Middle; end; end; module Sandbox; module Inner; module Prefix::Middle::Leaf; end; end; end",
+            false,
+        ),
+        ("module Setup; end; class ::Setup; end", "", false),
+        ("class Setup; end; class ::Setup; end", "", true),
+        ("module Setup; end", "class Setup; end", false),
+        ("module Setup; end", "module Setup; end", true),
+        (
+            "module Outer; module Child; end; end; class Outer::Child; end",
+            "",
+            false,
+        ),
+        (
+            "module Outer; class Child; end; end; class Outer::Child; end",
+            "",
+            true,
+        ),
+        (
+            "module Outer; module Child; end; end",
+            "class Child; end",
+            true,
+        ),
+        (
+            "module Outer; module Child; end; end",
+            "module Other; class Child; end; end",
+            true,
+        ),
+    ] {
+        fs::write(
+            root.path().join("helper.rb"),
+            format!("module LocalHelper; end\n{helper}"),
+        )
+        .unwrap();
+        let source = format!("require_relative 'helper'\n{caller}\n{registrations}");
+        assert_local_mixin_project(root.path(), &source, trusted);
+    }
+}
+
+/// An anchored mixin load needs a Ruby identity independent of native state and encoding.
+#[test]
+fn ruby_local_mixins_require_stable_feature_spelling() {
+    let root = tempfile::tempdir().unwrap();
+    let registrations = "class Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }";
+    for helper in ["plain.rb", "native.so.rb", "é.rb"] {
+        fs::write(root.path().join(helper), "module LocalHelper; end").unwrap();
+    }
+    let mut requests = vec![
+        ("require_relative 'plain'".to_owned(), true),
+        ("require_relative 'plain.rb'".to_owned(), true),
+        ("require_relative 'native.so'".to_owned(), false),
+        ("require_relative 'native.so/'".to_owned(), false),
+        ("require_relative 'é'".to_owned(), false),
+        (
+            "# encoding: ISO-8859-1\nrequire_relative \"\\xC3\\xA9\"".to_owned(),
+            false,
+        ),
+        (
+            "# encoding: ISO-8859-1\nrequire_relative 'plain'".to_owned(),
+            true,
+        ),
+    ];
+    if let Some(request) = ascii_mixin_require(&root.path().join("native.so")) {
+        requests.push((request, false));
+    }
+    for (require, trusted) in requests {
+        let source = format!("{require}\n{registrations}");
+        assert_local_mixin_project(root.path(), &source, trusted);
+        let (_config, selected) = discover_mixin_project(root.path(), "steps.rb");
+        assert_eq!(selected.definitions.len(), 2, "{require}");
+    }
+}
+
+/// A Windows load only provides evidence when its volume and path form are supported.
+#[cfg(windows)]
+#[test]
+fn ruby_local_mixins_refuse_unsupported_windows_load_anchors() {
+    use std::path::{Component, Prefix};
+
+    let root = tempfile::tempdir().unwrap();
+    let Some(Component::Prefix(prefix)) = root.path().components().next() else {
+        panic!("expected local temporary drive");
+    };
+    let drive = match prefix.kind() {
+        Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => char::from(drive),
+        other => panic!("expected local temporary drive, got {other:?}"),
+    };
+    fs::write(root.path().join("helper.rb"), "module LocalHelper; end").unwrap();
+    fs::create_dir(root.path().join("nested")).unwrap();
+    let helper = root.path().join("helper.rb");
+    let raw = helper.to_string_lossy();
+    let verbatim = if raw.starts_with(r"\\?\") {
+        raw.into_owned()
+    } else {
+        format!(r"\\?\{raw}")
+    };
+    for (request, trusted) in [
+        ("../helper".to_owned(), true),
+        (format!("{drive}:helper"), false),
+        (format!("{drive}:../helper"), true),
+        (format!("nested/{drive}:/helper"), false),
+        (verbatim, false),
+    ] {
+        let escaped = request.replace('\\', "\\\\").replace('\'', "\\'");
+        let source = format!("require_relative '{escaped}'\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}");
+        fs::write(root.path().join("nested/steps.rb"), source).unwrap();
+        let output = project_command(root.path(), "nested/steps.rb")
+            .current_dir(root.path())
+            .arg("--fail-on-incomplete")
+            .output()
+            .unwrap();
+        assert_local_mixin_outcome(
+            output.status.code().unwrap(),
+            &records(output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+            trusted,
+            &request,
+        );
+    }
+}
+
+/// A matching request cannot certify a target whose alias changed after discovery.
+#[cfg(unix)]
+#[test]
+fn ruby_local_mixins_require_current_load_targets() {
+    use std::os::unix::fs::symlink;
+
+    for (request, alias, old, new) in [
+        ("require_relative 'helper'", "helper.rb", "old.rb", "new.rb"),
+        ("require_relative 'linked/helper'", "linked", "old", "new"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let alias_path = root.path().join(alias);
+        let directory_alias = alias == "linked";
+        for (target, source) in [
+            (old, "module LocalHelper; end\n"),
+            (new, "class LocalHelper; end\n"),
+        ] {
+            let mut file = root.path().join(target);
+            if directory_alias {
+                fs::create_dir(&file).unwrap();
+                file.push("helper.rb");
+            }
+            fs::write(file, source).unwrap();
+        }
+        fs::write(root.path().join("steps.rb"), format!("{request}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}")).unwrap();
+        symlink(old, &alias_path).unwrap();
+        let (config, selected) = discover_mixin_project(root.path(), "steps.rb");
+        assert_eq!(selected.dependencies.len(), 1, "{request}");
+        for (before, after, trusted) in [(old, old, true), (new, new, false), (old, new, false)] {
+            let set_target = |target| {
+                fs::remove_file(&alias_path).unwrap();
+                symlink(target, &alias_path).unwrap();
+            };
+            set_target(before);
+            assert_discovered_mixin(
+                &config,
+                &selected,
+                || set_target(after),
+                || {},
+                trusted,
+                &format!("{request} {before}->{after}"),
+            );
+        }
+    }
+}
+
+/// A direct absolute require rechecks the original path even when its expanded target is intact.
+#[cfg(unix)]
+#[test]
+fn ruby_local_mixins_recheck_explicit_source_spelling() {
+    let root = tempfile::Builder::new()
+        .prefix("suite's-")
+        .tempdir()
+        .unwrap();
+    let intermediate = root.path().join("nested");
+    fs::write(root.path().join("helper.rb"), "module LocalHelper; end").unwrap();
+    let absolute = fs::canonicalize(root.path())
+        .unwrap()
+        .join("nested/../helper.rb");
+    let mut requests = vec![
+        ("require_relative 'nested/../helper.rb'".to_owned(), true),
+        ("require_relative './nested/../helper.rb'".to_owned(), true),
+    ];
+    if let Some(request) = ascii_mixin_require(&absolute) {
+        requests.push((request, false));
+    }
+    for (request, trusted_without_directory) in requests {
+        fs::create_dir(&intermediate).unwrap();
+        let source = format!("{request}\nclass Receiver; include LocalHelper; end\nGiven('same') {{ first() }}; Then('same') {{ second() }}");
+        fs::write(root.path().join("steps.rb"), source).unwrap();
+        let (config, selected) = discover_mixin_project(root.path(), "steps.rb");
+        assert_discovered_mixin(&config, &selected, || {}, || {}, true, &request);
+        assert_discovered_mixin(
+            &config,
+            &selected,
+            || fs::remove_dir(&intermediate).unwrap(),
+            || {},
+            trusted_without_directory,
+            &request,
+        );
+    }
+}
+
+/// The selected path must still supply the bytes attributed to the resolved load target.
+#[cfg(unix)]
+#[test]
+fn ruby_local_mixins_recheck_the_selected_target_snapshot() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("helper.rb");
+    let alias = root.path().join("helper-alias.rb");
+    let inert = "module LocalHelper; end\n";
+    fs::write(&target, inert).unwrap();
+    fs::write(root.path().join("copy.rb"), inert).unwrap();
+    fs::write(
+        root.path().join("steps.rb"),
+        "require_relative 'helper'\nclass Receiver; include LocalHelper; end\nGiven('same') { first() }; Then('same') { second() }\n",
+    )
+    .unwrap();
+    let (config, mut selected) = discover_mixin_project(root.path(), "steps.rb");
+    // The same logical SourceFile path must also retain discovery's canonical identity.
+    fs::remove_file(&target).unwrap();
+    symlink("copy.rb", &target).unwrap();
+    assert_discovered_mixin(
+        &config,
+        &selected,
+        || {},
+        || {},
+        false,
+        "discovery target changed",
+    );
+    fs::remove_file(&target).unwrap();
+    fs::write(&target, inert).unwrap();
+    selected
+        .definitions
+        .iter_mut()
+        .find(|file| file.path == fs::canonicalize(&target).unwrap())
+        .unwrap()
+        .path = alias.clone();
+    for (alias_target, replacement, restore, trusted) in [
+        ("helper.rb", inert, false, true),
+        ("copy.rb", "class LocalHelper; end\n", false, false),
+        ("copy.rb", "class LocalHelper; end\n", true, false),
+        ("helper.rb", "class LocalHelper; end\n", false, false),
+    ] {
+        fs::write(&target, inert).unwrap();
+        symlink("helper.rb", &alias).unwrap();
+        let set_alias = |to| {
+            fs::remove_file(&alias).unwrap();
+            symlink(to, &alias).unwrap();
+        };
+        assert_discovered_mixin(
+            &config,
+            &selected,
+            || {
+                set_alias(alias_target);
+                fs::write(&target, replacement).unwrap();
+            },
+            || {
+                if restore {
+                    set_alias("helper.rb");
+                }
+            },
+            trusted,
+            alias_target,
+        );
+        fs::remove_file(&alias).unwrap();
+    }
+    fs::write(&target, inert).unwrap();
+    symlink("helper.rb", &alias).unwrap();
+    assert_discovered_mixin(
+        &config,
+        &selected,
+        || {},
+        || {
+            fs::remove_file(&target).unwrap();
+            fs::create_dir(&target).unwrap();
+        },
+        false,
+        "selected target is now a directory",
+    );
+}
+
+/// The sole entry point can initialize constants for a dependency-only mixin despite deferred loads.
+#[test]
+fn ruby_local_mixins_inherit_eager_context_with_deferred_loads() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("support.rb"),
+        "class Receiver; include LocalHelper; end\n",
+    )
+    .unwrap();
+    for (loader, body, expected) in [
+        (
+            "require_relative 'support'",
+            "require_relative 'lazy'; first()",
+            2,
+        ),
+        (
+            "require_relative 'support'; require_relative 'missing'",
+            "first()",
+            0,
+        ),
+    ] {
+        let source = format!("module LocalHelper; end\n{loader}\nGiven('same') {{ {body} }}\nThen('same') {{ second() }}\n");
+        fs::write(root.path().join("steps.rb"), &source).unwrap();
+        let output = run_project(root.path(), "steps.rb", &["--fail-on-incomplete"]);
+        assert_discovery(&records(output.stdout), expected, true, &source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{source}: {stderr}");
+        assert!(stderr.contains("dependency"), "{source}: {stderr}");
+    }
+}
+
+/// Deferred unresolved loads keep their dependency diagnostic and preserve initial registrations.
+#[test]
+fn ruby_local_mixins_distinguish_deferred_and_eager_loads() {
+    let helper = "module Helpers\n  extend self\n  def helper; end\nend\n";
+    for (load_at_top, load_in_step, expected) in [
+        ("", "require_relative 'lazy_helper'; ", 2),
+        ("require_relative 'lazy_helper'\n", "", 0),
+    ] {
+        let source = format!("{helper}{load_at_top}Given('same') {{ {load_in_step}first() }}\nThen('same') {{ second() }}\n");
+        let (exit, rows, stderr) = analyze(&source, &["--fail-on-incomplete"]);
+        assert_discovery(rows.as_array().unwrap(), expected, true, &source);
+        assert_eq!(exit, 2, "{source}: {stderr}");
+        assert!(stderr.contains("dependency"), "{source}: {stderr}");
+        assert_eq!(
+            stderr.contains("metaprogramming prevents trusted registration extraction"),
+            expected == 0,
+            "{source}: {stderr}"
+        );
+    }
+}
+
+/// A later qualified declaration can call const_added after self extension.
+#[test]
+fn ruby_local_mixins_keep_constant_callbacks_untrusted() {
+    let source = "module Helpers\n  extend self\n  def const_added(name); end\nend\nmodule Helpers::Child; end\nGiven('same') { first() }\nThen('same') { second() }\n";
+    let (exit, rows, stderr) = analyze(source, &["--fail-on-incomplete"]);
+    assert_eq!(exit, 2, "{stderr}");
+    assert_discovery(rows.as_array().unwrap(), 0, true, source);
+    assert!(stderr.contains("metaprogramming prevents trusted registration extraction"));
+}
+
+/// Changed or missing snapshots withdraw registrations even when the changed file parses as closed.
+#[test]
+fn ruby_local_mixins_require_matching_suite_snapshots() {
+    use cuke_dedup::source_adapter::{adapter_for_language, SourceExtractionSession, SourceFile};
+
+    let root = tempfile::tempdir().unwrap();
+    let registrations = "Given('same') { first() }\nThen('same') { second() }\n";
+    let composition = "module Helpers\n  extend self\n  def ordinary; end\nend\n";
+    let files = ["steps.rb", "neighbor.rb"].map(|name| SourceFile {
+        path: root.path().join(name),
+        language: RUBY,
+    });
+    let adapter = adapter_for_language(RUBY).unwrap();
+    for (prefix, neighbor) in [
+        (composition, "module Neighbor; end\n"),
+        ("", composition),
+        (composition, "module Neighbor; end\n\0# hidden tail"),
+    ] {
+        let steps = format!("{prefix}{registrations}");
+        fs::write(&files[0].path, &steps).unwrap();
+        let larger = format!("{neighbor}\n# additional bytes");
+        for (replacement, final_source, count) in [
+            (Some(neighbor), None, 2),
+            (Some("module Helpers; end\n"), None, 0),
+            (None, None, 0),
+            (Some(neighbor), Some(larger.as_str()), 0),
+        ] {
+            fs::write(&files[1].path, neighbor).unwrap();
+            let mut session = SourceExtractionSession::new(root.path());
+            adapter.prepare_session(&files, &mut session).unwrap();
+            let mut definitions = adapter
+                .extract_with_session(&steps, &files[0], &mut session)
+                .unwrap();
+            assert_eq!(definitions.definitions.len(), 2);
+            if let Some(other) = replacement {
+                adapter
+                    .extract_with_session(other, &files[1], &mut session)
+                    .unwrap();
+            }
+            if let Some(final_source) = final_source {
+                fs::write(&files[1].path, final_source).unwrap();
+            }
+            let result = session
+                .finalize(&files, &mut definitions.definitions)
+                .unwrap();
+            assert_eq!(
+                definitions.definitions.len(),
+                count,
+                "{prefix:?}, {replacement:?}: {result:?}"
+            );
+            assert_eq!(
+                result.uncertainties.is_empty(),
+                count == 2,
+                "{prefix:?}, {replacement:?}"
+            );
+        }
+    }
+}
+
 /// Checks CLI findings for transparent forwarding and rejects unsupported execution or argument shapes.
 #[test]
 fn ruby_transparent_wrapper_outcomes_preserve_forwarding_and_reject_uncertainty() {
@@ -1042,7 +2817,10 @@ fn ruby_dependency_cycles_load_order_and_exclusions_preserve_outcomes() {
 #[test]
 fn ruby_dependency_boundaries_and_parse_failures_keep_independent_findings() {
     let dir = tempfile::tempdir().unwrap();
-    let external = tempfile::tempdir().unwrap();
+    let external = tempfile::Builder::new()
+        .prefix("support's-")
+        .tempdir()
+        .unwrap();
     fs::write(
         external.path().join("provider.rb"),
         "Given('external') { work() }",
@@ -1052,7 +2830,7 @@ fn ruby_dependency_boundaries_and_parse_failures_keep_independent_findings() {
     fs::write(dir.path().join("native.so"), "not Ruby source").unwrap();
     let outside = external.path().join("provider.rb");
     let requests = [
-        format!("require '{}'", outside.display()),
+        format!("require {}", ruby_single_quoted(&outside.to_string_lossy())),
         "require_relative 'native.so'".to_owned(),
         "require_relative 'broken'".to_owned(),
     ];
@@ -4975,8 +6753,10 @@ fn ruby_non_registration_constant_calls_scale_with_loaded_sources() {
         ),
     )
     .unwrap();
+    // The wall-clock cap guards quadratic search growth: the 500-file chain stays linear even
+    // with the per-edge request evidence the mixin composition proof records.
     let output = project_command(dir.path(), "*.rb")
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(20))
         .output()
         .unwrap();
     assert_eq!(

@@ -175,6 +175,45 @@ fn configured_assertion_modules(
     Ok(configured)
 }
 
+/// The owned discovery-root material a mixin recheck needs: the canonical project root, the
+/// admitted load directories with their verified spellings, and the project checkout alias.
+type MixinRecheckInputs = (
+    std::path::PathBuf,
+    Vec<std::path::PathBuf>,
+    Vec<Option<std::path::PathBuf>>,
+    Option<std::path::PathBuf>,
+);
+
+/// The owned discovery-root material a mixin recheck needs, rebuilt from the session's stored
+/// configuration. `None` for a session-less run keeps the conservative no-trust default.
+fn mixin_recheck_inputs(session: &SourceExtractionSession) -> Option<MixinRecheckInputs> {
+    let config = session.config()?;
+    let (libraries, library_aliases): (Vec<_>, Vec<_>) =
+        dependencies::authorized_load_roots(config)
+            .into_iter()
+            .unzip();
+    // fail-closed: an unresolvable root cannot recheck any mixin load, so trust degrades to
+    // withdrawn instead of failing suites that never declared a mixin.
+    let root = crate::config::canonical_platform_path(&config.root).ok()?;
+    let alias = config.requested_root().and_then(|requested| {
+        crate::contained_read::input::trusted_checkout_alias(requested, &root, &root)
+    });
+    Some((root, libraries, library_aliases, alias))
+}
+
+/// Borrows the discovery-root material to build the roots a mixin recheck resolves against.
+fn mixin_recheck_roots<'a>(
+    inputs: Option<&'a MixinRecheckInputs>,
+) -> Option<crate::contained_read::input::InputRoots<'a>> {
+    let (root, libraries, library_aliases, alias) = inputs?;
+    Some(dependencies::source_roots(
+        root,
+        alias.as_deref(),
+        libraries,
+        library_aliases,
+    ))
+}
+
 impl StatefulSourceAdapter for RubyAdapter {
     type State = RubySession;
     /// Expand selected Ruby files through the bounded local dependency resolver.
@@ -272,6 +311,7 @@ impl SourceAdapter for RubyAdapter {
             providers::ProofSources::Untrusted => (None, false),
         };
         let edges = session.dependency_edges();
+        let mixin_inputs = mixin_recheck_inputs(session);
         let state = session.state::<RubySession>()?;
         state.proof_sources_exceeded = exceeded;
         state.prepared = files
@@ -280,10 +320,12 @@ impl SourceAdapter for RubyAdapter {
             .map(|file| file.path.clone())
             .collect();
         if let Some(units) = units {
+            let roots = mixin_recheck_roots(mixin_inputs.as_ref());
             let (providers, assertions) = providers::Providers::from_units_with_assertions(
                 &units,
                 &edges,
                 &state.assertion_modules,
+                roots.as_ref(),
             );
             state.providers = providers;
             state.assertions = assertions;
@@ -303,6 +345,7 @@ impl SourceAdapter for RubyAdapter {
         session: &mut SourceExtractionSession,
     ) -> Result<SourceFinalization> {
         let mut result = SourceFinalization::default();
+        let mixin_inputs = mixin_recheck_inputs(session);
         let state = session.state::<RubySession>()?;
         result
             .advisories
@@ -324,14 +367,22 @@ impl SourceAdapter for RubyAdapter {
                 format!("Ruby assertion-provider provenance is incomplete{limit}"),
             ));
         }
-        if !state.prepared.is_subset(&state.extracted) {
+        let mixin_roots = mixin_recheck_roots(mixin_inputs.as_ref());
+        if !state.prepared.is_subset(&state.extracted)
+            || !state.providers.mixin_snapshot_current(mixin_roots.as_ref())
+        {
             state.effects.open_load_phase();
+            if state.providers.mixins_require_matching_sources() {
+                state.effects.invalidate(None);
+            }
         }
-        // A call contained in an instance method runs during load once the suite's load phase is
-        // open, exactly like any other unresolved effect.
-        let escaped = state.effects.escaped_call().map(|site| {
+        let escaped = state.effects.escaped_effect().map(|(site, kind)| {
+            let (construct, risk) = match kind {
+                ownership::ContainedKind::Call => ("call", "that may redefine the DSL or dispatch dynamically can run during load"),
+                ownership::ContainedKind::QualifiedDeclaration => ("qualified declaration", "may dispatch dynamically during namespace lookup"),
+            };
             format!(
-                "Ruby call at {}:{}:{} that may redefine the DSL or dispatch dynamically can run during load because the suite's load-time code is not limited to registrations, literal loads and plain class definitions",
+                "Ruby {construct} at {}:{}:{} {risk} because the suite's load-time code is not limited to registrations, literal loads and plain class definitions",
                 site.path.display(),
                 site.line,
                 site.column
@@ -353,7 +404,8 @@ impl SourceAdapter for RubyAdapter {
             .unwrap_or_default();
         let cause = format!("{first}{cause}");
         let invalidated = state.effects.invalidated() || escaped.is_some();
-        if state.providers.work_exhausted() {
+        if let Some(limit) = state.providers.proof_limit() {
+            let reason = format!("Ruby registration source proof exceeded its {limit} limit");
             result.uncertainties.push(SourceUncertainty::new(
                 UncertaintyScope::Registry(RUBY),
                 if invalidated {
@@ -362,9 +414,9 @@ impl SourceAdapter for RubyAdapter {
                     UncertaintyCause::Source
                 },
                 if invalidated {
-                    format!("Ruby registration source proof exceeded its work limit; DSL redefinition or metaprogramming also prevents trusted registration extraction{cause}")
+                    format!("{reason}; DSL redefinition or metaprogramming also prevents trusted registration extraction{cause}")
                 } else {
-                    "Ruby registration source proof exceeded its work limit".to_owned()
+                    reason
                 },
             ));
         } else if invalidated {
@@ -384,16 +436,18 @@ impl SourceAdapter for RubyAdapter {
         session: &mut SourceExtractionSession,
     ) -> Result<Extraction> {
         source_capture::record(source);
-        let prepared = prepare_nuls(source);
+        let raw_source = source;
+        let prepared = prepare_nuls(raw_source);
         let source = prepared.as_ref();
         let assertions = session
             .state::<RubySession>()?
             .assertions
             .get(&file.path, source);
-        let proof = session
-            .state::<RubySession>()?
-            .providers
-            .get(&file.path, source);
+        let providers = &session.state::<RubySession>()?.providers;
+        let proof = providers
+            .get(&file.path, source)
+            .filter(|proof| proof.matches_mixin_source(raw_source));
+        let mixin_source_changed = providers.mixins_require_matching_sources() && proof.is_none();
         let (mut extraction, mut invalidated) =
             extract_with_proof(source, file, proof, assertions.as_ref(), true)?;
         extraction.diagnostics.retain(|diagnostic| {
@@ -417,6 +471,10 @@ impl SourceAdapter for RubyAdapter {
             invalidated.open_load_phase();
         }
         let state = session.state::<RubySession>()?;
+        if mixin_source_changed {
+            invalidated.open_load_phase();
+            invalidated.invalidate(None);
+        }
         state.extracted.insert(file.path.clone());
         state.effects.extend(invalidated);
         Ok(extraction)
@@ -1374,6 +1432,10 @@ fn syntax_error<'a>(root: Node<'a>, source: &str) -> Option<Node<'a>> {
                 && node.parent() == Some(root)
                 && text(*node, source) == "end")
                 || (node.kind() == "escape_sequence" && invalid_unicode_escape(text(*node, source)))
+                || (node.kind() == "method_parameters"
+                    && bindings::invalid_method_parameter(*node, source))
+                || (matches!(node.kind(), "method" | "singleton_method")
+                    && invalid_endless_setter(*node, source))
                 || (node.kind() == "regex"
                     && !descendants(*node)
                         .iter()
@@ -1388,6 +1450,21 @@ fn syntax_error<'a>(root: Node<'a>, source: &str) -> Option<Node<'a>> {
         .filter(|node| node.is_error() || node.is_missing())
         .chain(supplemental.iter().copied())
         .min_by_key(|node| (node.start_byte(), node.end_byte()))
+}
+
+/// Ruby's endless form cannot define a named setter or an indexed setter.
+fn invalid_endless_setter(method: Node<'_>, source: &str) -> bool {
+    if !method
+        .child_by_field_name("name")
+        .is_some_and(|name| name.kind() == "setter" || text(name, source) == "[]=")
+    {
+        return false;
+    }
+    let mut cursor = method.walk();
+    let endless = method
+        .children(&mut cursor)
+        .any(|child| child.kind() == "=");
+    endless
 }
 
 /// Whether a regex literal opens a character class with an unescaped `]`, which Ruby 4.0's parser
@@ -1556,10 +1633,18 @@ fn regex_literal(raw: &str) -> Option<(String, String)> {
     };
     let nests = open != close;
     let drops_escape = !nests && !"$*+.?^|)]}>".contains(close);
-    let (mut pattern, mut depth, mut chars) = (String::new(), 0usize, body.char_indices());
+    // Ruby reads CRLF as LF. Keep the original byte indexes to locate the closing delimiter.
+    let mut chars = body
+        .char_indices()
+        .filter(|(offset, ch)| *ch != '\r' || body.as_bytes().get(offset + 1) != Some(&b'\n'));
+    let mut pattern = String::new();
+    let mut depth = 0usize;
     while let Some((index, ch)) = chars.next() {
         if ch == '\\' {
             let (_, escaped) = chars.next()?;
+            if escaped == '\n' {
+                continue;
+            }
             if !(drops_escape && escaped == close) {
                 pattern.push(ch);
             }
@@ -1729,6 +1814,27 @@ fn regex_translation(
     pattern: &str,
     flags: &str,
 ) -> Result<crate::matcher::TranslatedRegex, RegexConversionError> {
+    let translated = regex_syntax_translation(pattern, flags, RegexPurpose::Matcher)?;
+    match crate::resource_limits::compile_regex(&translated.expression()) {
+        Ok(_) => Ok(translated),
+        Err(regex::Error::CompiledTooBig(_)) => Err(RegexConversionError::CompiledTooBig),
+        Err(_) => Err(RegexConversionError::Unsupported),
+    }
+}
+
+/// Executable patterns expand Ruby's ASCII sets. Syntax checks preserve token kinds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RegexPurpose {
+    Matcher,
+    MixinSyntax,
+}
+
+/// Translates the shared grammar without expanding it into a compiled matching program.
+fn regex_syntax_translation(
+    pattern: &str,
+    flags: &str,
+    purpose: RegexPurpose,
+) -> Result<crate::matcher::TranslatedRegex, RegexConversionError> {
     if pattern.len() > crate::resource_limits::MAX_REGEX_PATTERN_BYTES {
         return Err(RegexConversionError::PatternTooLong);
     }
@@ -1750,6 +1856,10 @@ fn regex_translation(
         result.insert(2, 'i');
     }
     let group_prefix_len = result.len();
+    let repeat_limit = match purpose {
+        RegexPurpose::Matcher => u32::MAX,
+        RegexPurpose::MixinSyntax => 100_000,
+    };
     let mut chars = pattern.chars().peekable();
     let mut class_depth = 0;
     let mut first_class_member = false;
@@ -1759,8 +1869,8 @@ fn regex_translation(
     while let Some(ch) = chars.next() {
         let in_class = class_depth > 0;
         if ch == '{' && !in_class {
-            if let Some(bound) =
-                repetition_bound(&mut chars).ok_or(RegexConversionError::Unsupported)?
+            if let Some(bound) = repetition_bound(&mut chars, repeat_limit)
+                .ok_or(RegexConversionError::Unsupported)?
             {
                 result.push('{');
                 result.push_str(&bound);
@@ -1775,6 +1885,10 @@ fn regex_translation(
             continue;
         }
         if ch == '[' {
+            if in_class && purpose == RegexPurpose::MixinSyntax {
+                // The Ruby and Rust grammars differ on nested class range endpoints.
+                return Err(RegexConversionError::Unsupported);
+            }
             class_depth += 1;
             first_class_member = true;
             class_negated = false;
@@ -1828,6 +1942,10 @@ fn regex_translation(
         }
         let escaped = chars.next().ok_or(RegexConversionError::Unsupported)?;
         match escaped {
+            'd' | 'D' | 'w' | 'W' | 's' | 'S' if purpose == RegexPurpose::MixinSyntax => {
+                result.push('\\');
+                result.push(escaped);
+            }
             'd' => result.push_str("[0-9]"),
             'D' => result.push_str("[^0-9]"),
             'w' => result.push_str("[A-Za-z0-9_]"),
@@ -1858,16 +1976,11 @@ fn regex_translation(
         rewritten.push_str(&result[start..]);
         result = rewritten;
     }
-    result.push(')');
-    match crate::resource_limits::compile_regex(&result) {
-        // `(?` + flags + `:` is the group prefix and the final `)` closes it.
-        Ok(_) => Ok(crate::matcher::TranslatedRegex::new(
-            &result[2..group_prefix_len - 1],
-            &result[group_prefix_len..result.len() - 1],
-        )),
-        Err(regex::Error::CompiledTooBig(_)) => Err(RegexConversionError::CompiledTooBig),
-        Err(_) => Err(RegexConversionError::Unsupported),
-    }
+    // The prefix is the outer flag group; the expression wrapper closes it for consumers.
+    Ok(crate::matcher::TranslatedRegex::new(
+        &result[2..group_prefix_len - 1],
+        &result[group_prefix_len..],
+    ))
 }
 
 // Consume only Ruby repetition syntax. Other braces are literal; excessively long numeric
@@ -1875,9 +1988,12 @@ fn regex_translation(
 /// Parse a bounded repetition after an opening brace; distinguish literal braces from overlong bounds.
 fn repetition_bound(
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    limit: u32,
 ) -> Option<Option<String>> {
     let mut probe = chars.clone();
     let mut bound = String::new();
+    let mut count = 0_u32;
+    let mut commas = 0;
     while let Some(ch) = probe.peek().copied() {
         if ch == '}' {
             let parts: Vec<_> = bound.split(',').collect();
@@ -1896,7 +2012,18 @@ fn repetition_bound(
             }
             return Some(Some(bound));
         }
-        if !ch.is_ascii_digit() && ch != ',' {
+        // Onigmo checks the lower and upper numbers even if later syntax makes the braces literal.
+        if ch == ',' {
+            commas += 1;
+            count = 0;
+        } else if let Some(digit) = ch.to_digit(10) {
+            if commas <= 1 {
+                count = count.saturating_mul(10).saturating_add(digit);
+                if count > limit {
+                    return None;
+                }
+            }
+        } else {
             return Some(None);
         }
         if bound.len() >= 32 {

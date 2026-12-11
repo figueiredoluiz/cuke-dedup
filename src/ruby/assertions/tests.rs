@@ -218,7 +218,7 @@ fn shared_snapshot_retains_proofs_without_reloading_and_checks_current_source_by
         SourceExtractionSession::with_options(root.path(), &[], &["./assertions".into()])
             .with_dependencies(&edges);
     let state = session.state::<crate::ruby::RubySession>().unwrap();
-    state.providers = super::super::providers::Providers::from_units(&units, &edges).unwrap();
+    state.providers = super::super::providers::Providers::from_units(&units, &edges, None).unwrap();
     state.assertions =
         AssertionProviders::from_units(&units, &edges, &["./assertions".into()], 2000);
     assert!(state.assertions.get(&files[0].path, source).is_some());

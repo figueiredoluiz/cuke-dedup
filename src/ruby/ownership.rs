@@ -17,6 +17,11 @@ struct Declarations {
 }
 use tree_sitter::Node;
 
+pub(super) enum ContainedKind {
+    Call,
+    QualifiedDeclaration,
+}
+
 #[derive(Default)]
 pub(super) struct RegistrationEffects {
     wrappers: super::registration_wrappers::WrapperEffects,
@@ -28,9 +33,8 @@ pub(super) struct RegistrationEffects {
     exposed_owners: BTreeMap<OwnerPath, (usize, usize)>,
     // Whether some analyzed file's load phase is not closed or some load is unresolved.
     open_load_phase: bool,
-    // Dispatch calls deferred because they sit in instance methods of a closed load phase; they
-    // invalidate only if the merged suite turns out to be open.
-    contained: Vec<crate::model::SourceLocation>,
+    // First construct exempted by a closed load phase, reported if the merged suite opens.
+    contained: Option<(crate::model::SourceLocation, ContainedKind)>,
     // Top-level `require`/`require_relative` calls; only these run unresolved code during load.
     load_requires: Vec<crate::model::SourceLocation>,
     // A construct that withdraws trust by itself: the earliest cause of the first file, in
@@ -56,7 +60,8 @@ impl RegistrationEffects {
         proof: Option<&super::providers::Proof>,
     ) -> Self {
         // Containment needs a finalized session to see the whole suite; without one it never applies.
-        let closed = finalized && super::load_phase::closed(root, source);
+        let mixins = proof.map(|proof| &proof.load_mixins);
+        let closed = finalized && super::load_phase::closed(root, source, mixins);
         let mut effects = Self {
             wrappers: wrappers.effects.clone(),
             open_load_phase: !closed,
@@ -67,6 +72,16 @@ impl RegistrationEffects {
         };
         let declarations = Declarations::collect(root, source);
         for node in descendants(root) {
+            if closed
+                && node.kind() == "call"
+                && mixins.is_some_and(|sites| sites.contains(&node.start_byte()))
+            {
+                // A missing or changed source can reopen the suite and invalidate this proof.
+                effects
+                    .contained
+                    .get_or_insert_with(|| (location(node), ContainedKind::Call));
+                continue;
+            }
             if changes_registrar_implementation(node, source) {
                 effects.mark_unknown(node);
                 continue;
@@ -80,8 +95,18 @@ impl RegistrationEffects {
                     .get(&node.id())
                     .is_some_and(Option::is_none)
             {
-                // Namespace lookup itself can execute a hook, even with an empty body.
-                effects.mark_unknown(node);
+                if closed
+                    && proof.is_some_and(|proof| {
+                        proof.mixin_local_declarations.contains(&node.start_byte())
+                    })
+                {
+                    effects.contained.get_or_insert_with(|| {
+                        (location(node), ContainedKind::QualifiedDeclaration)
+                    });
+                } else {
+                    // Namespace lookup itself can execute a hook, even with an empty body.
+                    effects.mark_unknown(node);
+                }
             }
             if matches!(node.kind(), "constant" | "scope_resolution")
                 && !node
@@ -181,7 +206,9 @@ impl RegistrationEffects {
                         .is_some_and(Option::is_some)
                 })
             {
-                effects.contained.push(location(node));
+                effects
+                    .contained
+                    .get_or_insert_with(|| (location(node), ContainedKind::Call));
                 continue;
             }
             effects.mark_unknown(node);
@@ -232,10 +259,9 @@ impl RegistrationEffects {
         self.load_requires.contains(location)
     }
 
-    /// The first contained call, when the merged suite's load phase is open and the call can
-    /// therefore run during load.
-    pub(super) fn escaped_call(&self) -> Option<&crate::model::SourceLocation> {
-        self.contained.first().filter(|_| self.open_load_phase)
+    /// First effect whose proof depended on the whole suite having a closed load phase.
+    pub(super) fn escaped_effect(&self) -> Option<&(crate::model::SourceLocation, ContainedKind)> {
+        self.contained.as_ref().filter(|_| self.open_load_phase)
     }
 
     /// Records this source's located withdrawing construct, unless one is already recorded.
@@ -259,7 +285,7 @@ impl RegistrationEffects {
         self.wrappers.extend(other.wrappers);
         self.unknown |= other.unknown;
         self.open_load_phase |= other.open_load_phase;
-        self.contained.extend(other.contained);
+        self.contained = self.contained.take().or(other.contained);
         for (owner, site) in other.mutated_owners {
             self.mutated_owners.entry(owner).or_insert(site);
         }

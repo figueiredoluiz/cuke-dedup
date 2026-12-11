@@ -9,14 +9,17 @@ use crate::discovery::DiscoveredFiles;
 use crate::discovery::ExcludeSet;
 use crate::resource_limits::{
     charge_dependency_probe, known_input_limit_exceeded, read_utf8, WorkBudget,
-    MAX_DEPENDENCY_CANDIDATE_PROBES, MAX_PROJECT_INPUT_BYTES, MAX_REGISTRATION_MODULES,
-    MAX_REGISTRATION_MODULE_BYTES,
+    MAX_DEPENDENCY_CANDIDATE_PROBES, MAX_PROJECT_INPUT_BYTES, MAX_PROJECT_METADATA_BYTES,
+    MAX_REGISTRATION_MODULES, MAX_REGISTRATION_MODULE_BYTES,
 };
 use crate::source_adapter::columns::ColumnIndex;
-use crate::source_adapter::{DependencyGap, SourceDependency, SourceFile};
+use crate::source_adapter::{
+    DependencyGap, LoadRequestEvidence, SourceDependency, SourceFile, SourceLoadRequest,
+};
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use tree_sitter::Node;
 
 /// Resolves the Ruby source graph from the selected files into discovery's edges and gaps.
@@ -35,6 +38,7 @@ pub(crate) fn resolve(config: &Config, excludes: &ExcludeSet, files: &mut Discov
         files,
         budget,
         MAX_DEPENDENCY_CANDIDATE_PROBES,
+        MAX_PROJECT_METADATA_BYTES,
     ) {
         files.errors.push(format!(
             "Ruby dependency discovery is incomplete: {error:#}"
@@ -236,6 +240,7 @@ fn resolve_graph(
     files: &mut DiscoveredFiles,
     budget: (usize, usize),
     candidate_limit: usize,
+    request_limit: usize,
 ) -> anyhow::Result<()> {
     let root = config.root.clone();
     let mut load_paths = Vec::new();
@@ -282,6 +287,7 @@ fn resolve_graph(
     let mut promoted = BTreeSet::new();
     let mut expansion = Expansion::new(budget);
     let mut probes = WorkBudget::new(candidate_limit);
+    let mut requests = WorkBudget::new(request_limit);
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&tree_sitter_ruby::LANGUAGE.into())?;
     'walk: while let Some(file) = queue.pop_front() {
@@ -396,10 +402,25 @@ fn resolve_graph(
                 queue.push_back(source_file);
             }
             let dependency_only = !entry_points.contains(&target);
-            files.dependencies.push(
-                SourceDependency::new(columns.location(&file, node, &source), target)
-                    .with_dependency_only_target(dependency_only),
-            );
+            let mut edge = SourceDependency::new(columns.location(&file, node, &source), target)
+                .with_dependency_only_target(dependency_only);
+            // Only path-bound requests can prove a mixin load. Ruby can skip a bare feature
+            // based on process state, even when discovery finds exactly one matching source.
+            if !request.starts_with('~')
+                && (method == "require_relative" || Path::new(&request).is_absolute())
+            {
+                let retained_bytes =
+                    2 * size_of::<usize>() + size_of::<SourceLoadRequest>() + request.capacity();
+                edge.request = if requests.admit(retained_bytes) {
+                    LoadRequestEvidence::Recorded(Arc::new(SourceLoadRequest {
+                        method,
+                        path: request,
+                    }))
+                } else {
+                    LoadRequestEvidence::BudgetExceeded
+                };
+            }
+            files.dependencies.push(edge);
         }
     }
     // One pass after the walk: removing each promoted file as it is admitted would rescan the
@@ -411,7 +432,7 @@ fn resolve_graph(
 }
 
 /// Uses the admitted load directories with the sharing flags of the native Ruby loader.
-fn source_roots<'a>(
+pub(super) fn source_roots<'a>(
     project: &'a Path,
     alias: Option<&'a Path>,
     libraries: &'a [PathBuf],
@@ -605,6 +626,51 @@ fn explicit_load_path(request: &str) -> bool {
             .strip_prefix("..")
             .or_else(|| request.strip_prefix('.'))
             .is_some_and(|rest| rest.starts_with(std::path::is_separator))
+}
+
+/// Rechecks the target of an eager Ruby load from the prepared caller.
+pub(super) fn current_load_target(
+    roots: &InputRoots<'_>,
+    request: &SourceLoadRequest,
+    target: &Path,
+    source: &Path,
+    probes: &mut WorkBudget,
+) -> anyhow::Result<bool> {
+    if !request.path.is_ascii() {
+        return Ok(false); // fail-closed: the decoded path can depend on Ruby's source encoding.
+    }
+    let relative = request.method == "require_relative";
+    let candidate = if relative {
+        relative_load_path(*roots, source, &request.path, probes)?
+    } else {
+        source
+            .parent()
+            .and_then(|base| join_load_path(base, &request.path))
+    };
+    // fail-closed: an unsupported caller-relative path cannot identify the loaded file.
+    let Some(candidate) = candidate else {
+        return Ok(false);
+    };
+    let suffix = if relative {
+        feature_suffix(candidate.as_os_str().as_encoded_bytes())
+    } else {
+        feature_suffix(request.path.as_bytes())
+    };
+    if suffix == FeatureSuffix::Native {
+        // fail-closed: Ruby can reuse a loaded native feature before looking for a Ruby fallback.
+        return Ok(false);
+    }
+    // The recheck resolves exactly like the recording pass: derive explicitness from the
+    // request spelling so the Ruby suffix appends the same way the edge resolved.
+    let explicit = explicit_load_path(&request.path);
+    let resolved = find_request_target(
+        *roots,
+        suffix,
+        std::iter::once(Some(candidate)),
+        explicit,
+        probes,
+    )?;
+    Ok(resolved.as_deref() == Some(target))
 }
 
 /// Joins a feature to a load directory without importing another drive's working directory.

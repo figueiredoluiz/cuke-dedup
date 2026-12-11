@@ -1038,6 +1038,77 @@ fn deferred_writes(
     }
 }
 
+/// Detects invalid method parameter forms and names without inspecting default values.
+pub(super) fn invalid_method_parameter(parameters: Node<'_>, source: &str) -> bool {
+    if !valid_method_parameter_shapes(parameters) {
+        return true;
+    }
+    let mut cursor = parameters.walk();
+    let defaultable = parameters
+        .named_children(&mut cursor)
+        .filter(|parameter| matches!(parameter.kind(), "optional_parameter" | "keyword_parameter"))
+        .filter_map(|parameter| parameter.child_by_field_name("name"));
+    let mut seen = BTreeSet::new();
+    let mut names = binding_nodes(parameters)
+        .into_iter()
+        .chain(defaultable)
+        .map(|name| text(name, source));
+    names.any(|name| {
+        matches!(name.as_bytes(), [b'_', b'1'..=b'9'])
+            || (!name.starts_with('_') && !seen.insert(name))
+    })
+}
+
+/// Checks Ruby's parameter ordering and the separate rest slots for nested destructuring.
+fn valid_method_parameter_shapes(parameters: Node<'_>) -> bool {
+    enum Phase {
+        Leading,
+        Optional,
+        Post,
+        Keywords,
+        KeywordRest,
+        End,
+    }
+    use Phase::*;
+
+    let mut pending = vec![parameters];
+    while let Some(list) = pending.pop() {
+        let destructured = list != parameters;
+        let mut phase = Leading;
+        let mut cursor = list.walk();
+        for parameter in list
+            .named_children(&mut cursor)
+            .filter(|node| !node.is_extra())
+        {
+            let kind = parameter.kind();
+            if kind == "destructured_parameter" {
+                pending.push(parameter);
+            }
+            phase = match (phase, kind) {
+                (Leading, "identifier" | "destructured_parameter") => Leading,
+                (Optional | Post, "identifier" | "destructured_parameter") => Post,
+                (Leading | Optional, "splat_parameter") => Post,
+                (Leading | Optional, "optional_parameter") if !destructured => Optional,
+                (Leading | Optional | Post | Keywords, "keyword_parameter") if !destructured => {
+                    Keywords
+                }
+                (Leading | Optional | Post | Keywords, "hash_splat_parameter") if !destructured => {
+                    KeywordRest
+                }
+                (Leading | Optional | Post, "hash_splat_nil") if !destructured => KeywordRest,
+                (Leading | Optional, "forward_parameter") if !destructured => End,
+                (Leading | Optional | Post | Keywords | KeywordRest, "block_parameter")
+                    if !destructured =>
+                {
+                    End
+                }
+                _ => return false, // fail-closed: Ruby rejects unsupported parameter order.
+            };
+        }
+    }
+    true
+}
+
 /// Collects binding targets without renaming property receivers, keys, or method names.
 fn binding_nodes(node: Node<'_>) -> Vec<Node<'_>> {
     let mut names = Vec::new();

@@ -315,7 +315,7 @@ The synthetic corpora select for the shapes their authors thought of, so recall 
   named by `CUKE_DEDUP_RUBY_SOURCE_CAPTURE`; `check-ruby-syntax.mjs --captured <dir>` compiles
   the distinct sources. A test source Ruby must reject is listed in
   `scripts/check/ruby-test-source-rejections.json` by SHA-256, with the parser message and the
-  owning test; an edited source fails until its entry is updated. A captured copy of a listed
+  owning test. Entries expect `SyntaxError` by default. An invalid source encoding reported as `ArgumentError` also declares that error class. An edited source fails until its entry is updated. A captured copy of a listed
   fixture keeps the fixture's expectation. `check.sh` and the Linux test job
   in CI run the capture. Each failure line names the source's SHA-256; when the check fails,
   `check.sh` keeps the captured directory and prints its path.

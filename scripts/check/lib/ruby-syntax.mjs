@@ -6,7 +6,7 @@ const sha256 = /^[0-9a-f]{64}$/;
 
 /**
  * Validates the expected-rejection list for captured test sources: an object mapping each
- * source's SHA-256 to the parser message its SyntaxError must contain and the test that owns it.
+ * source's SHA-256 to the expected compiler error, diagnostic and owning test.
  */
 export function parseRejections(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -24,7 +24,11 @@ export function parseRejections(value) {
     if (typeof entry.test !== "string" || entry.test === "") {
       throw new Error(`rejection ${hash} needs the owning test name`);
     }
-    rejections.set(hash, entry.message);
+    const error = entry.error === undefined ? "SyntaxError" : entry.error;
+    if (!["SyntaxError", "ArgumentError", "EncodingError"].includes(error)) {
+      throw new Error(`rejection ${hash} has an unsupported rejection error`);
+    }
+    rejections.set(hash, { error, message: entry.message });
   }
   return rejections;
 }
@@ -45,7 +49,8 @@ export function capturedEntries(files, rejections, fixtures = new Map()) {
   const entries = [...byHash].map(([hash, path]) => ({
     path,
     hash,
-    expected: rejections.get(hash) ?? fixtures.get(hash) ?? "",
+    expected: rejections.get(hash)?.message ?? fixtures.get(hash) ?? "",
+    expectedError: rejections.get(hash)?.error ?? "SyntaxError",
   }));
   const stale = [...rejections.keys()].filter((hash) => !byHash.has(hash)).sort();
   return { entries, stale };
@@ -67,19 +72,19 @@ export function judge(entries, results) {
   for (const path of byPath.keys()) {
     if (!expectedPaths.has(path)) failures.push(`${path}: reported, but was not checked`);
   }
-  for (const { path, expected } of entries) {
+  for (const { path, expected, expectedError = "SyntaxError" } of entries) {
     const result = byPath.get(path);
     if (result === undefined) {
       failures.push(`${path}: no result from Ruby`);
     } else if (result.status === "compiled") {
       if (expected !== "") failures.push(`${path}: compiles, but is listed as an expected rejection`);
-    } else if (result.status === "syntax") {
-      if (expected === "") failures.push(`${path}: SyntaxError: ${result.message}`);
-      else if (!result.message.includes(expected)) {
-        failures.push(`${path}: rejected, but without ${JSON.stringify(expected)}: ${result.message}`);
-      }
     } else {
-      failures.push(`${path}: ${result.error ?? "error"}: ${result.message ?? "no message"}`);
+      const error = result.status === "syntax" ? "SyntaxError" : result.error ?? "error";
+      if (expected === "" || error !== expectedError) {
+        failures.push(`${path}: ${error}: ${result.message ?? "no message"}`);
+      } else if (!result.message?.includes(expected)) {
+        failures.push(`${path}: rejected, but without ${JSON.stringify(expected)}: ${result.message ?? "no message"}`);
+      }
     }
   }
   const rejected = entries.filter((entry) => entry.expected !== "").length;

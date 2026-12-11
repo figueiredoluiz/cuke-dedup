@@ -71,16 +71,17 @@ pub(crate) enum CucumberExpressionParseError {
 /// Caps work from alternative lookahead independently of a matcher's byte length.
 const MAX_CUCUMBER_EXPRESSION_WORK: usize = 4 * 1024 * 1024;
 
-/// Rejects nested expressions and caps the estimated work of parsing one matcher.
+/// Checks nesting and admits parser work before entering the dependency.
 pub(crate) fn parse_cucumber_expression(
     matcher: &str,
+    admit: impl FnOnce(usize) -> bool,
 ) -> Result<
     cucumber_expressions::ast::Expression<cucumber_expressions::ast::Spanned<'_>>,
     CucumberExpressionParseError,
 > {
     let work =
         cucumber_expression_parse_work(matcher).ok_or_else(|| cucumber_nesting_error(matcher))?;
-    if work > MAX_CUCUMBER_EXPRESSION_WORK {
+    if !admit(work) || work > MAX_CUCUMBER_EXPRESSION_WORK {
         return Err(CucumberExpressionParseError::ResourceLimit);
     }
     cucumber_expressions::Expression::parse(matcher)

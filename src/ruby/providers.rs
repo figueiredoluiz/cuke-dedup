@@ -1,7 +1,10 @@
 //! Closed constant registration exports over resolved, preceding source loads.
 use super::registration_aliases::{closed_call, identifier_references};
 use super::{descendants, registration, static_method_name, text};
-use crate::resource_limits::{read_utf8, PassBudget, WorkBudget, MAX_PROJECT_INPUT_BYTES};
+use crate::contained_read::input::InputRoots;
+use crate::resource_limits::{
+    read_utf8, PassBudget, WorkBudget, MAX_PROJECT_INPUT_BYTES, MAX_PROJECT_METADATA_BYTES,
+};
 #[cfg(test)]
 use crate::resource_limits::{MAX_REGISTRATION_MODULES, MAX_REGISTRATION_MODULE_BYTES};
 use crate::source_adapter::columns::ColumnIndex;
@@ -10,6 +13,7 @@ use anyhow::{Context, Result};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tree_sitter::{Node, Tree};
 
 #[derive(Default)]
@@ -25,22 +29,45 @@ pub(super) struct Proof {
     pub handlers: BTreeMap<usize, crate::model::HandlerFingerprint>,
     pub comparison_rejections: BTreeSet<usize>,
     pub executed: BTreeSet<usize>,
+    pub load_mixins: BTreeSet<usize>,
+    pub mixin_local_declarations: BTreeSet<usize>,
+    mixin_snapshot: Option<MixinSnapshot>,
+}
+
+struct MixinSnapshot {
+    path: Arc<Path>,
+    raw_size: u64,
+    raw_fingerprint: Option<String>,
 }
 
 #[derive(Default)]
-pub(super) struct Providers(BTreeMap<PathBuf, Proof>, bool);
+pub(super) struct Providers(
+    BTreeMap<PathBuf, Proof>,
+    Option<&'static str>,           // Name of the exceeded proof limit.
+    Option<Vec<mixins::MixinLoad>>, // Eager target evidence for the accepted mixins.
+);
 
 pub(super) struct Unit {
     pub(super) file: SourceFile,
     pub(super) canonical_path: PathBuf,
+    pub(super) mixin_encoding_supported: bool,
+    original_source: Option<String>,
     pub(super) source: String,
     pub(super) columns: ColumnIndex,
     pub(super) tree: Tree,
 }
 
+impl Unit {
+    /// The selected source bytes before any parser-only NUL normalization.
+    fn original_source(&self) -> &str {
+        self.original_source.as_deref().unwrap_or(&self.source)
+    }
+}
+
 mod execution;
 mod exports;
 mod handlers;
+mod mixins;
 mod owners;
 
 struct Definition<'a> {
@@ -64,9 +91,11 @@ struct Graph<'a> {
     unknown_loads: bool,
     loads: BTreeSet<Position>,
     unit_ids: BTreeMap<PathBuf, usize>,
-    available_proofs: RefCell<BTreeSet<(Position, Position)>>,
+    available_proofs: RefCell<BTreeSet<(Position, Position, bool)>>,
     /// Load-resolution work spans the run; proof work restarts with each collector pass.
     budget: Cell<PassBudget>,
+    mixin_metadata: Cell<WorkBudget>,
+    mixin_request_budget_exceeded: Cell<bool>,
     outgoing: BTreeMap<usize, Vec<(usize, Position)>>,
     incoming: BTreeMap<usize, Vec<(Position, bool)>>,
 }
@@ -118,20 +147,28 @@ pub(super) fn load_proof_sources(
             return Ok(ProofSources::OverBudget);
         }
         super::source_capture::record(&source);
-        let source = super::prepare_nuls(&source).into_owned();
+        let mixin_encoding_supported = super::load_phase::supports_mixin_source_encoding(&source);
+        let prepared = super::prepare_nuls(&source);
         let tree = parser
-            .parse(&source, None)
+            .parse(prepared.as_ref(), None)
             .context("Ruby provider parser returned no tree")?;
-        if super::syntax_error(tree.root_node(), &source).is_some() {
+        if super::syntax_error(tree.root_node(), prepared.as_ref()).is_some() {
             // A file Ruby rejects can still bind names its recovered tree hides.
             return Ok(ProofSources::Untrusted);
         }
         let Ok(canonical_path) = crate::config::canonical_platform_path(&file.path) else {
             return Ok(ProofSources::Untrusted);
         };
+        let (source, original_source) = if prepared.as_ref() == source.as_str() {
+            (source, None)
+        } else {
+            (prepared.into_owned(), Some(source))
+        };
         units.push(Unit {
             file: file.clone(),
             canonical_path,
+            mixin_encoding_supported,
+            original_source,
             columns: ColumnIndex::new(&source),
             source,
             tree,
@@ -161,28 +198,35 @@ impl Providers {
         let Some(units) = load_units(files, (max_files, max_bytes))? else {
             return Ok(Self::default());
         };
-        Self::from_units(&units, edges)
+        Self::from_units(&units, edges, None)
     }
 
     /// Collect registration proofs from test units without configured assertion providers.
     #[cfg(test)]
-    pub(super) fn from_units(units: &[Unit], edges: &[SourceDependency]) -> Result<Self> {
-        Ok(Self::from_units_with_assertions(units, edges, &[]).0)
+    pub(super) fn from_units<'a>(
+        units: &[Unit],
+        edges: &[SourceDependency],
+        roots: Option<&'a InputRoots<'a>>,
+    ) -> Result<Self> {
+        Ok(Self::from_units_with_assertions(units, edges, &[], roots).0)
     }
 
     /// Collect registrar and configured assertion proofs from the same loaded-unit graph.
-    pub(super) fn from_units_with_assertions(
+    /// Collect registrar and configured assertion proofs from the same loaded-unit graph.
+    pub(super) fn from_units_with_assertions<'a>(
         units: &[Unit],
         edges: &[SourceDependency],
         configured: &[String],
+        roots: Option<&'a InputRoots<'a>>,
     ) -> (Self, super::assertions::AssertionProviders) {
-        Self::collect_proofs(units, configured, Graph::new(units, edges))
+        Self::collect_proofs(units, configured, roots, Graph::new(units, edges))
     }
 
     /// Collects bounded registration proofs using assertion origins only for independent isolation.
     fn collect_proofs<'a>(
         units: &'a [Unit],
         configured: &[String],
+        roots: Option<&'a InputRoots<'a>>,
         mut graph: Graph<'a>,
     ) -> (Self, super::assertions::AssertionProviders) {
         let edges = graph.edges;
@@ -197,6 +241,7 @@ impl Providers {
                 ),
             )
         };
+        let mut has_mixins = false;
         for (unit, input) in units.iter().enumerate() {
             graph
                 .unit_ids
@@ -208,6 +253,7 @@ impl Providers {
                 .or_insert(unit);
             for node in descendants(input.tree.root_node()) {
                 graph.custom_allocation |= allocation_override(node, &input.source);
+                has_mixins |= !has_mixins && mixins::candidate_mixin_call(node, &input.source);
                 if matches!(node.kind(), "method" | "singleton_method")
                     && node
                         .child_by_field_name("name")
@@ -446,7 +492,8 @@ impl Providers {
                 {
                     return without_registration_proof(Self(
                         BTreeMap::new(),
-                        graph.budget_exhausted(),
+                        graph.budget_exhausted().then_some("work"),
+                        None,
                     ));
                 }
             }
@@ -477,25 +524,98 @@ impl Providers {
             }
         }
         graph.named_handlers(&mut result, Some(&assertions));
+        if graph.budget_exhausted() {
+            return without_registration_proof(Self(BTreeMap::new(), Some("work"), None));
+        }
+        let mixins = has_mixins.then(|| graph.load_mixins(roots)).flatten();
+        result.1 = if graph.mixin_request_budget_exceeded.get() {
+            Some("mixin request metadata byte")
+        } else if graph.mixin_metadata.get().fits(0) {
+            graph.budget_exhausted().then_some("work")
+        } else {
+            Some("mixin metadata byte")
+        };
+        if let Some(mixins::MixinProof {
+            sites,
+            mut local_declarations,
+            loads,
+            paths,
+        }) = mixins
+        {
+            for (unit, ((input, calls), path)) in units.iter().zip(sites).zip(paths).enumerate() {
+                let proof = result.0.entry(input.file.path.clone()).or_default();
+                proof.load_mixins = calls;
+                proof.mixin_local_declarations =
+                    local_declarations.remove(&unit).unwrap_or_default();
+                proof.mixin_snapshot = Some(MixinSnapshot {
+                    path,
+                    raw_size: input.original_source().len() as u64,
+                    raw_fingerprint: input
+                        .original_source
+                        .as_deref()
+                        .map(crate::model::stable_fingerprint),
+                });
+            }
+            result.2 = Some(loads);
+        }
         for unit in units {
             if let Some(proof) = result.0.get_mut(&unit.file.path) {
                 proof.source = unit.source.clone();
             }
         }
-        if graph.budget_exhausted() {
-            return without_registration_proof(Self(BTreeMap::new(), true));
-        }
         (result, assertions)
     }
 
-    /// Report whether provider proof collection exceeded its work budget.
-    pub fn work_exhausted(&self) -> bool {
+    /// Names the limit that stopped collection of an optional Ruby proof.
+    pub fn proof_limit(&self) -> Option<&'static str> {
         self.1
+    }
+
+    /// Whether any admitted mixin requires the full set of prepared source snapshots.
+    pub fn mixins_require_matching_sources(&self) -> bool {
+        self.2.is_some()
+    }
+
+    /// Rechecks the analyzed files and eager load targets before finalizing mixin registrations.
+    pub(super) fn mixin_snapshot_current(&self, roots: Option<&InputRoots<'_>>) -> bool {
+        self.2.as_ref().is_none_or(|loads| {
+            let sources_match = self.0.iter().all(|(file, proof)| {
+                proof.mixin_snapshot.as_ref().is_none_or(|snapshot| {
+                    let path = &snapshot.path;
+                    path.parent().is_some_and(|parent| {
+                        crate::config::canonical_platform_path(file)
+                            .is_ok_and(|current| current.as_path() == path.as_ref())
+                            && crate::contained_read::Contained::new(
+                                parent,
+                                "keep the prepared source",
+                            )
+                            .read_utf8(path, "Ruby mixin source", snapshot.raw_size)
+                            .is_ok_and(|source| proof.matches_mixin_source(&source))
+                    })
+                })
+            });
+            let mut probes =
+                WorkBudget::new(crate::resource_limits::MAX_DEPENDENCY_CANDIDATE_PROBES);
+            sources_match && loads.iter().all(|load| load.current(roots, &mut probes))
+        })
     }
 
     /// Reuses offsets only for the exact source from which the proof was derived.
     pub fn get(&self, file: &Path, source: &str) -> Option<&Proof> {
         self.0.get(file).filter(|proof| proof.source == source)
+    }
+}
+
+impl Proof {
+    /// Compares a raw mixin source against the bytes read before parser normalization.
+    pub(super) fn matches_mixin_source(&self, raw: &str) -> bool {
+        self.mixin_snapshot.as_ref().is_none_or(|snapshot| {
+            raw.len() as u64 == snapshot.raw_size
+                && snapshot.raw_fingerprint.as_ref().map_or_else(
+                    || self.source == raw,
+                    |expected| *expected == crate::model::stable_fingerprint(raw),
+                )
+        })
     }
 }
 
@@ -505,18 +625,31 @@ pub(super) fn source_graph_acyclic<'a>(
     files: impl IntoIterator<Item = (&'a Path, &'a Path)>,
     edges: &[SourceDependency],
 ) -> bool {
-    let files: Vec<_> = files.into_iter().collect();
-    let mut incoming = vec![0; files.len()];
-    let mut outgoing = vec![Vec::new(); files.len()];
-    for edge in edges {
-        let from = files
-            .iter()
-            .position(|(source, _)| *source == edge.location.path);
-        let to = files.iter().position(|(_, target)| *target == edge.target);
-        if let (Some(from), Some(to)) = (from, to) {
-            outgoing[from].push(to);
-            incoming[to] += 1;
-        }
+    let mut units = BTreeMap::new();
+    let mut count = 0;
+    for (index, (source, canonical)) in files.into_iter().enumerate() {
+        units.entry(source).or_insert(index);
+        units.entry(canonical).or_insert(index);
+        count = index + 1;
+    }
+    is_acyclic(
+        count,
+        edges.iter().filter_map(|edge| {
+            Some((
+                *units.get(edge.location.path.as_path())?,
+                *units.get(edge.target.as_path())?,
+            ))
+        }),
+    )
+}
+
+/// Checks directed edges between known units by removing sources in topological order.
+fn is_acyclic(unit_count: usize, edges: impl IntoIterator<Item = (usize, usize)>) -> bool {
+    let mut incoming = vec![0; unit_count];
+    let mut outgoing = vec![Vec::new(); unit_count];
+    for (from, to) in edges {
+        outgoing[from].push(to);
+        incoming[to] += 1;
     }
     let mut ready: Vec<_> = incoming
         .iter()
@@ -533,7 +666,7 @@ pub(super) fn source_graph_acyclic<'a>(
             }
         }
     }
-    count == files.len()
+    count == unit_count
 }
 
 impl<'a> Graph<'a> {
@@ -556,6 +689,8 @@ impl<'a> Graph<'a> {
             budget: Cell::new(PassBudget::new(
                 crate::resource_limits::MAX_ASSERTION_RESOLUTION_WORK,
             )),
+            mixin_metadata: Cell::new(WorkBudget::new(MAX_PROJECT_METADATA_BYTES)),
+            mixin_request_budget_exceeded: Cell::new(false),
             outgoing: BTreeMap::new(),
             incoming: BTreeMap::new(),
         }
@@ -563,11 +698,11 @@ impl<'a> Graph<'a> {
 
     /// Rejects load cycles as evidence that a provider finished initialization.
     fn acyclic(&self) -> bool {
-        source_graph_acyclic(
-            self.units
+        is_acyclic(
+            self.units.len(),
+            self.outgoing
                 .iter()
-                .map(|unit| (unit.file.path.as_path(), unit.canonical_path.as_path())),
-            self.edges,
+                .flat_map(|(&from, targets)| targets.iter().map(move |&(to, _)| (from, to))),
         )
     }
 
@@ -719,14 +854,29 @@ impl<'a> Graph<'a> {
         self.with_budget(PassBudget::begin_pass)
     }
 
-    /// Memoizes proven load contexts and bounds unsuccessful graph searches.
+    /// Proves the ordinary provider load context with its existing unknown-load restriction.
     fn available(
         &self,
-        (unit, line, column): (usize, usize, usize),
-        (target, end_line, end_column): (usize, usize, usize),
+        use_site: Position,
+        declaration: Position,
         seen: &mut BTreeSet<usize>,
     ) -> bool {
-        let query = ((unit, line, column), (target, end_line, end_column));
+        self.available_with_inheritance(use_site, declaration, seen, !self.unknown_loads)
+    }
+
+    /// Memoizes proven load contexts separately for each inheritance condition.
+    fn available_with_inheritance(
+        &self,
+        (unit, line, column): Position,
+        (target, end_line, end_column): Position,
+        seen: &mut BTreeSet<usize>,
+        allow_inherited: bool,
+    ) -> bool {
+        let query = (
+            (unit, line, column),
+            (target, end_line, end_column),
+            allow_inherited,
+        );
         if self.available_proofs.borrow().contains(&query) {
             return true;
         }
@@ -751,15 +901,26 @@ impl<'a> Graph<'a> {
         }
         let direct = outgoing.iter().any(|(next, position)| {
             (position.1, position.2) < (line, column)
-                && self.available((*next, usize::MAX, usize::MAX), query.1, seen)
+                && self.available_with_inheritance(
+                    (*next, usize::MAX, usize::MAX),
+                    query.1,
+                    seen,
+                    allow_inherited,
+                )
         });
         let inherited = !direct
-            && !self.unknown_loads
+            && allow_inherited
             && !callers.is_empty()
             && callers.iter().all(|(position, dependency_only)| {
                 *dependency_only
                     && self.loads.contains(position)
-                    && self.available(*position, query.1, &mut seen.clone())
+                    && !self.charge_load_work(seen.len())
+                    && self.available_with_inheritance(
+                        *position,
+                        query.1,
+                        &mut seen.clone(),
+                        allow_inherited,
+                    )
             });
         if direct || inherited {
             self.available_proofs.borrow_mut().insert(query);
@@ -911,6 +1072,8 @@ fn test_unit(source: &str) -> Unit {
             language: super::RUBY,
         },
         canonical_path: PathBuf::from("steps.rb"),
+        mixin_encoding_supported: super::load_phase::supports_mixin_source_encoding(source),
+        original_source: None,
         source: source.to_owned(),
         columns: ColumnIndex::new(source),
         tree: super::load_phase::tests::parse(source),
