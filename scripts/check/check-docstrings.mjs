@@ -13,7 +13,7 @@ try {
   const base = git("rev-parse", "--verify", "--end-of-options", `${process.argv[3]}^{commit}`).trim();
   const head = git("rev-parse", "HEAD").trim();
   const mergeBase = git("merge-base", base, head).trim();
-  const diff = git("-c", "core.quotePath=true", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "-U3", mergeBase, head, "--");
+  const diff = git("-c", "core.quotePath=true", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U3", mergeBase, head, "--");
   const result = coverage(diff, path => git("show", `${head}:${path}`));
   for (const fn of result.functions.filter(fn => !fn.documented)) {
     console.error(`${fn.path}:${fn.line}: ${fn.name} has no doc comment`);

@@ -3,6 +3,37 @@ import { createRequire } from "node:module";
 import { rustCode } from "./rust-docstring-code.mjs";
 const require = createRequire(import.meta.url);
 
+/** Decode the destination in a Git patch header, including C-quoted UTF-8 bytes. */
+function destination(header) {
+  const target = header.replace(/\t$/, "");
+  if (target === "/dev/null") return null;
+  let decoded = target;
+  if (target.startsWith('"') && target.endsWith('"')) {
+    const chunks = [];
+    const content = target.slice(1, -1);
+    const token = /[^"\\]+|\\(?:[0-3][0-7]{2}|[abtnvfr"\\])/gy;
+    const escapes = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
+    while (token.lastIndex < content.length) {
+      const match = token.exec(content);
+      if (!match) throw new Error("Unsupported Git diff path");
+      const part = match[0];
+      if (part.startsWith("\\")) {
+        const escape = part.slice(1);
+        chunks.push(Buffer.from([escapes[escape] ?? Number.parseInt(escape, 8)]));
+      } else {
+        chunks.push(Buffer.from(part));
+      }
+    }
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  } else if (target.includes('"')) {
+    throw new Error("Unsupported Git diff path");
+  }
+  if (!decoded.startsWith("b/") || decoded.includes("\0") || decoded.split("/").some(part => ["", ".", ".."].includes(part))) {
+    throw new Error("Unsupported Git diff path");
+  }
+  return decoded.slice(2);
+}
+
 /** Parse Git's three-context-line hunks, retaining deletion boundaries. */
 export function touchedLines(diff) {
   const touched = new Map();
@@ -11,11 +42,7 @@ export function touchedLines(diff) {
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) { current = null; inHunk = false; }
     if (!inHunk && line.startsWith("+++ ")) {
-      const target = line.slice(4);
-      current = target === "/dev/null" ? null : target.replace(/^b\//, "");
-      if (current && (current.startsWith('"') || current.startsWith("/") || current.split("/").includes(".."))) {
-        throw new Error("Unsupported Git diff path");
-      }
+      current = destination(line.slice(4));
       if (current) touched.set(current, []);
     } else if (current && line.startsWith("@@ ")) {
       const match = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
@@ -69,7 +96,9 @@ function javascriptFunctions(path, source) {
   const kind = /\.[cm]?tsx?$/.test(path) ? (path.endsWith("tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
     : (path.endsWith("jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.JS);
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind);
-  if (file.parseDiagnostics.length) throw new Error(`Cannot parse ${path} for docstring validation`);
+  // This corpus input deliberately contains an invalid hexadecimal escape. The recovered tree still exposes declarations.
+  const malformedMatcher = path === "fixtures/corpus/malformed-matcher/steps.js";
+  if (file.parseDiagnostics.some(diagnostic => !malformedMatcher || diagnostic.code !== 1125)) throw new Error(`Cannot parse ${path} for docstring validation`);
   const result = [];
   /** Retain a callable's own end and the statement start that owns its documentation. */
   function add(name, node, owner = node) {
