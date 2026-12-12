@@ -19,3 +19,9 @@ For libFuzzer runs, use `-verbosity=0`, `-rss_limit_mb=1024`, a bounded
 `-max_total_time`, and a bounded per-input `-timeout`, with all output redirected to a temporary
 log. Copy the tracked seed corpus to a task-specific temporary directory and fuzz that copy so
 newly minimized inputs never dirty the repository or make later status output unbounded.
+
+## Plan independently shippable behavior
+
+Before changing analyzer behavior, identify the existing producer, its consumers and the final output that should change. Choose one useful outcome that can ship with its regression and an opposite-result control. Reuse existing evidence and name the behavior that can safely wait. Split independent policies or uncertain behavior before writing either implementation.
+
+When a finding contradicts the contract or repeats a previously fixed failure class, revisit the design before patching or requesting another review. Identify the failed assumption and the test that distinguishes it. Deliver the independently correct part first and keep the remaining case visible.

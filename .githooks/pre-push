@@ -1,68 +1,33 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
-project_root="$(git rev-parse --show-toplevel)"
-head_commit="$(git -C "$project_root" rev-parse HEAD)"
-check_actions=0
-check_dependencies=0
-has_updates=0
-
-inspect_paths() {
-  local path
-  while IFS= read -r -d '' path; do
-    if [[ "$path" =~ ^(action\.ya?ml|\.github/(actions|workflows)/) ]]; then
-      check_actions=1
-    fi
-    if [[ "$path" =~ (^|/)(Cargo\.toml|Cargo\.lock|deny\.toml)$ ]]; then
-      check_dependencies=1
-    fi
-  done
-}
-
-while IFS=' ' read -r local_ref local_oid remote_ref remote_oid; do
-  if [[ "$local_oid" =~ ^0+$ ]]; then
-    continue
-  fi
-  has_updates=1
-
-  if ! local_commit="$(git -C "$project_root" rev-parse "${local_oid}^{commit}" 2>/dev/null)"; then
-    echo "pre-push: $local_ref does not resolve to a commit and cannot be validated." >&2
+cd "$(git rev-parse --show-toplevel)"
+head=$(git rev-parse HEAD)
+while read -r local_ref local_oid remote_ref remote_oid; do
+  [[ "$local_oid" =~ ^0+$ ]] && continue
+  if [[ "$(git rev-parse --verify "${local_oid}^{commit}")" != "$head" ]]; then
+    echo "pre-push: $local_ref must point to the checked-out HEAD." >&2
     exit 1
   fi
-  if [[ "$local_commit" != "$head_commit" ]]; then
-    echo "pre-push: refusing to test $local_ref because it does not point to the checked-out HEAD." >&2
-    echo "Check out the commit being pushed, ensure the worktree is clean, and push again." >&2
+  if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
+    echo "pre-push: the worktree must be clean." >&2
     exit 1
   fi
-
   if [[ "$remote_oid" =~ ^0+$ ]]; then
-    inspect_paths < <(git -C "$project_root" ls-tree -r --name-only -z "$local_commit")
-  elif remote_commit="$(git -C "$project_root" rev-parse "${remote_oid}^{commit}" 2>/dev/null)"; then
-    inspect_paths < <(
-      git -C "$project_root" diff --name-only --diff-filter=ACMRD -z \
-        "$remote_commit" "$local_commit"
-    )
-  else
-    # If the remote object is unavailable locally, run both conditional gates.
-    check_actions=1
-    check_dependencies=1
+    base=$(git merge-base refs/remotes/origin/main "$head") || {
+      echo "pre-push: fetch origin main to identify the outgoing changes." >&2
+      exit 1
+    }
+  elif ! base=$(git rev-parse --verify --quiet "${remote_oid}^{commit}"); then
+    echo "pre-push: fetch $remote_ref from ${1:-the remote} to check its outgoing range." >&2
+    exit 1
   fi
-
-  : "$remote_ref"
+  git diff --check "$base" "$head"
+  # Use pathspecs directly so quoted or newline-containing names keep their identity.
+  if ! git diff --quiet "$base" "$head" -- '*.rs' '*.py' '*.[jt]s' '*.[jt]sx' '*.[cm][jt]s' '*.[cm][jt]sx'; then
+    node scripts/check/check-docstrings.mjs --from "$base"
+  fi
+  if ! git diff --quiet "$base" "$head" -- '.github/workflows/*' ':(glob)**/action.yml' ':(glob)**/action.yaml'; then
+    actionlint -shellcheck= -pyflakes=
+  fi
 done
-
-if (( has_updates == 0 )); then
-  exit 0
-fi
-
-if [[ -n "$(git -C "$project_root" status --porcelain --untracked-files=normal)" ]]; then
-  echo "pre-push: the worktree must be clean so the tested tree matches the pushed commit." >&2
-  exit 1
-fi
-
-node "$project_root/scripts/check/check-docstrings.mjs" --base refs/remotes/origin/main
-
-CUKE_DEDUP_CHECK_ACTIONS="$check_actions" \
-CUKE_DEDUP_CHECK_DEPENDENCIES="$check_dependencies" \
-  exec "$project_root/scripts/check/check.sh" --full

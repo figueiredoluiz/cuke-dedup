@@ -19,9 +19,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       msrv: ${{ steps.rust.outputs.msrv }}
+      jobs: ${{ steps.route.outputs.jobs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -33,8 +35,67 @@ jobs:
         run: |
           msrv=$(node scripts/check/check-rust-toolchain.mjs --print msrv)
           echo "msrv=$msrv" >> "$GITHUB_OUTPUT"
+      - name: Select jobs for the change
+        id: route
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci/routes.py
+
+  docs:
+    name: Documentation and package metadata
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'docs')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.15"
+      - run: npm run docs:check
+      - run: npm run check:versions
+        env:
+          REQUIRE_ACTION_PIN_TAGS: "true"
+      - run: npm run skills:check
+      - run: npm run pack:check
+
+  codeql:
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'codeql')
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    uses: ./.github/workflows/codeql.yml
+
+  docstrings:
+    name: Changed function documentation
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'docstrings')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: npm ci --prefix scripts/check/tools
+      - name: Check the complete change
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          RANGE_MODE: ${{ github.event_name == 'push' && '--from' || '--base' }}
+        run: node scripts/check/check-docstrings.mjs "$RANGE_MODE" "$BASE_SHA"
 
   rust-msrv:
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'rust-msrv')
     name: Rust ${{ needs.metadata.outputs.msrv }} tests (${{ matrix.os }})
     needs: metadata
     permissions:
@@ -87,6 +148,8 @@ jobs:
           fail-on-error: false
 
   rust-quality:
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'rust-quality')
     name: Rust stable quality
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -112,8 +175,11 @@ jobs:
           install "$RUNNER_TEMP/actionlint" "$RUNNER_TEMP/actionlint-bin/actionlint"
           echo "$RUNNER_TEMP/actionlint-bin" >> "$GITHUB_PATH"
       - run: actionlint .github/workflows/*.yml
+      - run: python3 -m unittest discover -s scripts/ci
 
   rust-stable-platforms:
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'rust-stable-platforms')
     name: Rust stable tests (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -132,6 +198,8 @@ jobs:
       - run: cargo +stable test --all-features --all-targets --locked
 
   coverage:
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'coverage')
     name: Rust coverage
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -177,6 +245,8 @@ jobs:
           fail_ci_if_error: true
 
   npm:
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'npm')
     name: npm launcher (${{ matrix.os }}, Node ${{ matrix.node }})
     strategy:
       fail-fast: false
@@ -216,6 +286,8 @@ jobs:
       - run: npm run pack:check
 
   release-packaging:
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'release-packaging')
     name: Release packaging
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -250,6 +322,8 @@ jobs:
             "$RUNNER_TEMP/cuke-dedup-npm/node_modules/.bin/cuke-dedup" --version
 
   supply-chain:
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'supply-chain')
     name: Rust dependency policy
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -283,6 +357,8 @@ jobs:
           GITLEAKS_ENABLE_COMMENTS: false
 
   fuzz-build:
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'fuzz-build')
     name: Parser fuzz target
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -306,6 +382,8 @@ jobs:
           done
 
   corpus:
+    needs: metadata
+    if: contains(fromJSON(needs.metadata.outputs.jobs), 'corpus')
     name: Release binary corpus and Action smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -418,6 +496,9 @@ jobs:
     if: always()
     needs:
       - metadata
+      - docs
+      - docstrings
+      - codeql
       - rust-msrv
       - rust-quality
       - rust-stable-platforms
@@ -431,18 +512,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify every CI job passed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify selected CI jobs passed
         env:
           CI_JOB_RESULTS: ${{ toJSON(needs) }}
-        run: |
-          node <<'NODE'
-          const jobs = JSON.parse(process.env.CI_JOB_RESULTS);
-          const unsuccessful = Object.entries(jobs)
-            .filter(([, job]) => job.result !== "success")
-            .map(([name, job]) => `${name}: ${job.result}`);
-          if (unsuccessful.length > 0) {
-            console.error(`Required CI jobs did not pass:\n${unsuccessful.join("\n")}`);
-            process.exit(1);
-          }
-          console.log(`All ${Object.keys(jobs).length} required CI jobs passed.`);
-          NODE
+          SELECTED: ${{ needs.metadata.outputs.jobs }}
+        run: python3 scripts/ci/routes.py verify
