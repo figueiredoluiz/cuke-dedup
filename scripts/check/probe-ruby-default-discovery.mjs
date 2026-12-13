@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { discoveredDefinitions } from "./lib/ruby-execution.mjs";
 
 const [, , binaryPath, mode] = process.argv;
 assert.ok(binaryPath && (mode === undefined || mode === "--controls"),
@@ -45,10 +46,10 @@ function jsonLines(text) {
 }
 
 /** Reads Cucumber's actual file-load log and registration messages. */
-async function observeCucumber(project) {
+async function observeCucumber(project, selection = []) {
   const launcher = `load Gem.bin_path("cucumber", "cucumber", "${cucumberVersion}")`;
   const { stdout } = run("ruby", ["-e", launcher, "--", "--dry-run", "--verbose", "--publish-quiet",
-    "--format", "message", "--out", "cucumber.ndjson"], project);
+    "--format", "message", "--out", "cucumber.ndjson", ...selection], project);
   const loaded = stdout.match(/^Code:\r?\n((?:  \* [^\r\n]+\r?\n)+)/m);
   assert.ok(loaded, "Cucumber did not emit its code load list");
   const selected = loaded[1].trimEnd().split(/\r?\n/).map((line) => fixturePath(project, line.slice(4))).sort();
@@ -66,8 +67,7 @@ async function observeCucumber(project) {
 async function observeAnalyzer(project, selection) {
   const { stdout, stderr } = run(binary, [...selection, "--reporters", "jsonl", "--no-metrics",
     "--explain-discovery", "--emit-fingerprints", "fingerprints.jsonl"], project);
-  const selected = Array.from(stderr.matchAll(/^cuke-dedup: definition ([^\r\n]+)$/gm),
-    ([, path]) => fixturePath(project, path)).sort();
+  const selected = discoveredDefinitions(stderr).map((path) => fixturePath(project, path)).sort();
   const registrations = (await readFile(join(project, "fingerprints.jsonl"), "utf8")).trim()
     .split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
     .map(({ path, line, matcher }) => `${fixturePath(project, path)}:${line} ${matcher}`).sort();
@@ -126,6 +126,13 @@ try {
     assert.match(terminal.stdout, /features[\\/]support[\\/]gate\.rb:1:/);
     console.log("Zero-argument Ruby discovery and exact findings passed");
   }
+
+  // A profile supplies explicit require directories. The decoy would load under default discovery.
+  await writeFile(join(project, "features", "decoy.rb"), "Given('a decoy') {}\n");
+  await writeFile(join(project, "cucumber.yml"), "checker: --require features/step_definitions --require features/support features/booking.feature\n");
+  const configured = await observeCucumber(project, ["--profile", "checker"]);
+  assertParity(await observeAnalyzer(project, ["--definitions", "features/step_definitions/**/*.rb,features/support/**/*.rb"]), configured);
+  console.log("Configured Cucumber profile and explicit analyzer selection agree");
 } finally {
   await rm(project, { recursive: true, force: true });
 }
