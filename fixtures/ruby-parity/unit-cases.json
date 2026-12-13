@@ -3354,6 +3354,13 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "changed_files_bound_placeholder_verification",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git index and placeholder verification budgets are shared across input languages.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "changed_files_bound_index_snapshot_bytes",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
@@ -6177,7 +6184,47 @@
         {
           "name": "feature_symlinks_preserve_git_comparison_discovery",
           "requiredStatus": "partial",
-          "rationale": "The CLI test covers Git comparison with real and materialized links using feature files alone. Completion needs Ruby evidence for preservation of discovery and findings in both Git modes with those link forms.",
+          "rationale": "The CLI checks native and materialized feature links in both Git modes. Ruby evidence still needs final findings with definitions in both modes.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_compare_only_selected_placeholders",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Unreadable content is checked only at input admission.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_comparison_respects_native_placeholder_spelling",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The stored filename distinguishes alternate spellings and hard-linked siblings.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_diagnose_mixed_comparisons",
+          "requiredStatus": "partial",
+          "rationale": "The mixed CLI checks definition-only Ruby findings after a Git omission. Completion needs runnable Ruby evidence for this nested test.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_check_live_bytes_in_each_index_layout",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Exact index bytes distinguish link placeholders from ordinary replacements.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_verify_registration_imports",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git link admission applies to indirect registration inputs as well as selected files.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "feature_symlinks_verify_promoted_ruby_sources",
+          "requiredStatus": "partial",
+          "rationale": "Completion needs runnable Ruby evidence for admission of conventional and dependency-only sources in this nested CLI test.",
           "behaviorClass": "shared-engine-invariant"
         }
       ]

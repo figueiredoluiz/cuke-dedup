@@ -16,23 +16,39 @@ use std::process::{ChildStdout, Command, ExitStatus, Stdio};
 
 use crate::contained_read::input as git_input;
 
+mod index_links;
+pub(crate) use index_links::IndexLinks;
+
 // Snapshotting is additional disk work, separate from the analyzer's per-source read limits.
 const MAX_BASELINE_CHECKOUT_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Returns tracked changes since `base` plus untracked files beneath `root`.
 pub fn git_changed_files(root: &Path, base: &str) -> Result<BTreeSet<PathBuf>> {
-    git_changed_files_with_limits(root, base, MAX_CHANGED_PATH_RECORDS, MAX_CHANGED_PATH_BYTES)
+    ChangedGit::new(root)?.changed_files(root, base)
+}
+
+impl ChangedGit {
+    /// Compares paths using the same private index that discovery will inspect.
+    pub(crate) fn changed_files(&self, root: &Path, base: &str) -> Result<BTreeSet<PathBuf>> {
+        git_changed_files_with_limits(
+            self,
+            root,
+            base,
+            MAX_CHANGED_PATH_RECORDS,
+            MAX_CHANGED_PATH_BYTES,
+        )
+    }
 }
 
 /// Runs both native listings under one allowance, returning a set only if both succeed.
 fn git_changed_files_with_limits(
+    git: &ChangedGit,
     root: &Path,
     base: &str,
     records: usize,
     bytes: usize,
 ) -> Result<BTreeSet<PathBuf>> {
     let mut budget = ChangedPathBudget { records, bytes };
-    let git = ChangedGit::new(root)?;
     git.ensure_trackable(root)?;
     let base_oid = resolve_commit(git.metadata_command(root), base)?;
     let tracked = git_paths(
@@ -186,7 +202,7 @@ fn git_file_is_executable(path: &Path) -> bool {
 }
 
 /// Uses an index snapshot and the checkout's objects with an independent worktree config.
-struct ChangedGit {
+pub(crate) struct ChangedGit {
     scratch: tempfile::TempDir,
     executable: PathBuf,
     repository: PathBuf,
@@ -196,7 +212,7 @@ struct ChangedGit {
 
 impl ChangedGit {
     /// Prepares a Git view with only the checkout settings needed to compare worktree paths.
-    fn new(requested_root: &Path) -> Result<Self> {
+    pub(crate) fn new(requested_root: &Path) -> Result<Self> {
         let root = &canonical_platform_path(requested_root)?;
         let scratch = tempfile::tempdir().context("cannot prepare changed-file comparison")?;
         let executable = git_executable(root)?;

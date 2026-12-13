@@ -49,17 +49,21 @@ struct Reexport {
 }
 
 #[derive(Debug, Clone)]
-struct ModuleFacts {
-    reexports: Vec<Reexport>,
-    direct_exports: RegistrationExports,
-    framework: Framework,
-    /// A CommonJS export assignment used a form the analyzer does not model, so the resolved
-    /// exports may be a subset of what the module registers.
-    exports_incomplete: bool,
+enum ModuleFacts {
+    GitPlaceholder,
+    Parsed {
+        reexports: Vec<Reexport>,
+        direct_exports: RegistrationExports,
+        framework: Framework,
+        /// A CommonJS export assignment used a form the analyzer does not model, so the resolved
+        /// exports may be a subset of what the module registers.
+        exports_incomplete: bool,
+    },
 }
 
 /// Resolution caches and work. The module limit counts both stored load outcomes.
 struct ResolutionState {
+    index_links: Option<std::sync::Arc<crate::modes::IndexLinks>>,
     active: BTreeSet<PathBuf>,
     exports: BTreeMap<(PathBuf, usize), ResolvedExports>,
     modules: BTreeMap<PathBuf, Option<(usize, ModuleFacts)>>,
@@ -75,6 +79,7 @@ impl Default for ResolutionState {
     /// Empty caches with the release byte and resolution-state limits.
     fn default() -> Self {
         Self {
+            index_links: None,
             active: BTreeSet::new(),
             exports: BTreeMap::new(),
             modules: BTreeMap::new(),
@@ -125,6 +130,7 @@ struct ResolvedExports {
     framework: Framework,
     cacheable: bool,
     unmodeled_commonjs: bool,
+    omitted_link: bool,
     depth_cutoff: Option<Box<DepthCutoff>>,
 }
 
@@ -136,6 +142,7 @@ impl ResolvedExports {
             framework: Framework::UNKNOWN,
             cacheable: true,
             unmodeled_commonjs: false,
+            omitted_link: false,
             depth_cutoff: None,
         }
     }
@@ -154,6 +161,9 @@ impl ResolvedExports {
     /// Describes each limit that made the resolved registration set partial.
     fn reason(&self) -> Option<String> {
         let mut reasons = Vec::new();
+        if self.omitted_link {
+            reasons.push("Git link placeholder cannot supply a registration module".to_owned());
+        }
         if self.unmodeled_commonjs {
             reasons.push("some exports use a CommonJS form the analyzer does not model".to_owned());
         }
@@ -181,6 +191,7 @@ pub(super) struct RegistrationResolution {
 pub(super) struct RegistrationOutcome {
     pub(super) resolution: Option<RegistrationResolution>,
     pub(super) reason: Option<String>,
+    pub(super) omitted_link: bool,
 }
 
 #[derive(Default)]
@@ -196,6 +207,14 @@ impl RegistrationResolver {
             project: ProjectResolution::for_root(root),
             state: ResolutionState::default(),
         }
+    }
+
+    /// Binds this fresh resolution cache to the current comparison snapshot.
+    pub(super) fn set_index_links(
+        &mut self,
+        links: Option<std::sync::Arc<crate::modes::IndexLinks>>,
+    ) {
+        self.state.index_links = links;
     }
 
     /// Resolves registration exports, reporting static limitations as reasons and propagating filesystem failures.
@@ -221,6 +240,7 @@ impl RegistrationResolver {
                     framework: resolved.framework,
                 }),
                 reason,
+                omitted_link: resolved.omitted_link,
             })
         })();
         match outcome {
@@ -233,6 +253,7 @@ impl RegistrationResolver {
             Err(error) if !is_io_failure(&error) => Ok(RegistrationOutcome {
                 resolution: None,
                 reason: Some(format!("{error:#}")),
+                omitted_link: false,
             }),
             result => result,
         }
@@ -319,12 +340,22 @@ fn resolve_active_exports(
     let Some((slot, module)) = load_module(path, state)? else {
         return Ok(ResolvedExports::empty());
     };
-    let mut exports = module.direct_exports;
-    let mut framework = module.framework;
+    let ModuleFacts::Parsed {
+        reexports,
+        direct_exports: mut exports,
+        mut framework,
+        exports_incomplete: mut unmodeled_commonjs,
+    } = module
+    else {
+        return Ok(ResolvedExports {
+            omitted_link: true,
+            ..ResolvedExports::empty()
+        });
+    };
     let mut cacheable = true;
-    let mut unmodeled_commonjs = module.exports_incomplete;
+    let mut omitted_link = false;
     let mut depth_cutoff = None;
-    for reexport in module.reexports {
+    for reexport in reexports {
         let (available, available_framework) = if is_supported_module(&reexport.module) {
             (
                 registration_exports_for_module(&reexport.module),
@@ -335,6 +366,7 @@ fn resolve_active_exports(
                 resolve_exports(path, &reexport.module, boundary, project, state, depth + 1)?;
             cacheable &= resolved.cacheable;
             unmodeled_commonjs |= resolved.unmodeled_commonjs;
+            omitted_link |= resolved.omitted_link;
             if let Some(child) = resolved.depth_cutoff {
                 child.merge(slot, &mut depth_cutoff);
             }
@@ -355,6 +387,7 @@ fn resolve_active_exports(
         framework,
         cacheable,
         unmodeled_commonjs,
+        omitted_link,
         depth_cutoff,
     })
 }
@@ -429,6 +462,11 @@ impl std::error::Error for ModuleByteLimit {}
 
 /// Reads module facts within the byte limit, rejecting syntax-recovered exports.
 fn read_module(path: &Path, state: &mut ResolutionState) -> Result<Option<ModuleFacts>> {
+    if let Some(links) = &state.index_links {
+        if links.matches(path)? {
+            return Ok(Some(ModuleFacts::GitPlaceholder));
+        }
+    }
     let limit = MAX_PROJECT_INPUT_BYTES.min(state.module_bytes.remaining() as u64);
     let source = read_utf8(path, "registration module", limit).map_err(|error| {
         if limit == MAX_PROJECT_INPUT_BYTES {
@@ -573,7 +611,7 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
         .fold(Framework::UNKNOWN, |current, export| {
             merge_framework(current, export.framework)
         });
-    ModuleFacts {
+    ModuleFacts::Parsed {
         reexports,
         direct_exports,
         framework,

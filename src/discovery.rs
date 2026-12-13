@@ -176,7 +176,7 @@ pub(crate) fn discover_within(
     )
 }
 
-/// Preserves original Git-mode discovery on the live and reference trees.
+/// Preserves regular-file discovery on both sides of a reference comparison.
 pub(crate) fn discover_regular_files(
     config: &Config,
     budget: &DiscoveryBudget,
@@ -208,6 +208,7 @@ fn discover_within_case_policy(
     };
     let excludes = ExcludeSet(compile_globs(&config.exclude, "exclude")?);
     let mut files = DiscoveredFiles::default();
+    files.feature_links.changed_since = config.index_links.is_some();
     let mut conventional = mixed::ConventionalCandidate::new(config);
     let mut case_alias_globs = if check_case_aliases
         && conventional.is_some()
@@ -300,6 +301,7 @@ fn discover_within_case_policy(
         }
         let symlink = entry.path_is_symlink();
         if let Some(pattern) = feature_pattern {
+            let symlink = symlink || config.is_placeholder(entry.path())?;
             let format = FeatureFormat::from_path(relative);
             admit_selected(budget, &entry, !symlink)?;
             files.features.push(FeatureFile {
@@ -320,7 +322,12 @@ fn discover_within_case_policy(
                     break;
                 }
             }
+            // A provisional match alone cannot authorize reading the file.
             if case_alias
+                && !config
+                    .index_links
+                    .as_ref()
+                    .is_some_and(|links| links.contains(entry.path()))
                 && (!symlink || files.feature_links.usable_case_alias(config, entry.path()))
             {
                 candidate.withhold_framework_ownership();
@@ -366,6 +373,9 @@ fn discover_within_case_policy(
                 }
             };
             if let Some(selected) = selection {
+                if selected && config.is_placeholder(entry.path())? {
+                    continue;
+                }
                 admit_selected(budget, &entry, selected)?;
                 let file = SourceFile {
                     path: entry.into_path(),
@@ -515,8 +525,22 @@ fn select_conventional_suite(
     let Some((language, root)) = scope else {
         return Ok(());
     };
+    promote_definitions(config, budget, files, language, &root)
+}
+
+/// Checks opt-in sources only once their conventional suite has been selected.
+fn promote_definitions(
+    config: &Config,
+    budget: &DiscoveryBudget,
+    files: &mut DiscoveredFiles,
+    language: SourceLanguage,
+    root: &Path,
+) -> Result<()> {
     for file in std::mem::take(&mut files.skipped_definitions) {
-        if file.language == language && file.path.starts_with(&root) {
+        if file.language == language && file.path.starts_with(root) {
+            if config.is_placeholder(&file.path)? {
+                continue;
+            }
             admit_source_bytes(budget, std::fs::symlink_metadata(&file.path).ok())?;
             files.definitions.push(file);
         } else {

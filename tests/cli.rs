@@ -5043,6 +5043,8 @@ fn changed_since_reports_invalid_git_comparison_metadata() {
         "Feature: Shared\n  Scenario: Run\n    Given shared step\n",
     );
     init_repository(root);
+    fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+    fixture_git_stdout(root, &["config", "index.sparse", "true"]);
     write(
         root,
         "steps/b.ts",
@@ -5112,7 +5114,7 @@ fn changed_since_reports_invalid_git_comparison_metadata() {
 case "$FIXTURE_GIT_CASE:$*" in
     format:*" hash-object --stdin"|format:*" --show-object-format") printf 'unknown\n'; exit 0 ;;
     format-length:*" hash-object --stdin") printf 'abc\n'; exit 0 ;;
-    legacy:*" --path-format="*|legacy:*" --show-object-format") exit 129 ;;
+    legacy:*" --path-format="*|legacy:*" --show-object-format"|legacy:*" ls-files --sparse "*) exit 129 ;;
     settings:*" config --null --show-scope --get-regexp "*) exit 2 ;;
     scope:*" check-ignore --quiet -- "*) exit 2 ;;
     scope-stderr:*" check-ignore --quiet -- "*) printf 'fatal: bad\n::warning::owned\033[31m\n' >&2; exit 128 ;;

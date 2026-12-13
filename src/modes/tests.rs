@@ -650,6 +650,74 @@ fn changed_files_bound_index_snapshot_bytes() {
     }
 }
 
+/// Link checks use the original private index and charge only equal-length comparisons.
+#[test]
+fn changed_files_bound_placeholder_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical_platform_path(dir.path()).unwrap();
+    let path = root.join("link.feature");
+    fs::write(&path, "abc").unwrap();
+    initialize_repository(&root);
+    let git = |args: &[&str]| {
+        checked_git_output(fixture_git().current_dir(&root).args(args), "fixture").unwrap()
+    };
+    git(&["config", "core.symlinks", "false"]);
+    let output = git(&["hash-object", "-w", "link.feature"]);
+    let oid = std::str::from_utf8(&output).unwrap().trim();
+    git(&[
+        "update-index",
+        "--cacheinfo",
+        &format!("120000,{oid},link.feature"),
+    ]);
+    let view = ChangedGit::new(&root).unwrap();
+    assert!(view.changed_files(&root, "HEAD").unwrap().contains(&path));
+    git(&["update-index", "--force-remove", "link.feature"]);
+    let size = format!("120000 {oid} 0\tlink.feature\0").len();
+    let error = IndexLinks::with_limits(&view, size - 1, 3).unwrap_err();
+    assert!(error.to_string().contains("index links exceed"), "{error}");
+    for (bytes, fits) in [(2, false), (3, true), (4, true)] {
+        let links = IndexLinks::with_limits(&view, size, bytes).unwrap();
+        assert!(links.contains(&path));
+        #[cfg(windows)]
+        {
+            let native = root.canonicalize().unwrap();
+            for name in ["support.", "support ", "support:stream"] {
+                let suffix = Path::new(name).join("barrel.ts");
+                let alias = Path::new(&name.to_uppercase()).join("barrel.ts");
+                let error = index_links::same_entry(
+                    &root,
+                    &alias,
+                    &native.join(&suffix),
+                    &mut crate::resource_limits::WorkBudget::new(8),
+                )
+                .unwrap_err();
+                assert!(
+                    error.to_string().contains("cannot verify Git index alias"),
+                    "{error}"
+                );
+                assert_eq!(
+                    links.relative(&native.join(&suffix)),
+                    Some(suffix.as_path())
+                );
+                assert!(links
+                    .relative(&native.with_file_name("other").join(&suffix))
+                    .is_none());
+            }
+        }
+        assert!(!links.contains(&root.join("untracked.feature")));
+        fs::write(&path, "different length").unwrap();
+        assert!(!links.matches(&path).unwrap());
+        fs::write(&path, "abc").unwrap();
+        if fits {
+            // Registration imports pass canonical paths, including the Windows verbatim prefix.
+            assert!(links.matches(&path.canonicalize().unwrap()).unwrap());
+        }
+        let error = links.matches(&path).unwrap_err();
+        assert!(format!("{error:#}").contains("blobs exceed their byte limit"));
+        links.finish().unwrap();
+    }
+}
+
 /// Checks worktree settings are bounded before Git receives a partial or oversized argument list.
 #[test]
 fn changed_files_bound_worktree_settings() {
@@ -1325,7 +1393,13 @@ fn source_enumeration_git_shares_records_and_bytes() {
     fs::write(&untracked, "new").unwrap();
     let bytes = tracked.as_os_str().len() + untracked.as_os_str().len() + 2;
     for (records, bytes, accepted) in [(2, bytes, true), (1, bytes, false), (2, bytes - 1, false)] {
-        let result = git_changed_files_with_limits(&root, "HEAD", records, bytes);
+        let result = git_changed_files_with_limits(
+            &ChangedGit::new(&root).unwrap(),
+            &root,
+            "HEAD",
+            records,
+            bytes,
+        );
         if accepted {
             assert_eq!(
                 result.unwrap(),

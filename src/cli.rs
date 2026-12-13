@@ -275,21 +275,36 @@ fn join_names(names: &[&str]) -> String {
 /// Runs discovery, extraction, analysis, finding modes and baseline, writes reports and stderr
 /// diagnostics, then returns the exit code; `--print-config` prints the config and returns 0.
 fn execute(cli: Cli) -> Result<i32> {
-    let invocation = resolve_invocation(cli)?;
-    let config = &invocation.config;
+    let mut invocation = resolve_invocation(cli)?;
+    let config = &mut invocation.config;
     let options = &invocation.options;
     if options.print_config {
         println!(
             "{}",
-            serde_json::to_string_pretty(config)
+            serde_json::to_string_pretty(&*config)
                 .context("failed to serialize effective configuration")?
         );
         return Ok(0);
     }
-    let changed_files = resolve_changed_files(config, options.changed_since.as_deref())?;
+    // Reference comparisons keep the same discovery policy on both trees, even
+    // when a changed-path filter also applies.
+    let reference = options.baseline_from_ref.is_some();
+    let mut comparison = None;
+    let changed_files = if let Some(base) = options.changed_since.as_deref() {
+        let git = modes::ChangedGit::new(&config.root)?;
+        let paths = git.changed_files(&config.root, base)?;
+        if !reference {
+            config.index_links = Some(std::sync::Arc::new(modes::IndexLinks::new(&git)?));
+            comparison = Some(git);
+        }
+        Some(paths)
+    } else {
+        None
+    };
+    let config = &invocation.config;
     let discovery_started = Instant::now();
     let discovery_budget = discovery::DiscoveryBudget::default();
-    let files = if options.changed_since.is_some() || options.baseline_from_ref.is_some() {
+    let files = if reference {
         discovery::discover_regular_files(config, &discovery_budget)?
     } else {
         discovery::discover_within(config, &discovery_budget)?
@@ -307,6 +322,10 @@ fn execute(cli: Cli) -> Result<i32> {
         &mut diagnostics,
         &mut feature_budget,
     );
+    if let Some(links) = &config.index_links {
+        links.finish()?;
+    }
+    drop(comparison);
     let parsing_ms = elapsed_ms(parsing_started);
     let analysis_started = Instant::now();
     let mut pair_records = PairRecords::default();
@@ -425,19 +444,6 @@ fn resolve_invocation(cli: Cli) -> Result<Invocation> {
     Ok(Invocation { config, options })
 }
 
-/// Files added, copied, modified or renamed since `changed_since`, plus untracked files Git does
-/// not ignore, or `None` when the flag is absent. Deleted files are excluded. Fails when the root
-/// is not trackable by Git or the changed-file query fails.
-fn resolve_changed_files(
-    config: &Config,
-    changed_since: Option<&str>,
-) -> Result<Option<BTreeSet<PathBuf>>> {
-    let Some(base) = changed_since else {
-        return Ok(None);
-    };
-    Ok(Some(modes::git_changed_files(&config.root, base)?))
-}
-
 /// Seeds diagnostics with config warnings and discovery errors, then warns on unmatched patterns,
 /// skipped opt-in sources (when definition globs are set or nothing else was found), automatic
 /// discovery finding no sources, and an empty changed set. No feature files is an error under
@@ -510,7 +516,11 @@ fn report_feature_links(
         ),
         (
             files.feature_links.unresolved(),
-            "feature symlink(s) without a readable regular-file target",
+            if options.changed_since.is_some() {
+                "feature symlink(s) in --changed-since mode"
+            } else {
+                "feature symlink(s) without a readable regular-file target"
+            },
             false,
         ),
     ] {

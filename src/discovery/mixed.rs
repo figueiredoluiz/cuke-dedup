@@ -106,6 +106,11 @@ impl ConventionalCandidate {
         links: &mut FeatureLinks,
     ) -> Result<()> {
         if self.can_observe(path) {
+            if links.changed_since {
+                // A selected alias establishes suite ownership even when Git omits its steps.
+                self.retain(path, true);
+                return Ok(());
+            }
             match links.target(config, path) {
                 FeatureTarget::Regular(_) => self.retain(path, true),
                 FeatureTarget::Omitted(reason) => {
@@ -174,6 +179,13 @@ impl ConventionalCandidate {
         if self.omitted_features {
             bail!("discovery exceeds {MAX_DISCOVERY_SELECTED_FILES} selected files in the conventional feature tree");
         }
+        let count = files.definitions.len();
+        if files.feature_links.changed_since {
+            super::promote_definitions(config, budget, files, self.language, &root)?;
+            if files.definitions.len() == count {
+                return Ok(false);
+            }
+        }
         let framework_paths = self.proven_framework_paths;
         for feature in &mut files.features {
             if !framework_paths || conventional_feature(&feature.path, &root) {
@@ -188,6 +200,7 @@ impl ConventionalCandidate {
             FeatureOwner::Unresolved
         };
         for (path, symlink) in self.additional_features {
+            let symlink = symlink || config.is_placeholder(&path)?;
             let feature = FeatureFile {
                 path,
                 format: FeatureFormat::Gherkin,
@@ -212,7 +225,8 @@ impl ConventionalCandidate {
             }
             files.features.push(feature);
         }
-        if !configured_conventional
+        if !files.feature_links.changed_since
+            && !configured_conventional
             && !files
                 .features
                 .iter()
@@ -227,13 +241,8 @@ impl ConventionalCandidate {
         files
             .feature_links
             .include_omissions(&self.provisional_omissions, owner);
-        for file in std::mem::take(&mut files.skipped_definitions) {
-            if file.language == self.language && file.path.starts_with(&root) {
-                admit_source_bytes(budget, file.path.symlink_metadata().ok())?;
-                files.definitions.push(file);
-            } else {
-                files.skipped_definitions.push(file);
-            }
+        if !files.feature_links.changed_since {
+            super::promote_definitions(config, budget, files, self.language, &root)?;
         }
         files.mixed_suite = Some(MixedSuite {
             conventional_language: self.language,

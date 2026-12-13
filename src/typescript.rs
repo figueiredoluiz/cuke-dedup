@@ -132,6 +132,20 @@ impl AdapterSessionState for TypeScriptExtractionSession {
             None => Self::default(),
         }
     }
+
+    /// Keeps registration imports under the same Git policy as discovered definitions.
+    fn initialize_with_config(
+        root: Option<&std::path::Path>,
+        registrations: &[String],
+        assertion_modules: &[String],
+        config: Option<&crate::config::Config>,
+    ) -> Self {
+        let mut session = Self::initialize(root, registrations, assertion_modules);
+        session
+            .resolver
+            .set_index_links(config.and_then(|c| c.index_links.clone()));
+        session
+    }
 }
 
 /// Whether `path` is a declaration file: extension `ts`, `mts` or `cts` and a stem that is `.d` or
@@ -495,7 +509,12 @@ fn extract_detailed_with_regex_limit(
     // imported but whose registrations are re-exported onward, or a file whose registration calls
     // were themselves unresolvable. Report the cause anyway so a resolution limit is never
     // reduced to a bare "produced 0 definitions".
-    for (module, recorded) in registrations::unresolved_module_reasons(&registrations) {
+    for (module, recorded) in registrations::unresolved_module_reasons(&registrations).chain(
+        framework_calls
+            .omitted_requires
+            .iter()
+            .map(|(module, reason)| (module.as_str(), reason)),
+    ) {
         if explained_modules.contains(module) {
             continue;
         }
