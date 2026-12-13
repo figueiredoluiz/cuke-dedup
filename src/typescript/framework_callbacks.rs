@@ -13,13 +13,13 @@ use super::ast::{
 };
 use super::frameworks::{
     callback_model, export, is_supported_module, registration_exports_for_module,
-    RegistrationExport, RegistrationExportKind, RegistrationExports,
+    RegistrationExport, RegistrationExportKind, RegistrationExports, REGISTRATIONS,
 };
 use super::module_resolver::{require_specifier, RegistrationResolver};
 use super::node_text;
 use super::registrations::{
-    for_each_import_binding, registration_callee, unwrap_registration_callee, ImportBinding,
-    RegistrationCallee, UnresolvedModuleReason,
+    for_each_import_binding, registration_arguments, registration_callee,
+    unwrap_registration_callee, ImportBinding, RegistrationCallee, UnresolvedModuleReason,
 };
 use crate::model::Framework;
 use anyhow::Result;
@@ -562,6 +562,34 @@ impl<'tree> Bindings<'tree, '_> {
     }
 }
 
+/// Selects potential inline registrations for diagnostics only. A renamed
+/// setup export can still be called with a positional callback.
+fn inline_registration_receiver<'tree, 'source>(
+    call: Node<'tree>,
+    source: &'source [u8],
+    scopes: &FileScopes,
+) -> Option<(Node<'tree>, &'source str)> {
+    let RegistrationCallee::Property { object, name } =
+        registration_callee(call.child_by_field_name("function")?, source)?
+    else {
+        return None;
+    };
+    let module = require_specifier(object, source, &scopes.loader)?;
+    if is_supported_module(module) {
+        return None;
+    }
+    if REGISTRATIONS.contains(&name.as_ref())
+        || matches!(
+            name.as_ref(),
+            "defineFeature" | "autoBindSteps" | "createBdd"
+        )
+    {
+        return Some((object, module));
+    }
+    let callback = unwrap_registration_callee(*registration_arguments(call)?.get(1)?)?;
+    matches!(callback.kind(), "arrow_function" | "function_expression").then_some((object, module))
+}
+
 /// Discovers callback-scoped registrations and incomplete calls after resolving imports, bindings, mutations and escapes.
 pub(super) fn discover<'tree>(
     root: Node<'tree>,
@@ -583,14 +611,7 @@ pub(super) fn discover<'tree>(
             "ambient_declaration" => continue,
             "object" => has_object = true,
             "call_expression" => {
-                if let Some(RegistrationCallee::Property { object, .. }) = node
-                    .child_by_field_name("function")
-                    .and_then(|callee| registration_callee(callee, source))
-                {
-                    if let Some(module) = require_specifier(object, source, &file_scopes.loader) {
-                        inline.push((object, module));
-                    }
-                }
+                inline.extend(inline_registration_receiver(node, source, file_scopes));
             }
             _ => {}
         }
@@ -598,10 +619,8 @@ pub(super) fn discover<'tree>(
     }
     if !callback_framework && !has_object {
         for (call, module) in inline {
-            if !is_supported_module(module) {
-                let outcome = resolver.registration_exports(file, module)?;
-                result.record_omission(registrations, call, module, outcome.reason);
-            }
+            let outcome = resolver.registration_exports(file, module)?;
+            result.record_omission(registrations, call, module, outcome.reason);
         }
         return Ok(result);
     }

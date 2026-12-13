@@ -1004,13 +1004,18 @@ fn inline_registration_calls_report_partial_modules() {
             format!("require = fake; {call}"),
             "require('./forward');".to_owned(),
             "if (require('./forward').enabled) log();".to_owned(),
+            "require('./forward').enabled();".to_owned(),
         ] {
             check(&format!("{step} {other}"), None);
         }
         let source = format!("{step} {call}");
+        check(
+            "require('jest-cucumber').defineFeature(feature, test => test('one', steps => steps.given('ready', () => work())));",
+            None,
+        );
         check(&source, Some("Git link placeholder"));
         check(
-            &format!("{step} require('./forward')['suite']();"),
+            &format!("{step} require('./forward')['defineFeature']();"),
             Some("Git link placeholder"),
         );
         write(root, &barrel, &exports.replace("'", "\""));
@@ -1023,7 +1028,22 @@ fn inline_registration_calls_report_partial_modules() {
             None,
         );
         write(root, &barrel, "module.exports = buildSteps();");
+        for other in [
+            "enabled()",
+            "enabled('ready')",
+            "loadFeature('login.feature')",
+        ] {
+            check(&format!("{step} require('./forward').{other};"), None);
+        }
+        check(
+            &format!("{step} require('./forward').defineFeature(feature, setup);"),
+            Some("CommonJS form"),
+        );
         check(&source, Some("CommonJS form"));
+        check(
+            &format!("const options = {{}}; {source}"),
+            Some("CommonJS form"),
+        );
         write(root, &barrel, "export const invalid = ;");
         check(&source, Some("syntax errors"));
     }
