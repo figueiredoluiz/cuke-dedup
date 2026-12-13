@@ -928,7 +928,7 @@ fn is_module_exports(node: Node<'_>, source: &[u8]) -> bool {
 }
 
 /// Returns the specifier of a `require('…')` call, unwrapping transparent wrappers.
-fn require_specifier<'a>(
+pub(super) fn require_specifier<'a>(
     node: Node<'_>,
     source: &'a [u8],
     loader: &RequireBindings,

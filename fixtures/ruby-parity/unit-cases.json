@@ -6240,6 +6240,12 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "inline_registration_calls_report_partial_modules",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Inline CommonJS calls propagate partial module diagnostics. Semantic residue: none; Ruby has no CommonJS registration loader.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "feature_symlinks_verify_registration_imports",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",

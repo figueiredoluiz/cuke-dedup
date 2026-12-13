@@ -945,3 +945,106 @@ fn feature_symlinks_verify_registration_imports() {
         }
     }
 }
+
+/// Inline calls report partial registration modules without disturbing independent definitions.
+#[test]
+fn inline_registration_calls_report_partial_modules() {
+    for extension in ["js", "ts"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let barrel = format!("barrel.{extension}");
+        let steps = format!("steps.{extension}");
+        let exports = "export { defineFeature as suite, loadFeature } from 'jest-cucumber'; export { Given as plugin } from 'vitest-cucumber-plugin';";
+        write(root, "login.feature", READY_FEATURE);
+        write(root, &barrel, exports);
+        write(
+            root,
+            &format!("forward.{extension}"),
+            "export * from './barrel';",
+        );
+        init_repository(root);
+        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+        stage_link(root, &barrel);
+        let check = |source: &str, reason: Option<&str>| {
+            write(root, &steps, source);
+            let output = run_on(
+                root,
+                &[
+                    "--changed-since",
+                    "HEAD",
+                    "--reporters",
+                    "jsonl",
+                    "--fail-on-incomplete",
+                ],
+            );
+            let stderr = checked_stderr(&output, if reason.is_some() { 2 } else { 0 });
+            let report = summary(&output.stdout);
+            assert_eq!(
+                report["corpus"]["incomplete"],
+                reason.is_some(),
+                "{source}: {stderr}"
+            );
+            assert_eq!(
+                report["summary"]["definitionsAnalyzed"], 1,
+                "{source}: {stderr}"
+            );
+            assert_eq!(
+                stderr.matches("module `./forward`").count(),
+                usize::from(reason.is_some()),
+                "{stderr}"
+            );
+            if let Some(reason) = reason {
+                assert!(stderr.contains(reason), "{stderr}");
+            }
+        };
+        let call = "require('./forward').suite(require('./forward').loadFeature('login.feature'), test => test('one', steps => steps.given('candidate', () => work())));";
+        let step = "let step = Given; step('ready', () => work());";
+        for other in [
+            format!("function local(require) {{ {call} }}"),
+            format!("require = fake; {call}"),
+            "require('./forward');".to_owned(),
+            "if (require('./forward').enabled) log();".to_owned(),
+            "require('./forward').enabled();".to_owned(),
+        ] {
+            check(&format!("{step} {other}"), None);
+        }
+        let source = format!("{step} {call}");
+        check(
+            "require('jest-cucumber').defineFeature(feature, test => test('one', steps => steps.given('ready', () => work())));",
+            None,
+        );
+        check(&source, Some("Git link placeholder"));
+        check(
+            &format!("{step} require('./forward')['defineFeature']();"),
+            Some("Git link placeholder"),
+        );
+        write(root, &barrel, &exports.replace("'", "\""));
+        check(
+            "import { plugin } from './forward'; plugin('ready', () => work());",
+            None,
+        );
+        check(
+            &format!("{step} require('./forward').loadFeature('login.feature');"),
+            None,
+        );
+        write(root, &barrel, "module.exports = buildSteps();");
+        for other in [
+            "enabled()",
+            "enabled('ready')",
+            "loadFeature('login.feature')",
+        ] {
+            check(&format!("{step} require('./forward').{other};"), None);
+        }
+        check(
+            &format!("{step} require('./forward').defineFeature(feature, setup);"),
+            Some("CommonJS form"),
+        );
+        check(&source, Some("CommonJS form"));
+        check(
+            &format!("const options = {{}}; {source}"),
+            Some("CommonJS form"),
+        );
+        write(root, &barrel, "export const invalid = ;");
+        check(&source, Some("syntax errors"));
+    }
+}

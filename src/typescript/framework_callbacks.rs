@@ -8,18 +8,18 @@ use super::assertions::{
     ScopeParents,
 };
 use super::ast::{
-    call_string_argument, import_has_runtime_bindings, import_statement_module,
-    is_const_declaration, push_named_children_reverse,
+    import_has_runtime_bindings, import_statement_module, is_const_declaration,
+    push_named_children_reverse,
 };
 use super::frameworks::{
     callback_model, export, is_supported_module, registration_exports_for_module,
-    RegistrationExport, RegistrationExportKind, RegistrationExports,
+    RegistrationExport, RegistrationExportKind, RegistrationExports, REGISTRATIONS,
 };
-use super::module_resolver::RegistrationResolver;
+use super::module_resolver::{require_specifier, RegistrationResolver};
 use super::node_text;
 use super::registrations::{
-    for_each_import_binding, registration_callee, unwrap_registration_callee, ImportBinding,
-    RegistrationCallee, UnresolvedModuleReason,
+    for_each_import_binding, registration_arguments, registration_callee,
+    unwrap_registration_callee, ImportBinding, RegistrationCallee, UnresolvedModuleReason,
 };
 use crate::model::Framework;
 use anyhow::Result;
@@ -562,6 +562,34 @@ impl<'tree> Bindings<'tree, '_> {
     }
 }
 
+/// Selects potential inline registrations for diagnostics only. A renamed
+/// setup export can still be called with a positional callback.
+fn inline_registration_receiver<'tree, 'source>(
+    call: Node<'tree>,
+    source: &'source [u8],
+    scopes: &FileScopes,
+) -> Option<(Node<'tree>, &'source str)> {
+    let RegistrationCallee::Property { object, name } =
+        registration_callee(call.child_by_field_name("function")?, source)?
+    else {
+        return None;
+    };
+    let module = require_specifier(object, source, &scopes.loader)?;
+    if is_supported_module(module) {
+        return None;
+    }
+    if REGISTRATIONS.contains(&name.as_ref())
+        || matches!(
+            name.as_ref(),
+            "defineFeature" | "autoBindSteps" | "createBdd"
+        )
+    {
+        return Some((object, module));
+    }
+    let callback = unwrap_registration_callee(*registration_arguments(call)?.get(1)?)?;
+    matches!(callback.kind(), "arrow_function" | "function_expression").then_some((object, module))
+}
+
 /// Discovers callback-scoped registrations and incomplete calls after resolving imports, bindings, mutations and escapes.
 pub(super) fn discover<'tree>(
     root: Node<'tree>,
@@ -572,21 +600,31 @@ pub(super) fn discover<'tree>(
     file_scopes: &FileScopes,
 ) -> Result<FrameworkCalls> {
     let callback_framework = registrations.has_callback_framework();
-    if !callback_framework {
-        let mut pending = vec![root];
-        let mut has_object = false;
-        while let Some(node) = pending.pop() {
-            if node.kind() == "object" {
-                has_object = true;
-                break;
-            }
-            push_named_children_reverse(node, &mut pending);
-        }
-        if !has_object {
-            return Ok(FrameworkCalls::default());
-        }
-    }
     let mut result = FrameworkCalls::default();
+    // Collect only called receivers. Resolving a side effect or an arbitrary
+    // property read here would turn unrelated links into missing registrations.
+    let mut inline = Vec::new();
+    let mut has_object = false;
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        match node.kind() {
+            "ambient_declaration" => continue,
+            "object" => has_object = true,
+            "call_expression" => {
+                inline.extend(inline_registration_receiver(node, source, file_scopes));
+            }
+            _ => {}
+        }
+        push_named_children_reverse(node, &mut pending);
+    }
+    if !callback_framework && !has_object {
+        for (call, module) in inline {
+            let outcome = resolver.registration_exports(file, module)?;
+            result.record_omission(registrations, call, module, outcome.reason);
+        }
+        return Ok(result);
+    }
+    let inline: BTreeSet<_> = inline.into_iter().map(|(call, _)| call.id()).collect();
     let mut bindings = Bindings {
         root: root.id(),
         source,
@@ -672,31 +710,26 @@ pub(super) fn discover<'tree>(
                 });
             }
             "call_expression" => {
-                if node
-                    .child_by_field_name("function")
-                    .is_some_and(|node| node_text(node, source) == "require")
-                {
-                    if let Some(module) = call_string_argument(node, source) {
-                        let exports = if is_supported_module(module) {
-                            registration_exports_for_module(module)
-                        } else {
-                            let outcome = resolver.registration_exports(file, module)?;
-                            if outcome.omitted_link && file_scopes.loader.available(node) {
-                                result.record_omission(registrations, node, module, outcome.reason);
-                            }
-                            outcome
-                                .resolution
-                                .map(|value| value.exports)
-                                .unwrap_or_default()
-                        };
-                        if exports
-                            .values()
-                            .any(|export| supports_commonjs(export.framework))
-                        {
-                            bindings
-                                .requires
-                                .insert(node.id(), Value::Namespace(exports));
+                if let Some(module) = require_specifier(node, source, &file_scopes.loader) {
+                    let exports = if is_supported_module(module) {
+                        registration_exports_for_module(module)
+                    } else {
+                        let outcome = resolver.registration_exports(file, module)?;
+                        if outcome.omitted_link || inline.contains(&node.id()) {
+                            result.record_omission(registrations, node, module, outcome.reason);
                         }
+                        outcome
+                            .resolution
+                            .map(|value| value.exports)
+                            .unwrap_or_default()
+                    };
+                    if exports
+                        .values()
+                        .any(|export| supports_commonjs(export.framework))
+                    {
+                        bindings
+                            .requires
+                            .insert(node.id(), Value::Namespace(exports));
                     }
                 }
             }
