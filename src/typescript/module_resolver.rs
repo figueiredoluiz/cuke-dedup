@@ -33,6 +33,8 @@ struct ExportFacts {
     /// `(local, exported)` pairs, resolved against local registrations once the walk ends.
     direct_export_names: Vec<(String, String)>,
     reexports: Vec<Reexport>,
+    /// Index of the direct forward, if the final whole-object assignment shares its source.
+    forward: Option<usize>,
     /// Set when a CommonJS `module.exports`/`exports.x` assignment uses a form the analyzer cannot
     /// turn into an export, so the file resolves to *fewer* registrations than it really has. The
     /// caller reports the file incomplete rather than treating the partial result as authoritative.
@@ -53,6 +55,7 @@ enum ModuleFacts {
     GitPlaceholder,
     Parsed {
         reexports: Vec<Reexport>,
+        forward: Option<usize>,
         direct_exports: RegistrationExports,
         framework: Framework,
         /// A CommonJS export assignment used a form the analyzer does not model, so the resolved
@@ -126,6 +129,7 @@ impl DepthCutoff {
 
 #[derive(Clone, Debug)]
 struct ResolvedExports {
+    object_path: Option<PathBuf>,
     exports: Option<RegistrationExports>,
     framework: Framework,
     cacheable: bool,
@@ -138,6 +142,7 @@ impl ResolvedExports {
     /// Empty result for an unresolved module with no known limitation.
     fn empty() -> Self {
         Self {
+            object_path: None,
             exports: None,
             framework: Framework::UNKNOWN,
             cacheable: true,
@@ -177,6 +182,7 @@ impl ResolvedExports {
 #[derive(Debug)]
 pub(super) struct RegistrationResolution {
     pub(super) module_path: Option<PathBuf>,
+    pub(super) object_path: Option<PathBuf>,
     pub(super) exports: RegistrationExports,
     pub(super) framework: Framework,
 }
@@ -236,6 +242,7 @@ impl RegistrationResolver {
             Ok(RegistrationOutcome {
                 resolution: resolved.exports.map(|exports| RegistrationResolution {
                     module_path: Some(path),
+                    object_path: resolved.object_path,
                     exports,
                     framework: resolved.framework,
                 }),
@@ -342,6 +349,7 @@ fn resolve_active_exports(
     };
     let ModuleFacts::Parsed {
         reexports,
+        forward,
         direct_exports: mut exports,
         mut framework,
         exports_incomplete: mut unmodeled_commonjs,
@@ -355,8 +363,12 @@ fn resolve_active_exports(
     let mut cacheable = true;
     let mut omitted_link = false;
     let mut depth_cutoff = None;
-    for reexport in reexports {
+    let mut object_path = Some(path.to_owned());
+    for (index, reexport) in reexports.into_iter().enumerate() {
         let (available, available_framework) = if is_supported_module(&reexport.module) {
+            if forward == Some(index) {
+                object_path = Some(PathBuf::from(&reexport.module));
+            }
             (
                 registration_exports_for_module(&reexport.module),
                 framework_for_module(&reexport.module),
@@ -364,6 +376,9 @@ fn resolve_active_exports(
         } else {
             let resolved =
                 resolve_exports(path, &reexport.module, boundary, project, state, depth + 1)?;
+            if forward == Some(index) {
+                object_path = resolved.object_path.or(object_path);
+            }
             cacheable &= resolved.cacheable;
             unmodeled_commonjs |= resolved.unmodeled_commonjs;
             omitted_link |= resolved.omitted_link;
@@ -383,6 +398,7 @@ fn resolve_active_exports(
         }
     }
     Ok(ResolvedExports {
+        object_path,
         exports: Some(exports),
         framework,
         cacheable,
@@ -588,6 +604,7 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
     let ExportFacts {
         direct_export_names,
         mut reexports,
+        forward,
         incomplete: mut exports_incomplete,
     } = facts;
     for (local, exported) in direct_export_names {
@@ -613,6 +630,7 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
         });
     ModuleFacts::Parsed {
         reexports,
+        forward,
         direct_exports,
         framework,
         exports_incomplete,
@@ -651,6 +669,7 @@ fn collect_commonjs_export_assignment<'a>(
     let right = node.child_by_field_name("right");
     match (target, right) {
         (Some(CommonjsExportTarget::All), Some(right)) => {
+            facts.forward = None;
             collect_commonjs_object_exports(right, source, scope, facts);
         }
         // A bracket export names something the analyzer cannot resolve; fail closed.
@@ -694,6 +713,7 @@ fn collect_commonjs_object_exports<'a>(
     let right = match scope.classify(right, source) {
         // `module.exports = require('./a')`, directly or through a `const`.
         ExportValue::Module(module) => {
+            facts.forward = Some(facts.reexports.len());
             facts.reexports.push(Reexport {
                 module: module.to_owned(),
                 specifiers: Vec::new(),
@@ -928,7 +948,7 @@ fn is_module_exports(node: Node<'_>, source: &[u8]) -> bool {
 }
 
 /// Returns the specifier of a `require('…')` call, unwrapping transparent wrappers.
-fn require_specifier<'a>(
+pub(super) fn require_specifier<'a>(
     node: Node<'_>,
     source: &'a [u8],
     loader: &RequireBindings,

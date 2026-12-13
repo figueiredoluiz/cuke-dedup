@@ -945,3 +945,179 @@ fn feature_symlinks_verify_registration_imports() {
         }
     }
 }
+
+/// Inline-only CommonJS callbacks depend on the actual exports of their local module.
+#[test]
+fn inline_jest_callbacks_follow_live_registration_exports() {
+    let suite = r#"
+        require('./forward').suite(require('./forward').loadFeature('login.feature'), test =>
+            test('one', steps => {
+                steps.given('first', () => { start(); finish(); });
+                steps.given('second', () => { start(); finish(); });
+            })
+        );
+    "#;
+    for extension in ["js", "ts"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let barrel = format!("barrel.{extension}");
+        let steps = format!("steps.{extension}");
+        let exports = "export { defineFeature as suite, loadFeature } from 'jest-cucumber';";
+        write(root, "login.feature", READY_FEATURE);
+        write(root, &barrel, exports);
+        write(
+            root,
+            &format!("forward.{extension}"),
+            "export * from './barrel';",
+        );
+        init_repository(root);
+        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+        stage_link(root, &barrel);
+        let check = |source: &str, changed: bool, definitions: usize, omitted: bool| {
+            write(root, &steps, source);
+            let mut args = vec!["--reporters", "jsonl", "--fail-on-incomplete"];
+            if changed {
+                args.extend(["--changed-since", "HEAD"]);
+            }
+            let result = run_on(root, &args);
+            let expected = if omitted {
+                2
+            } else {
+                i32::from(definitions == 2)
+            };
+            let stderr = checked_stderr(&result, expected);
+            let report = summary(&result.stdout);
+            assert_eq!(
+                report["corpus"]["incomplete"], omitted,
+                "{source}: {stderr}"
+            );
+            assert_eq!(
+                stderr.matches("Git link placeholder").count(),
+                usize::from(omitted),
+                "{stderr}"
+            );
+            let counts = &report["summary"];
+            assert_eq!(
+                counts["definitionsAnalyzed"], definitions,
+                "{source}: {stderr}"
+            );
+            assert_eq!(
+                counts["byRule"]["duplicate-handler"] == 1,
+                definitions == 2,
+                "{counts}"
+            );
+        };
+        let shadowed = format!("function local(require) {{ {suite} }}");
+        check(&shadowed, true, 0, false);
+        check(&format!("require = fake; {suite}"), true, 0, false);
+        check("require('./forward');", true, 0, false);
+        check(suite, false, 2, false);
+        check(suite, true, 0, true);
+        check("if (require('./forward').enabled) log();", true, 0, false);
+        write(root, &barrel, &exports.replace("'", "\""));
+        check(suite, true, 2, false);
+        check("let step = Given; step('ready', () => work()); require('./forward').loadFeature('login.feature');", true, 1, false);
+        for mutation in [
+            "require('./forward').suite = () => {};",
+            "delete require('././forward')['suite'];",
+            "const alias = require('./forward'); alias.suite = fake;",
+            "unknown(require('./forward'));",
+            "({ value: require('./forward').suite } = source);",
+        ] {
+            write(root, &steps, &format!("{mutation} {suite}"));
+            let (report, stderr) = changed_report(root);
+            assert_eq!(
+                report["summary"]["definitionsAnalyzed"], 0,
+                "{mutation}: {stderr}"
+            );
+            assert_eq!(report["corpus"]["incomplete"], true, "{mutation}: {stderr}");
+        }
+        let direct = suite.replace("./forward", "./barrel");
+        check(
+            &format!("let jc = require('./barrel'); jc = {{}}; {direct}"),
+            true,
+            2,
+            false,
+        );
+        check(
+            &format!("let fn = require('./barrel').suite; fn = fake; {direct}"),
+            true,
+            2,
+            false,
+        );
+        let forward = format!("forward.{extension}");
+        let replace = format!("require('./forward').suite = fake; {direct}");
+        write(root, &forward, "module.exports = require('./barrel');");
+        write(root, &steps, &replace);
+        let (report, stderr) = changed_report(root);
+        assert_eq!(report["summary"]["definitionsAnalyzed"], 0, "{stderr}");
+        assert_eq!(report["corpus"]["incomplete"], true, "{stderr}");
+        write(
+            root,
+            &forward,
+            "module.exports = { ...require('./barrel') };",
+        );
+        check(&replace, true, 2, false);
+        write(root, &forward, "module.exports = require('jest-cucumber');");
+        let package = suite
+            .replace("./forward", "jest-cucumber")
+            .replace(".suite", ".defineFeature");
+        write(
+            root,
+            &steps,
+            &format!("require('./forward').defineFeature = fake; {package}"),
+        );
+        let (report, stderr) = changed_report(root);
+        assert_eq!(report["summary"]["definitionsAnalyzed"], 0, "{stderr}");
+        assert_eq!(report["corpus"]["incomplete"], true, "{stderr}");
+        write(root, &forward, "module.exports = require('jest-cucumber'); module.exports = { ...require('jest-cucumber') };");
+        check(
+            &format!("require('./forward').defineFeature = fake; {package}"),
+            true,
+            2,
+            false,
+        );
+        write(root, "empty.json", "{}");
+        write(root, &forward, "module.exports = require('./empty.json'); Object.assign(module.exports, require('jest-cucumber'));");
+        // The wrapper passes a framework namespace to Object.assign. Its own
+        // diagnostic must not suppress the consumer's two proven registrations.
+        write(root, &steps, &suite.replace(".suite", ".defineFeature"));
+        let output = run_on(root, &["--reporters", "jsonl", "--fail-on-incomplete"]);
+        let stderr = checked_stderr(&output, 2);
+        assert!(
+            stderr.contains(&forward) && !stderr.contains(&steps),
+            "{stderr}"
+        );
+        let report = summary(&output.stdout);
+        assert_eq!(report["corpus"]["incomplete"], true, "{stderr}");
+        assert_eq!(report["summary"]["definitionsAnalyzed"], 2, "{stderr}");
+        assert_eq!(
+            report["summary"]["byRule"]["duplicate-handler"], 1,
+            "{stderr}"
+        );
+        write(root, &forward, "export * from './barrel';");
+        check(&suite.replace(".suite", "['suite']"), true, 2, false);
+        check(&format!("const options = {{}}; {suite}"), true, 2, false);
+        write(
+            root,
+            &barrel,
+            &format!("{exports} export {{ Given as plugin }} from 'vitest-cucumber-plugin';"),
+        );
+        check(suite, true, 2, false);
+        write(
+            root,
+            &steps,
+            "require('./forward').plugin('other', () => work());",
+        );
+        let (report, stderr) = changed_report(root);
+        assert_eq!(report["summary"]["definitionsAnalyzed"], 0, "{stderr}");
+        assert_eq!(report["corpus"]["incomplete"], true, "{stderr}");
+        check(&shadowed, true, 0, false);
+        write(
+            root,
+            &barrel,
+            "export const suite = fake, loadFeature = fake;",
+        );
+        check(suite, true, 0, false);
+    }
+}

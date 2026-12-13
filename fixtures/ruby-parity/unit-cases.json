@@ -6240,6 +6240,12 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "inline_jest_callbacks_follow_live_registration_exports",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: CommonJS member calls on Jest-Cucumber re-exports introduce positional callback bindings. Semantic residue: none; Ruby has no CommonJS loader or Jest-Cucumber callback model.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "feature_symlinks_verify_registration_imports",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
