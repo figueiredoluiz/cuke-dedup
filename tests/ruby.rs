@@ -210,6 +210,234 @@ fn ruby_local_mixins_require_proven_load_order() {
     }
 }
 
+/// Cucumber can load helpers independently even when the analyzer selects only the step file.
+#[test]
+fn ruby_local_mixins_respect_default_runner_entries() {
+    let entry = "features/step_definitions/steps.rb";
+    let declaration = "module LocalHelper; end\n";
+    let mixin = "class Receiver; include LocalHelper; end\n";
+    let registrations = "Given('same') { first() }\nThen('same') { second() }\n";
+    for (helper, trusted) in [
+        ("features/support/mixins", false),
+        ("features/nested/support/env", false),
+        ("features/early", false),
+        ("features/support/.helper", true),
+        ("features/.hidden/helper", true),
+        ("vendor/gems/.hidden/cucumber/helper", true),
+        ("vendor/gems/example/cucumber/support/mixins", false),
+        ("vendor/plugins/example/cucumber/support/mixins", false),
+        ("lib/features/support/mixins", true),
+        ("vendor/gems/example/lib/mixins", true),
+        ("lib/mixins", true),
+    ] {
+        let steps = format!("{declaration}require_relative '../../{helper}'\n{registrations}");
+        let project = ruby_project(&[(entry, &steps), (&format!("{helper}.rb"), mixin)]);
+        let (exit, rows, stderr) =
+            ruby_jsonl(ruby_cli(project.path(), entry), &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, &rows, &stderr, trusted, helper);
+    }
+
+    let steps = format!("require_relative '../support/mixins'\n{registrations}");
+    for (load, trusted) in [
+        ("require_relative '../../lib/local_helper'", true),
+        ("require_relative '../../lib/missing'", false),
+        ("require_relative '../step_definitions/steps'", false),
+    ] {
+        let project = ruby_project(&[
+            (entry, &steps),
+            ("features/support/mixins.rb", &format!("{load}\n{mixin}")),
+            ("lib/local_helper.rb", declaration),
+        ]);
+        let (exit, rows, stderr) =
+            ruby_jsonl(ruby_cli(project.path(), entry), &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, &rows, &stderr, trusted, load);
+    }
+}
+
+/// Cucumber expands vendor package names a second time when it globs the package's sources.
+#[cfg(unix)]
+#[test]
+fn ruby_local_mixins_refuse_ambiguous_vendor_globs() {
+    let entry = "features/step_definitions/steps.rb";
+    let steps = "module LocalHelper; end\nrequire_relative '../../vendor/gems/acme/internal/cucumber/support/env.rb'\nGiven('same') { first() }\nThen('same') { second() }\n";
+    let project = ruby_project(&[
+        (entry, steps),
+        (
+            "vendor/gems/acme/internal/cucumber/support/env.rb",
+            "class Receiver; include LocalHelper; end\n",
+        ),
+    ]);
+    let package = project.path().join(r"vendor/gems/acme\internal");
+    fs::create_dir_all(&package).unwrap();
+    for (name, trusted) in [("other", true), ("cucumber", false)] {
+        fs::write(package.join(name), "").unwrap();
+        let (exit, rows, stderr) =
+            ruby_jsonl(ruby_cli(project.path(), entry), &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, &rows, &stderr, trusted, name);
+    }
+    fs::remove_file(package.join("cucumber")).unwrap();
+    for (package, trusted) in [("ordinary+1", true), ("**", false)] {
+        fs::create_dir_all(
+            project
+                .path()
+                .join("vendor/gems")
+                .join(package)
+                .join("cucumber"),
+        )
+        .unwrap();
+        let (exit, rows, stderr) =
+            ruby_jsonl(ruby_cli(project.path(), entry), &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, &rows, &stderr, trusted, package);
+    }
+}
+
+/// A runner-visible link can load a helper before a caller uses either spelling.
+#[cfg(unix)]
+#[test]
+fn ruby_local_mixins_check_runner_links_by_target() {
+    let entry = "features/step_definitions/steps.rb";
+    for (alias, request, trusted) in [
+        ("features/support/env.rb", "../support/env", false),
+        ("features/support/env.rb", "../support/env.rb", false),
+        ("features/support/env.rb", "../../lib/helper", false),
+        (
+            "vendor/gems/x/cucumber/support/env.rb",
+            "../../lib/helper",
+            false,
+        ),
+        ("lib/alias.rb", "../../lib/alias", true),
+    ] {
+        let steps = format!("module LocalHelper; end\nrequire_relative '{request}'\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+        let project = ruby_project(&[
+            (entry, &steps),
+            (
+                "lib/helper.rb",
+                "class Receiver; include LocalHelper; end\n",
+            ),
+        ]);
+        let link = project.path().join(alias);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(project.path().join("lib/helper.rb"), link).unwrap();
+        let (exit, rows, stderr) =
+            ruby_jsonl(ruby_cli(project.path(), entry), &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, &rows, &stderr, trusted, &steps);
+    }
+}
+
+/// A second directory entry for the very same file can precede the caller.
+#[test]
+fn ruby_local_mixins_check_runner_hard_links() {
+    let entry = "features/step_definitions/steps.rb";
+    let steps = "module LocalHelper; end\nrequire_relative '../../lib/helper'\nGiven('same') { first() }\nThen('same') { second() }\n";
+    for (alias, trusted) in [("features/support", false), ("other/support", true)] {
+        let project = ruby_project(&[
+            (entry, steps),
+            (
+                "lib/helper.rb",
+                "class Receiver; include LocalHelper; end\n",
+            ),
+        ]);
+        let dir = project.path().join(alias);
+        fs::create_dir_all(&dir).unwrap();
+        fs::hard_link(project.path().join("lib/helper.rb"), dir.join("env.rb")).unwrap();
+        let (exit, rows, stderr) =
+            ruby_jsonl(ruby_cli(project.path(), entry), &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, &rows, &stderr, trusted, alias);
+    }
+}
+
+/// Alias combinations are visible only when Cucumber's default glob reaches the Ruby file.
+#[cfg(unix)]
+#[test]
+fn ruby_local_mixins_follow_runner_glob_visibility() {
+    use std::os::unix::fs::symlink;
+    let entry = "features/step_definitions/steps.rb";
+    for (alias, helper, request, trusted) in [
+        (
+            "vendor/gems/x",
+            "lib/cucumber/support/env.rb",
+            "lib/cucumber/support/env.rb",
+            false,
+        ),
+        (
+            "vendor/gems/x/cucumber",
+            "lib/cucumber/support/env.rb",
+            "vendor/gems/x/cucumber/support/env",
+            false,
+        ),
+        (
+            "features/support/lib",
+            "lib/helper.rb",
+            "features/support/lib/helper",
+            true,
+        ),
+        (
+            "lib/helper.rb",
+            "features/support/helper.txt",
+            "lib/helper",
+            true,
+        ),
+        (
+            "vendor/gems/x/cucumber",
+            "lib/helper.rb",
+            "lib/helper",
+            false,
+        ),
+    ] {
+        let steps = format!("module LocalHelper; end\nrequire_relative '../../{request}'\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+        let project = ruby_project(&[
+            (entry, &steps),
+            (helper, "class Receiver; include LocalHelper; end\n"),
+        ]);
+        let root = project.path().canonicalize().unwrap();
+        let link = root.join(alias);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let target = match alias {
+            "lib/helper.rb" => helper,
+            "vendor/gems/x/cucumber" => "lib/cucumber",
+            _ => "lib",
+        };
+        if target == "lib/cucumber" && helper == "lib/helper.rb" {
+            fs::create_dir_all(root.join("lib/cucumber/support")).unwrap();
+            symlink("../../helper.rb", root.join("lib/cucumber/support/env.rb")).unwrap();
+        }
+        symlink(root.join(target), link).unwrap();
+        let (exit, rows, stderr) = ruby_jsonl(ruby_cli(&root, entry), &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, &rows, &stderr, trusted, alias);
+    }
+}
+
+/// Directory identity decides whether an alternate spelling is independently loaded.
+#[test]
+fn ruby_local_mixins_preserve_distinct_directory_names() {
+    let entry = "features/step_definitions/steps.rb";
+    for (actual, default) in [
+        ("Features", "features"),
+        (
+            "vendor/gems/example/Cucumber",
+            "vendor/gems/example/cucumber",
+        ),
+    ] {
+        let steps = format!("module LocalHelper; end\nrequire_relative '../../{actual}/support/mixins'\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+        let project = ruby_project(&[
+            (entry, &steps),
+            (
+                &format!("{actual}/support/mixins.rb"),
+                "class Receiver; include LocalHelper; end\n",
+            ),
+        ]);
+        fs::create_dir_all(project.path().join(default)).unwrap();
+        let distinct = !project
+            .path()
+            .join(default)
+            .join("support/mixins.rb")
+            .exists();
+        let (exit, rows, stderr) =
+            ruby_jsonl(ruby_cli(project.path(), entry), &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, &rows, &stderr, distinct, &steps);
+    }
+}
+
 /// Previously included or prepended modules can shadow a subsequent bare operand.
 #[test]
 fn ruby_local_mixins_account_for_inherited_constants() {

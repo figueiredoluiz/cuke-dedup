@@ -50,6 +50,73 @@ fn outcome(files: &DiscoveredFiles) -> (Vec<usize>, Vec<(usize, String)>) {
     (edges, gaps)
 }
 
+/// The order proof shares a visit limit across roots and never returns partial evidence.
+#[test]
+fn runner_entry_limit_spans_all_default_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical_platform_path(dir.path()).unwrap();
+    for name in ["features/helper.rb", "vendor/plugins/x/cucumber/helper.rb"] {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    // One feature file, one plugin package and its helper.
+    for limit in 0..3 {
+        assert!(runner_entries(&root, None, limit).is_err());
+    }
+    assert_eq!(runner_entries(&root, None, 3).unwrap().len(), 2);
+}
+
+/// A named child lookup does not need permission to enumerate the package.
+#[cfg(windows)]
+#[test]
+fn runner_entries_probe_unlistable_package_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical_platform_path(dir.path()).unwrap();
+    let package = root.join("vendor/gems/acme[dev]");
+    std::fs::create_dir_all(&package).unwrap();
+    let acl = |args: [&str; 2]| {
+        assert!(std::process::Command::new("icacls.exe")
+            .arg(&package)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    let child = package.join("cucumber");
+    for present in [false, true] {
+        if present {
+            std::fs::write(&child, "").unwrap();
+        }
+        // Deny listing, traversal or both on the package alone. Named access depends on the host.
+        for deny in ["*S-1-1-0:(RD)", "*S-1-1-0:(X)", "*S-1-1-0:(RD,X)"] {
+            acl(["/deny", deny]);
+            let named = child.symlink_metadata();
+            let result = runner_entries(&root, None, 1);
+            acl(["/remove:d", "*S-1-1-0"]);
+            if named.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                assert!(!present);
+                assert!(result.unwrap().is_empty());
+            } else {
+                assert!(result.is_err(), "{deny}, present={present}");
+            }
+        }
+    }
+}
+
+/// Exhaustion can only withdraw inherited evidence, never drop the dependency itself.
+#[test]
+fn runner_directory_depth_withholds_caller_inheritance() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical_platform_path(dir.path()).unwrap();
+    std::fs::write(root.join("entry.rb"), "require_relative 'helper'").unwrap();
+    std::fs::write(root.join("helper.rb"), "module Helper; end").unwrap();
+    std::fs::create_dir_all(root.join("features").join("a/".repeat(64))).unwrap();
+    let files = resolve_with(&root, &["entry.rb"], (1, usize::MAX));
+    assert_eq!(files.definitions.len(), 2);
+    assert!(!files.dependencies[0].dependency_only);
+}
+
 /// Accepts the reference and its descendants and refuses siblings and ancestors by path component.
 #[test]
 fn historical_load_path_stays_inside_the_reference_checkout() {
