@@ -397,17 +397,22 @@ fn feature_symlinks_standalone_routing_uses_surviving_features() {
     }
 }
 
-/// Strict feature validation applies to the proven conventional suite independently.
-#[test]
-fn feature_symlinks_require_features_in_each_mixed_suite() {
-    let Some(dir) = fixture() else { return };
-    let root = dir.path();
+/// Provides a complete framework suite alongside the conventional Ruby fixtures.
+fn write_framework_suite(root: &std::path::Path) {
     write(root, "e2e/control.feature", READY_FEATURE);
     write(
         root,
         "steps.js",
         "import { Given } from '@cucumber/cucumber'; Given('ready', () => work());",
     );
+}
+
+/// Strict feature validation applies to the proven conventional suite independently.
+#[test]
+fn feature_symlinks_require_features_in_each_mixed_suite() {
+    let Some(dir) = fixture() else { return };
+    let root = dir.path();
+    write_framework_suite(root);
     write(
         root,
         "features/steps.rb",
@@ -656,6 +661,12 @@ fn feature_symlinks_compare_only_selected_placeholders() {
     );
 }
 
+/// Runs a changed-file comparison and returns its summary and diagnostics.
+fn changed_report(root: &std::path::Path) -> (Value, String) {
+    let result = run_on(root, &["--changed-since", "HEAD", "--reporters", "jsonl"]);
+    (summary(&result.stdout), checked_stderr(&result, 0))
+}
+
 /// Native case-only renames preserve the placeholder, while distinct spellings stay independent.
 #[test]
 fn feature_symlinks_comparison_respects_native_placeholder_spelling() {
@@ -669,9 +680,7 @@ fn feature_symlinks_comparison_respects_native_placeholder_spelling() {
     let alternate_exists = root.join("Login.feature").exists();
     std::fs::rename(root.join("login.feature"), root.join("rename-temp")).unwrap();
     std::fs::rename(root.join("rename-temp"), root.join("Login.feature")).unwrap();
-    let output = run_on(root, &["--changed-since", "HEAD", "--reporters", "jsonl"]);
-    let stderr = checked_stderr(&output, 0);
-    let report = summary(&output.stdout);
+    let (report, stderr) = changed_report(root);
     assert_eq!(
         report["summary"]["featureStepsAnalyzed"],
         if alternate_exists { 1 } else { 2 },
@@ -685,13 +694,8 @@ fn feature_symlinks_comparison_respects_native_placeholder_spelling() {
     );
     if !alternate_exists {
         std::fs::hard_link(root.join("Login.feature"), root.join("login.feature")).unwrap();
-        let output = run_on(root, &["--changed-since", "HEAD", "--reporters", "jsonl"]);
-        let stderr = checked_stderr(&output, 0);
-        assert_eq!(
-            summary(&output.stdout)["summary"]["featureStepsAnalyzed"],
-            2,
-            "{stderr}"
-        );
+        let (report, stderr) = changed_report(root);
+        assert_eq!(report["summary"]["featureStepsAnalyzed"], 2, "{stderr}");
         assert!(stderr.contains("including login.feature"), "{stderr}");
     }
 }
@@ -701,12 +705,7 @@ fn feature_symlinks_comparison_respects_native_placeholder_spelling() {
 fn feature_symlinks_diagnose_mixed_comparisons() {
     let Some(dir) = fixture() else { return };
     let root = dir.path();
-    write(root, "e2e/control.feature", READY_FEATURE);
-    write(
-        root,
-        "steps.js",
-        "import { Given } from '@cucumber/cucumber'; Given('ready', () => work());",
-    );
+    write_framework_suite(root);
     write(root, "features/steps.rb", "Given('ready') { work }");
     write(root, "shared/source", READY_FEATURE);
     write(
@@ -750,6 +749,15 @@ fn feature_symlinks_diagnose_mixed_comparisons() {
             "{stderr}"
         );
     }
+
+    // A placeholder alone cannot activate the Ruby suite or transfer its omissions.
+    std::fs::remove_file(root.join("features/new.rb")).unwrap();
+    fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+    stage_link(root, "features/steps.rb");
+    let (report, stderr) = changed_report(root);
+    assert_eq!(report["summary"]["definitionsAnalyzed"], 1, "{stderr}");
+    assert_eq!(report["summary"]["featureStepsAnalyzed"], 1, "{stderr}");
+    assert_eq!(report["corpus"]["incomplete"], false, "{stderr}");
 }
 
 /// The index describes the staged kind. Live bytes distinguish a placeholder from a replacement.
@@ -771,9 +779,7 @@ fn feature_symlinks_check_live_bytes_in_each_index_layout() {
             (&format!("{READY_FEATURE}\n"), false),
         ] {
             write(root, "alias.feature", content);
-            let output = run_on(root, &["--changed-since", "HEAD", "--reporters", "jsonl"]);
-            let stderr = checked_stderr(&output, 0);
-            let report = summary(&output.stdout);
+            let (report, stderr) = changed_report(root);
             assert_eq!(
                 report["summary"]["featureStepsAnalyzed"],
                 if omitted { 1 } else { 2 },
@@ -876,9 +882,16 @@ fn feature_symlinks_verify_registration_imports() {
         let inline = name == "defineFeature";
         if inline {
             write(root, "steps.ts", "import { defineFeature } from 'jest-cucumber';\nfunction local(require) { require('./forward'); }\n");
-            let result = run_on(root, &["--changed-since", "HEAD", "--reporters", "jsonl"]);
-            let stderr = checked_stderr(&result, 0);
+            let (_, stderr) = changed_report(root);
             assert!(!stderr.contains("Git link placeholder"), "{stderr}");
+            write(root, "steps.ts", "import { loadFeature } from 'jest-cucumber';\nimport { Given } from './forward';\nrequire('./forward');\n");
+            let (report, stderr) = changed_report(root);
+            assert_eq!(report["corpus"]["incomplete"], true, "{stderr}");
+            assert_eq!(
+                stderr.matches("Git link placeholder").count(),
+                1,
+                "{stderr}"
+            );
         }
         let source = if inline {
             "import { loadFeature } from 'jest-cucumber';\nrequire('./forward').defineFeature(feature, test => test('one', ({ given }) => { given('ready', () => work()); }));\n".to_owned()

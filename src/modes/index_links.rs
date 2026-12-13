@@ -9,6 +9,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
+#[cfg(all(test, unix))]
+mod tests;
+
 /// Index metadata is shared by the walk, conventional selection and dependency discovery.
 #[derive(Debug)]
 pub(crate) struct IndexLinks {

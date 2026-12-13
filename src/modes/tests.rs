@@ -650,6 +650,23 @@ fn changed_files_bound_index_snapshot_bytes() {
     }
 }
 
+/// Stages a fixture file as a text link and snapshots the index before live edits.
+pub(crate) fn indexed_link(root: &Path, name: &str) -> (ChangedGit, String) {
+    initialize_repository(root);
+    let git = |args: &[&str]| {
+        checked_git_output(fixture_git().current_dir(root).args(args), "fixture").unwrap()
+    };
+    git(&["config", "core.symlinks", "false"]);
+    let output = git(&["hash-object", "-w", name]);
+    let oid = std::str::from_utf8(&output).unwrap().trim();
+    git(&[
+        "update-index",
+        "--cacheinfo",
+        &format!("120000,{oid},{name}"),
+    ]);
+    (ChangedGit::new(root).unwrap(), oid.to_owned())
+}
+
 /// Link checks use the original private index and charge only equal-length comparisons.
 #[test]
 fn changed_files_bound_placeholder_verification() {
@@ -657,21 +674,15 @@ fn changed_files_bound_placeholder_verification() {
     let root = canonical_platform_path(dir.path()).unwrap();
     let path = root.join("link.feature");
     fs::write(&path, "abc").unwrap();
-    initialize_repository(&root);
-    let git = |args: &[&str]| {
-        checked_git_output(fixture_git().current_dir(&root).args(args), "fixture").unwrap()
-    };
-    git(&["config", "core.symlinks", "false"]);
-    let output = git(&["hash-object", "-w", "link.feature"]);
-    let oid = std::str::from_utf8(&output).unwrap().trim();
-    git(&[
-        "update-index",
-        "--cacheinfo",
-        &format!("120000,{oid},link.feature"),
-    ]);
-    let view = ChangedGit::new(&root).unwrap();
+    let (view, oid) = indexed_link(&root, "link.feature");
     assert!(view.changed_files(&root, "HEAD").unwrap().contains(&path));
-    git(&["update-index", "--force-remove", "link.feature"]);
+    checked_git_output(
+        fixture_git()
+            .current_dir(&root)
+            .args(["update-index", "--force-remove", "link.feature"]),
+        "remove live index entry",
+    )
+    .unwrap();
     let size = format!("120000 {oid} 0\tlink.feature\0").len();
     let error = IndexLinks::with_limits(&view, size - 1, 3).unwrap_err();
     assert!(error.to_string().contains("index links exceed"), "{error}");

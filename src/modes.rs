@@ -1403,3 +1403,6 @@ fn count_added(previous: &BTreeMap<String, usize>, current: &BTreeMap<String, us
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::indexed_link;

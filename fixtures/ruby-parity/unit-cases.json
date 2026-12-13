@@ -3254,6 +3254,31 @@
         }
       ]
     },
+    "src/modes/index_links/tests.rs": {
+      "tests": [
+        {
+          "name": "folded_lookup_checks_live_files_before_accepting_aliases",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git link verification compares live file identity and content before language selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "folded_lookup_checks_native_entry_identity",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Filesystem alias work limits and directory checks precede language selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "reject_invalid_link_listings_and_short_batch_records",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "All adapters use the same Git listing and batch framing checks.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/modes/tests.rs": {
       "tests": [
         {

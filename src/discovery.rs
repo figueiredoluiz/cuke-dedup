@@ -322,12 +322,19 @@ fn discover_within_case_policy(
                     break;
                 }
             }
-            // A provisional match alone cannot authorize reading the file.
+            // An indexed link can be a live replacement. Defer its ownership decision
+            // until conventional selection permits comparing the file with Git.
             if case_alias
-                && !config
+                && !symlink
+                && config
                     .index_links
                     .as_ref()
                     .is_some_and(|links| links.contains(entry.path()))
+                && candidate.observe_feature(entry.path(), true)
+            {
+                continue;
+            }
+            if case_alias
                 && (!symlink || files.feature_links.usable_case_alias(config, entry.path()))
             {
                 candidate.withhold_framework_ownership();
@@ -337,7 +344,7 @@ fn discover_within_case_policy(
                 candidate.observe_link(config, entry.path(), &mut files.feature_links)?;
                 continue;
             }
-            if candidate.observe_feature(entry.path()) {
+            if candidate.observe_feature(entry.path(), false) {
                 continue;
             }
         }
