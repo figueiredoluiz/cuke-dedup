@@ -19,7 +19,7 @@ use super::module_resolver::RegistrationResolver;
 use super::node_text;
 use super::registrations::{
     for_each_import_binding, registration_callee, unwrap_registration_callee, ImportBinding,
-    RegistrationCallee,
+    RegistrationCallee, UnresolvedModuleReason,
 };
 use crate::model::Framework;
 use anyhow::Result;
@@ -32,6 +32,7 @@ type Registration = (String, String, Framework);
 
 #[derive(Default)]
 pub(super) struct FrameworkCalls {
+    pub(super) omitted_requires: BTreeMap<String, UnresolvedModuleReason>,
     registrations: BTreeMap<usize, Registration>,
     pub(super) handled: BTreeSet<usize>,
     pub(super) incomplete: BTreeSet<usize>,
@@ -39,6 +40,29 @@ pub(super) struct FrameworkCalls {
 }
 
 impl FrameworkCalls {
+    /// Inline requires have no import binding to carry a partial module's warning.
+    fn record_omission(
+        &mut self,
+        registrations: &super::registrations::RegistrationNames,
+        node: Node<'_>,
+        module: &str,
+        reason: Option<String>,
+    ) {
+        if super::registrations::unresolved_module_reason(registrations, module).is_some() {
+            return;
+        }
+        if let Some(reason) = reason {
+            self.omitted_requires
+                .entry(module.to_owned())
+                .or_insert(UnresolvedModuleReason {
+                    reason,
+                    row: node.start_position().row,
+                    byte_offset: node.start_byte(),
+                    byte_column: node.start_position().column,
+                });
+        }
+    }
+
     /// Returns the proven registration attributed to this callee's source offset, if any.
     pub(super) fn registration(&self, callee: Node<'_>) -> Option<Registration> {
         self.registrations.get(&callee.start_byte()).cloned()
@@ -562,6 +586,7 @@ pub(super) fn discover<'tree>(
             return Ok(FrameworkCalls::default());
         }
     }
+    let mut result = FrameworkCalls::default();
     let mut bindings = Bindings {
         root: root.id(),
         source,
@@ -655,8 +680,11 @@ pub(super) fn discover<'tree>(
                         let exports = if is_supported_module(module) {
                             registration_exports_for_module(module)
                         } else {
-                            resolver
-                                .registration_exports(file, module)?
+                            let outcome = resolver.registration_exports(file, module)?;
+                            if outcome.omitted_link && file_scopes.loader.available(node) {
+                                result.record_omission(registrations, node, module, outcome.reason);
+                            }
+                            outcome
                                 .resolution
                                 .map(|value| value.exports)
                                 .unwrap_or_default()
@@ -823,7 +851,6 @@ pub(super) fn discover<'tree>(
     for argument in escaped {
         bindings.invalidate(argument);
     }
-    let mut result = FrameworkCalls::default();
     for call in nodes
         .into_iter()
         .filter(|node| node.kind() == "call_expression")

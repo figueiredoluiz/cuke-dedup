@@ -12,6 +12,7 @@ mod tests;
 /// Skipped selected feature links, counted by reason with one example in path order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FeatureLinks {
+    pub(super) changed_since: bool,
     repository: Option<PathBuf>,
     omitted_conventional: bool,
     omitted_framework: bool,
@@ -167,6 +168,9 @@ pub(super) enum FeatureTarget {
 impl FeatureLinks {
     /// Verifies the target and opens it without transferring feature content.
     pub(super) fn target(&mut self, config: &Config, path: &Path) -> FeatureTarget {
+        if self.changed_since {
+            return FeatureTarget::Omitted(LinkOmission::Unresolved);
+        }
         let Ok(target) = canonical_platform_path(path) else {
             return FeatureTarget::Omitted(LinkOmission::Unresolved);
         };

@@ -297,6 +297,9 @@ pub struct Config {
     pub(crate) mixed_feature_selection: MixedFeatureSelection,
     #[serde(skip)]
     pub(crate) mixed_candidate_allowance: Option<usize>,
+    /// Private to the current changed-file scan and shared by all source readers.
+    #[serde(skip)]
+    pub(crate) index_links: Option<std::sync::Arc<crate::modes::IndexLinks>>,
 }
 
 /// Whether automatic analysis can assign a feature to a configured framework.
@@ -309,11 +312,19 @@ pub(crate) enum MixedFeatureSelection {
 }
 
 impl Config {
+    /// Checks a selected source against the live comparison's Git snapshot.
+    pub(crate) fn is_placeholder(&self, path: &Path) -> Result<bool> {
+        self.index_links
+            .as_ref()
+            .map_or(Ok(false), |links| links.matches(path))
+    }
+
     /// Uses the current policy with a historical source root.
     pub(crate) fn with_reference_root(&self, root: PathBuf) -> Self {
         let mut config = self.clone();
         config.reference_source_root = Some(std::mem::replace(&mut config.root, root.clone()));
         config.requested_root = Some(root);
+        config.index_links = None;
         config
     }
 
@@ -580,6 +591,7 @@ impl Config {
             explicit_config_file: false,
             mixed_feature_selection: MixedFeatureSelection::Disabled,
             mixed_candidate_allowance: None,
+            index_links: None,
         }
     }
 

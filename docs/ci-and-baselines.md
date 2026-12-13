@@ -90,6 +90,8 @@ Changed-file comparison recognizes `:(optional)` on all supported Git versions a
 
 An empty changed-file set warns. Changed-file filtering does not relax corpus validation: operational read, extraction and feature-parse errors remain fatal even in unchanged files. JS/TS and Ruby definition parse failures and unresolved static registrations remain incomplete warnings by default. Use `--fail-on-unparseable` for definition parse failures or `--fail-on-incomplete` for all incompleteness.
 
+`--changed-since` skips selected feature symlinks and marks the affected suite incomplete. Use `--fail-on-incomplete` to reject the run. When Git checks out links as text (`core.symlinks=false`), an exact copy of the indexed link text is a placeholder. A regular file with different contents is analyzed normally, even when its length is unchanged. Checking placeholders requires the corresponding Git blobs locally. When `--baseline-from-ref` is also set, both trees keep regular-file discovery and `--changed-since` only filters findings by changed paths.
+
 Default working-tree scans, including file baselines, read selected feature-file symlinks to readable regular files within the analysis root or its enclosing Git checkout. The alias path determines feature selection, parser format, and report locations. Discovery skips directory links and reports selected targets that are unavailable or outside the checkout. Use `--fail-on-external-feature-symlinks` to reject outside targets during a working-tree scan or `--fail-on-incomplete` to reject any omitted selected link. An incomplete scan leaves an existing file baseline untouched.
 
 ## Semantic baselines

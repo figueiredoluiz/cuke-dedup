@@ -63,7 +63,10 @@ fn mixed_selection_rejection_charges_configured_links_once() {
             candidate
                 .observe_link(&config, &provisional, &mut files.feature_links)
                 .unwrap();
-            assert_eq!(candidate.additional_features, [(provisional.clone(), true)]);
+            assert!(matches!(
+                candidate.additional_features.as_slice(),
+                [PendingFeature { path, symlink: true, case_alias: false }] if path == &provisional
+            ));
             if !keep_fallback {
                 std::fs::remove_file(&provisional_target).unwrap();
             }
@@ -110,7 +113,7 @@ fn mixed_selection_checks_observed_root_and_retained_path_limit() {
     let budget = DiscoveryBudget::default();
     let mut unseen = ConventionalCandidate::new(&config).unwrap();
     unseen.observe_directory(Path::new(""));
-    assert!(!unseen.observe_feature(&root.join("steps.feature")));
+    assert!(!unseen.observe_feature(&root.join("steps.feature"), false));
     unseen.select(&config, &budget, &mut files).unwrap();
     assert_eq!(files, original);
 
@@ -118,14 +121,14 @@ fn mixed_selection_checks_observed_root_and_retained_path_limit() {
     observed.observe_directory(&root);
     observed
         .additional_features
-        .resize_with(MAX_DISCOVERY_SELECTED_FILES - 1, || (PathBuf::new(), false));
-    assert!(observed.observe_feature(&root.join("last.feature")));
+        .resize_with(MAX_DISCOVERY_SELECTED_FILES - 1, PendingFeature::default);
+    assert!(observed.observe_feature(&root.join("last.feature"), false));
     assert_eq!(
         observed.additional_features.len(),
         MAX_DISCOVERY_SELECTED_FILES
     );
     assert!(!observed.omitted_features);
-    assert!(observed.observe_feature(&root.join("overflow.feature")));
+    assert!(observed.observe_feature(&root.join("overflow.feature"), false));
     assert_eq!(
         observed.additional_features.len(),
         MAX_DISCOVERY_SELECTED_FILES
@@ -160,34 +163,41 @@ fn mixed_selection_case_aliases_are_unresolved() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     }
-    let config = Config::load_for_cli(
+    let mut config = Config::load_for_cli(
         root,
         ConfigOverrides::default(),
         CliConfigOverrides::default(),
     )
     .unwrap();
-    for (check_case_aliases, expected) in [
-        (false, [FeatureOwner::Framework, FeatureOwner::Conventional]),
-        (true, [FeatureOwner::Unresolved, FeatureOwner::Unresolved]),
-    ] {
+    let owners = |config: &Config, check_case_aliases| {
         let files = super::super::discover_within_case_policy(
-            &config,
+            config,
             &DiscoveryBudget::default(),
             check_case_aliases,
             true,
         )
         .unwrap();
         assert!(files.mixed_suite.is_some());
-        assert_eq!(
-            files
-                .features
-                .iter()
-                .map(|feature| feature.owner)
-                .collect::<Vec<_>>(),
-            expected,
-            "check_case_aliases={check_case_aliases}"
-        );
-    }
+        files
+            .features
+            .iter()
+            .map(|file| file.owner)
+            .collect::<Vec<_>>()
+    };
+    let separate = [FeatureOwner::Framework, FeatureOwner::Conventional];
+    let unresolved = [FeatureOwner::Unresolved, FeatureOwner::Unresolved];
+    assert_eq!(owners(&config, false), separate);
+    assert_eq!(owners(&config, true), unresolved);
+
+    let name = "features/ruby.feature";
+    let (git, _) = crate::modes::indexed_link(&config.root, name);
+    let links = crate::modes::IndexLinks::new(&git).unwrap();
+    config.index_links = Some(std::sync::Arc::new(links));
+    assert_eq!(owners(&config, true), [FeatureOwner::Framework]);
+    std::fs::write(root.join(name), "Feature: Real").unwrap();
+    assert_eq!(owners(&config, false), separate);
+    assert_eq!(owners(&config, true), unresolved);
+    config.index_links.as_ref().unwrap().finish().unwrap();
 }
 
 /// Folded ownership needs a readable target. Provisional aliases spend the selected budget only on admission.

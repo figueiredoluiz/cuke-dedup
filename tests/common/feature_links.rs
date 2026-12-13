@@ -397,17 +397,22 @@ fn feature_symlinks_standalone_routing_uses_surviving_features() {
     }
 }
 
-/// Strict feature validation applies to the proven conventional suite independently.
-#[test]
-fn feature_symlinks_require_features_in_each_mixed_suite() {
-    let Some(dir) = fixture() else { return };
-    let root = dir.path();
+/// Provides a complete framework suite alongside the conventional Ruby fixtures.
+fn write_framework_suite(root: &std::path::Path) {
     write(root, "e2e/control.feature", READY_FEATURE);
     write(
         root,
         "steps.js",
         "import { Given } from '@cucumber/cucumber'; Given('ready', () => work());",
     );
+}
+
+/// Strict feature validation applies to the proven conventional suite independently.
+#[test]
+fn feature_symlinks_require_features_in_each_mixed_suite() {
+    let Some(dir) = fixture() else { return };
+    let root = dir.path();
+    write_framework_suite(root);
     write(
         root,
         "features/steps.rb",
@@ -526,7 +531,7 @@ fn feature_symlinks_selected_omissions_preserve_definition_findings() {
     }
 }
 
-/// Both Git modes preserve the pre-existing treatment of real links and regular index placeholders.
+/// Changed scans omit native links and exact placeholders. Reference scans retain their prior inputs.
 #[test]
 fn feature_symlinks_preserve_git_comparison_discovery() {
     let Some(dir) = fixture() else { return };
@@ -537,35 +542,42 @@ fn feature_symlinks_preserve_git_comparison_discovery() {
     init_repository(root);
     symlink("linked-target.txt", root.join("native.feature")).unwrap();
     fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
-    let oid = fixture_git_stdout(root, &["hash-object", "-w", "placeholder.feature"]);
-    let oid = std::str::from_utf8(&oid).unwrap().trim();
-    fixture_git_stdout(
-        root,
-        &[
-            "update-index",
-            "--cacheinfo",
-            &format!("120000,{oid},placeholder.feature"),
-        ],
-    );
+    stage_link(root, "placeholder.feature");
     let index = std::fs::read(root.join(".git/index")).unwrap();
-    for mode in ["--changed-since", "--baseline-from-ref"] {
-        let result = run_on(
-            root,
-            &[
-                mode,
-                "HEAD",
-                "--reporters",
-                "jsonl",
-                "--explain-discovery",
-                "--no-metrics",
-            ],
-        );
+    for (mut args, changed) in [
+        (vec!["--changed-since", "HEAD"], true),
+        (vec!["--baseline-from-ref", "HEAD"], false),
+        (
+            vec!["--changed-since", "HEAD", "--baseline-from-ref", "HEAD"],
+            false,
+        ),
+    ] {
+        args.extend([
+            "--reporters",
+            "jsonl",
+            "--explain-discovery",
+            "--no-metrics",
+        ]);
+        let result = run_on(root, &args);
         let stderr = checked_stderr(&result, 0);
         let report = summary(&result.stdout);
-        assert!(stderr.contains("feature placeholder.feature"), "{stderr}");
+        assert_eq!(
+            stderr.contains("feature placeholder.feature"),
+            !changed,
+            "{stderr}"
+        );
+        assert_eq!(
+            stderr.contains("skipped 2 feature symlink(s)"),
+            changed,
+            "{stderr}"
+        );
         assert!(!stderr.contains("feature native.feature"), "{stderr}");
-        assert_eq!(report["summary"]["featureStepsAnalyzed"], 2, "{stderr}");
-        assert_eq!(report["corpus"]["incomplete"], false, "{stderr}");
+        assert_eq!(
+            report["summary"]["featureStepsAnalyzed"],
+            if changed { 1 } else { 2 },
+            "{stderr}"
+        );
+        assert_eq!(report["corpus"]["incomplete"], changed, "{stderr}");
         assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
     }
     for mode in ["--changed-since", "--baseline-from-ref"] {
@@ -575,5 +587,361 @@ fn feature_symlinks_preserve_git_comparison_discovery() {
             stderr.contains("--fail-on-external-feature-symlinks"),
             "{stderr}"
         );
+    }
+}
+
+/// Stages a regular fixture file's current bytes as a link without changing the live file.
+fn stage_link(root: &std::path::Path, name: &str) {
+    let oid = fixture_git_stdout(root, &["hash-object", "--no-filters", "-w", name]);
+    let oid = std::str::from_utf8(&oid).unwrap().trim();
+    fixture_git_stdout(
+        root,
+        &[
+            "update-index",
+            "--cacheinfo",
+            &format!("120000,{oid},{name}"),
+        ],
+    );
+}
+
+/// Git comparison only verifies a placeholder when discovery actually selects its path.
+#[cfg(unix)]
+#[test]
+fn feature_symlinks_compare_only_selected_placeholders() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "control.feature", READY_FEATURE);
+    write(root, ".ignore", "ignored.feature\n");
+    let paths = [
+        "shortcut.txt",
+        "ignored.feature",
+        "checked.feature",
+        "skipped.rb",
+    ];
+    for name in paths {
+        write(root, name, "some target");
+    }
+    init_repository(root);
+    fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+    for name in paths {
+        stage_link(root, name);
+        std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o0)).unwrap();
+    }
+    let privilege_probe = std::fs::File::open(root.join("checked.feature"));
+    if privilege_probe.is_ok() {
+        eprintln!("Fixture filesystem grants privileged reads");
+        return;
+    }
+    assert_eq!(
+        privilege_probe.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    let args = [
+        "--changed-since",
+        "HEAD",
+        "--reporters",
+        "jsonl",
+        "--features",
+    ];
+    let ignored = run_on(
+        root,
+        &[&args[..], &["*.feature", "--exclude", "checked.feature"]].concat(),
+    );
+    let stderr = checked_stderr(&ignored, 0);
+    let report = summary(&ignored.stdout);
+    assert_eq!(report["summary"]["featureStepsAnalyzed"], 1, "{stderr}");
+    assert_eq!(report["corpus"]["incomplete"], false, "{stderr}");
+    let selected = run_on(root, &[&args[..], &["*.feature"]].concat());
+    let stderr = checked_stderr(&selected, 2);
+    assert!(
+        stderr.contains("Git index link") && stderr.contains("checked.feature"),
+        "{stderr}"
+    );
+}
+
+/// Runs a changed-file comparison and returns its summary and diagnostics.
+fn changed_report(root: &std::path::Path) -> (Value, String) {
+    let result = run_on(root, &["--changed-since", "HEAD", "--reporters", "jsonl"]);
+    (summary(&result.stdout), checked_stderr(&result, 0))
+}
+
+/// Native case-only renames preserve the placeholder, while distinct spellings stay independent.
+#[test]
+fn feature_symlinks_comparison_respects_native_placeholder_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "control.feature", READY_FEATURE);
+    write(root, "login.feature", READY_FEATURE);
+    init_repository(root);
+    fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+    stage_link(root, "login.feature");
+    let alternate_exists = root.join("Login.feature").exists();
+    std::fs::rename(root.join("login.feature"), root.join("rename-temp")).unwrap();
+    std::fs::rename(root.join("rename-temp"), root.join("Login.feature")).unwrap();
+    let (report, stderr) = changed_report(root);
+    assert_eq!(
+        report["summary"]["featureStepsAnalyzed"],
+        if alternate_exists { 1 } else { 2 },
+        "{stderr}"
+    );
+    assert_eq!(report["corpus"]["incomplete"], alternate_exists, "{stderr}");
+    assert_eq!(
+        stderr.contains("including Login.feature"),
+        alternate_exists,
+        "{stderr}"
+    );
+    if !alternate_exists {
+        std::fs::hard_link(root.join("Login.feature"), root.join("login.feature")).unwrap();
+        let (report, stderr) = changed_report(root);
+        assert_eq!(report["summary"]["featureStepsAnalyzed"], 2, "{stderr}");
+        assert!(stderr.contains("including login.feature"), "{stderr}");
+    }
+}
+
+/// Git comparisons retain the omission of a mixed suite's only selected feature alias.
+#[test]
+fn feature_symlinks_diagnose_mixed_comparisons() {
+    let Some(dir) = fixture() else { return };
+    let root = dir.path();
+    write_framework_suite(root);
+    write(root, "features/steps.rb", "Given('ready') { work }");
+    write(root, "shared/source", READY_FEATURE);
+    write(
+        root,
+        "cucumber.json",
+        r#"{"default":{"paths":["e2e/**/*.feature"]}}"#,
+    );
+    init_repository(root);
+    write(root, "features/new.rb", "Given('ready') { other_work }");
+    for (alias_present, expected) in [(false, 0), (true, 2)] {
+        if alias_present {
+            symlink("../shared/source", root.join("features/alias.feature")).unwrap();
+        }
+        let run = run_on(
+            root,
+            &[
+                "--changed-since",
+                "HEAD",
+                "--fail-on-incomplete",
+                "--reporters",
+                "jsonl",
+            ],
+        );
+        let stderr = checked_stderr(&run, expected);
+        let report = summary(&run.stdout);
+        assert_eq!(report["summary"]["featureStepsAnalyzed"], 1, "{stderr}");
+        assert_eq!(report["corpus"]["incomplete"], alias_present, "{stderr}");
+        let rows = ruby_report_rows(&run.stdout);
+        assert_eq!(
+            rows.iter().any(|row| row["rule"] == "duplicate-matcher"),
+            alias_present,
+            "{stderr} {rows:?}"
+        );
+        assert!(
+            rows.iter().all(|row| row["rule"] != "unused-definition"),
+            "{stderr} {rows:?}"
+        );
+        assert_eq!(
+            stderr.contains("feature symlink(s) in --changed-since mode"),
+            alias_present,
+            "{stderr}"
+        );
+    }
+
+    // A placeholder alone cannot activate the Ruby suite or transfer its omissions.
+    std::fs::remove_file(root.join("features/new.rb")).unwrap();
+    fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+    stage_link(root, "features/steps.rb");
+    let (report, stderr) = changed_report(root);
+    assert_eq!(report["summary"]["definitionsAnalyzed"], 1, "{stderr}");
+    assert_eq!(report["summary"]["featureStepsAnalyzed"], 1, "{stderr}");
+    assert_eq!(report["corpus"]["incomplete"], false, "{stderr}");
+}
+
+/// The index describes the staged kind. Live bytes distinguish a placeholder from a replacement.
+#[test]
+fn feature_symlinks_check_live_bytes_in_each_index_layout() {
+    for layout in ["--no-split-index", "--split-index"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "control.feature", READY_FEATURE);
+        let target = "a".repeat(READY_FEATURE.len());
+        write(root, "alias.feature", &target);
+        init_repository(root);
+        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+        stage_link(root, "alias.feature");
+        fixture_git_stdout(root, &["update-index", layout]);
+        for (content, omitted) in [
+            (target.as_str(), true),
+            (READY_FEATURE, false),
+            (&format!("{READY_FEATURE}\n"), false),
+        ] {
+            write(root, "alias.feature", content);
+            let (report, stderr) = changed_report(root);
+            assert_eq!(
+                report["summary"]["featureStepsAnalyzed"],
+                if omitted { 1 } else { 2 },
+                "{stderr}"
+            );
+            assert_eq!(report["corpus"]["incomplete"], omitted, "{stderr}");
+            assert_eq!(
+                stderr.contains("including alias.feature"),
+                omitted,
+                "{stderr}"
+            );
+        }
+    }
+}
+
+/// Only real Ruby sources may supply definitions through suite promotion or dependency loading.
+#[test]
+fn feature_symlinks_verify_promoted_ruby_sources() {
+    for (name, load) in [
+        ("project/features/extra.rb", ""),
+        ("project/lib/extra.rb", "require_relative '../lib/extra'\n"),
+        ("provider/extra.rb", "require 'extra'\n"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project = root.join("project");
+        write(&project, "features/login.feature", READY_FEATURE);
+        write(root, name, "Given('ready') { extra }\n");
+        let mut args = vec![
+            "--changed-since",
+            "HEAD",
+            "--reporters",
+            "jsonl",
+            "--fail-on-incomplete",
+        ];
+        if name.starts_with("provider/") {
+            write(
+                &project,
+                ".cuke-dedup.json",
+                r#"{"ruby":{"loadPaths":["../provider"]}}"#,
+            );
+            args.extend(["--config", ".cuke-dedup.json"]);
+        }
+        init_repository(root);
+        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+        stage_link(root, name);
+        write(
+            &project,
+            "features/steps.rb",
+            &format!("{load}Given('ready') {{ work }}\n"),
+        );
+        for replacement in [false, true] {
+            if replacement {
+                write(root, name, "Given('ready') { other }\n");
+            }
+            let output = run_on(&project, &args);
+            let gap = !replacement && !load.is_empty();
+            let stderr = checked_stderr(&output, if gap { 2 } else { i32::from(replacement) });
+            let report = summary(&output.stdout);
+            assert_eq!(report["corpus"]["incomplete"], gap, "{name}: {stderr}");
+            assert_eq!(
+                report["summary"]["definitionsAnalyzed"],
+                if replacement { 2 } else { 1 },
+                "{name}: {stderr}"
+            );
+            assert_eq!(
+                report["summary"]["byRule"]["duplicate-matcher"] == 1,
+                replacement,
+                "{name}: {stderr}"
+            );
+        }
+    }
+}
+
+/// An import or re-export cannot restore authority from a skipped link placeholder.
+#[test]
+fn feature_symlinks_verify_registration_imports() {
+    let indirect = "export { Given } from './barrel';\n";
+    let sibling = "export { When } from '@cucumber/cucumber';\n";
+    for (import, forward, name) in [
+        ("./barrel", String::new(), "Given"),
+        ("./forward", indirect.to_owned(), "Given"),
+        ("./forward", format!("{indirect}{sibling}"), "When"),
+        ("./forward", format!("{sibling}{indirect}"), "When"),
+        (
+            "./forward",
+            format!("{indirect}export {{ defineFeature }} from 'jest-cucumber';\n"),
+            "defineFeature",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "login.feature", READY_FEATURE);
+        let module = "export { Given } from '@cucumber/cucumber';\n";
+        write(root, "barrel.ts", module);
+        write(root, "forward.ts", &forward);
+        init_repository(root);
+        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+        stage_link(root, "barrel.ts");
+        let inline = name == "defineFeature";
+        if inline {
+            write(root, "steps.ts", "import { defineFeature } from 'jest-cucumber';\nfunction local(require) { require('./forward'); }\n");
+            let (_, stderr) = changed_report(root);
+            assert!(!stderr.contains("Git link placeholder"), "{stderr}");
+            write(root, "steps.ts", "import { loadFeature } from 'jest-cucumber';\nimport { Given } from './forward';\nrequire('./forward');\n");
+            let (report, stderr) = changed_report(root);
+            assert_eq!(report["corpus"]["incomplete"], true, "{stderr}");
+            assert_eq!(
+                stderr.matches("Git link placeholder").count(),
+                1,
+                "{stderr}"
+            );
+        }
+        let source = if inline {
+            "import { loadFeature } from 'jest-cucumber';\nrequire('./forward').defineFeature(feature, test => test('one', ({ given }) => { given('ready', () => work()); }));\n".to_owned()
+        } else {
+            format!("import {{ {name} }} from '{import}';\n{name}('ready', () => alpha());\n{name}('ready', () => beta());\n")
+        };
+        write(root, "steps.ts", &source);
+        for replacement in [false, true] {
+            if replacement {
+                write(root, "barrel.ts", &module.replace("'", "\""));
+            }
+            let output = run_on(
+                root,
+                &[
+                    "--changed-since",
+                    "HEAD",
+                    "--reporters",
+                    "jsonl",
+                    "--fail-on-incomplete",
+                ],
+            );
+            let code = if replacement { i32::from(!inline) } else { 2 };
+            let stderr = checked_stderr(&output, code);
+            let report = summary(&output.stdout);
+            if inline {
+                assert_eq!(report["summary"]["definitionsAnalyzed"], 1, "{stderr}");
+                assert_eq!(
+                    stderr.matches("Git link placeholder").count(),
+                    usize::from(!replacement),
+                    "{stderr}"
+                );
+            }
+            assert_eq!(
+                report["corpus"]["incomplete"], !replacement,
+                "{import}: {stderr}"
+            );
+            if inline {
+                continue;
+            }
+            let resolved = replacement || name == "When";
+            assert_eq!(
+                report["summary"]["definitionsAnalyzed"],
+                if resolved { 2 } else { 0 },
+                "{import}: {stderr}"
+            );
+            assert_eq!(
+                report["summary"]["byRule"]["duplicate-matcher"] == 1,
+                resolved,
+                "{import}: {stderr}"
+            );
+        }
     }
 }

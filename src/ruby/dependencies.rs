@@ -372,6 +372,13 @@ fn resolve_graph(
                 continue;
             }
             if !known.contains(&target) {
+                if config.is_placeholder(&target)? {
+                    files.dependency_gaps.push(DependencyGap::new(
+                        columns.location(&file, node, &source),
+                        "Git link placeholder cannot supply a Ruby dependency".to_owned(),
+                    ));
+                    continue;
+                }
                 if let Some(reason) = known_input_limit_exceeded(
                     &target,
                     "Ruby dependency source",
