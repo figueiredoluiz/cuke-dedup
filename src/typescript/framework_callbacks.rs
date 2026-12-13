@@ -15,7 +15,7 @@ use super::frameworks::{
     callback_model, export, is_supported_module, registration_exports_for_module,
     RegistrationExport, RegistrationExportKind, RegistrationExports,
 };
-use super::module_resolver::{require_specifier, RegistrationResolution, RegistrationResolver};
+use super::module_resolver::{require_specifier, RegistrationResolver};
 use super::node_text;
 use super::registrations::{
     for_each_import_binding, registration_callee, unwrap_registration_callee, ImportBinding,
@@ -24,7 +24,7 @@ use super::registrations::{
 use crate::model::Framework;
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tree_sitter::Node;
 
 type Key = (usize, String);
@@ -140,11 +140,9 @@ struct Bindings<'tree, 'source> {
     parents: &'source ScopeParents,
     enclosing: BTreeMap<usize, usize>,
     bindings: BTreeMap<Key, Option<Binding<'tree>>>,
-    /// False for a local rebinding, true for a write through the binding or an escape.
-    writes: BTreeMap<Key, bool>,
-    requires: BTreeMap<usize, (PathBuf, Value)>,
-    invalidated_modules: BTreeSet<PathBuf>,
-    fallback: Option<&'source super::registrations::RegistrationNames>,
+    writes: BTreeSet<Key>,
+    requires: BTreeMap<usize, Value>,
+    registrations: &'source super::registrations::RegistrationNames,
     forwarded_targets: BTreeSet<usize>,
 }
 
@@ -187,7 +185,7 @@ impl<'tree> Bindings<'tree, '_> {
     fn loader_available(&self, node: Node<'_>, ignore_writes: bool) -> bool {
         let key = self.key(node, "require");
         !self.bindings.contains_key(&key)
-            && (ignore_writes || !self.writes.contains_key(&key))
+            && (ignore_writes || !self.writes.contains(&key))
             && !self
                 .scopes
                 .get(&key.0)
@@ -302,7 +300,7 @@ impl<'tree> Bindings<'tree, '_> {
         match callee {
             RegistrationCallee::Identifier(name) => {
                 let key = self.key(node, name);
-                if self.writes.contains_key(&key) {
+                if self.writes.contains(&key) {
                     return None;
                 }
                 let binding = self.bindings.get(&key)?.as_ref()?;
@@ -437,13 +435,11 @@ impl<'tree> Bindings<'tree, '_> {
         match callee {
             Some(RegistrationCallee::Identifier(name)) => {
                 let key = self.key(node, name);
-                if !ignore_writes && self.writes.contains_key(&key) {
+                if !ignore_writes && self.writes.contains(&key) {
                     return self.value(node, depth + 1, true).map(|_| Value::Unknown);
                 }
                 if key.0 == self.root {
-                    if let Some(export) =
-                        self.fallback.and_then(|names| names.fallback_export(name))
-                    {
+                    if let Some(export) = self.registrations.fallback_export(name) {
                         return Some(Value::Fallback(export.clone()));
                     }
                 }
@@ -488,16 +484,10 @@ impl<'tree> Bindings<'tree, '_> {
                     ignore_writes,
                 )
                 .map(|_| Value::Unknown),
-            None if node.kind() == "call_expression" => {
-                let (module, value) = self.requires.get(&node.id())?;
-                self.loader_available(node, ignore_writes).then(|| {
-                    if !ignore_writes && self.invalidated_modules.contains(module) {
-                        Value::Unknown
-                    } else {
-                        value.clone()
-                    }
-                })
-            }
+            None if node.kind() == "call_expression" => self
+                .loader_available(node, ignore_writes)
+                .then(|| self.requires.get(&node.id()).cloned())
+                .flatten(),
             _ => None,
         }
     }
@@ -543,48 +533,30 @@ impl<'tree> Bindings<'tree, '_> {
     }
 
     /// Marks written or escaped binding roots and their initializer aliases as untrusted.
-    fn invalidate(&mut self, target: Node<'tree>, escaped: bool) {
-        let mut stack = vec![(target, escaped)];
-        while let Some((node, shared)) = stack.pop() {
+    fn invalidate(&mut self, target: Node<'tree>) {
+        let mut stack = vec![target];
+        while let Some(node) = stack.pop() {
             match node.kind() {
                 "identifier"
                 | "shorthand_property_identifier_pattern"
                 | "shorthand_property_identifier" => {
                     let key = self.key(node, node_text(node, self.source));
-                    if self.writes.get(&key).is_none_or(|prior| shared && !prior) {
-                        self.writes.insert(key.clone(), shared);
+                    if self.writes.insert(key.clone()) {
                         if let Some(Some(Binding {
                             origin: Origin::Initializer(value),
-                            certain,
                             ..
                         })) = self.bindings.get(&key)
                         {
-                            // Rebinding a mutable local leaves its old initializer untouched.
-                            if shared || *certain {
-                                stack.push((*value, shared));
-                            }
+                            stack.push(*value);
                         }
                     }
                 }
-                "member_expression" | "subscript_expression" => stack.extend(
-                    node.child_by_field_name("object")
-                        .map(|object| (object, true)),
-                ),
-                "pair_pattern" => stack.extend(
-                    node.child_by_field_name("value")
-                        .map(|value| (value, shared)),
-                ),
-                "call_expression" if shared => {
-                    // Repeated CommonJS loads share the same mutable export object.
-                    if let Some((module, _)) = self.requires.get(&node.id()) {
-                        self.invalidated_modules.insert(module.clone());
-                    }
+                "member_expression" | "subscript_expression" => {
+                    stack.extend(node.child_by_field_name("object"))
                 }
+                "pair_pattern" => stack.extend(node.child_by_field_name("value")),
                 "call_expression" | "ambient_declaration" => {}
-                _ => stack.extend(
-                    node.named_children(&mut node.walk())
-                        .map(|child| (child, shared)),
-                ),
+                _ => push_named_children_reverse(node, &mut stack),
             }
         }
     }
@@ -600,35 +572,40 @@ pub(super) fn discover<'tree>(
     file_scopes: &FileScopes,
 ) -> Result<FrameworkCalls> {
     let callback_framework = registrations.has_callback_framework();
-    // Only a called member can introduce inline callback evidence. A property
-    // read alone must not turn a skipped module into a missing registration.
-    let mut inline = BTreeSet::new();
-    if !callback_framework {
-        let mut pending = vec![root];
-        let mut has_object = false;
-        while let Some(node) = pending.pop() {
-            match node.kind() {
-                "ambient_declaration" => continue,
-                "object" => has_object = true,
-                "call_expression" => {
-                    if let Some(RegistrationCallee::Property { object, .. }) = node
-                        .child_by_field_name("function")
-                        .and_then(|callee| registration_callee(callee, source))
-                    {
-                        if require_specifier(object, source, &file_scopes.loader).is_some() {
-                            inline.insert(object.id());
-                        }
+    let mut result = FrameworkCalls::default();
+    // Collect only called receivers. Resolving a side effect or an arbitrary
+    // property read here would turn unrelated links into missing registrations.
+    let mut inline = Vec::new();
+    let mut has_object = false;
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        match node.kind() {
+            "ambient_declaration" => continue,
+            "object" => has_object = true,
+            "call_expression" => {
+                if let Some(RegistrationCallee::Property { object, .. }) = node
+                    .child_by_field_name("function")
+                    .and_then(|callee| registration_callee(callee, source))
+                {
+                    if let Some(module) = require_specifier(object, source, &file_scopes.loader) {
+                        inline.push((object, module));
                     }
                 }
-                _ => {}
             }
-            push_named_children_reverse(node, &mut pending);
+            _ => {}
         }
-        if !has_object && inline.is_empty() {
-            return Ok(FrameworkCalls::default());
-        }
+        push_named_children_reverse(node, &mut pending);
     }
-    let mut result = FrameworkCalls::default();
+    if !callback_framework && !has_object {
+        for (call, module) in inline {
+            if !is_supported_module(module) {
+                let outcome = resolver.registration_exports(file, module)?;
+                result.record_omission(registrations, call, module, outcome.reason);
+            }
+        }
+        return Ok(result);
+    }
+    let inline: BTreeSet<_> = inline.into_iter().map(|(call, _)| call.id()).collect();
     let mut bindings = Bindings {
         root: root.id(),
         source,
@@ -636,10 +613,9 @@ pub(super) fn discover<'tree>(
         parents: &file_scopes.parents,
         enclosing: BTreeMap::new(),
         bindings: BTreeMap::new(),
-        writes: BTreeMap::new(),
+        writes: BTreeSet::new(),
         requires: BTreeMap::new(),
-        invalidated_modules: BTreeSet::new(),
-        fallback: callback_framework.then_some(registrations),
+        registrations,
         forwarded_targets: BTreeSet::new(),
     };
     let mut nodes = Vec::new();
@@ -714,40 +690,28 @@ pub(super) fn discover<'tree>(
                         });
                 });
             }
-            "call_expression" if callback_framework || !inline.is_empty() => {
-                let Some(module) = require_specifier(node, source, &file_scopes.loader) else {
-                    continue;
-                };
-                let (path, mut exports) = if is_supported_module(module) {
-                    (
-                        PathBuf::from(module),
-                        registration_exports_for_module(module),
-                    )
-                } else {
-                    let outcome = resolver.registration_exports(file, module)?;
-                    if outcome.omitted_link && (callback_framework || inline.contains(&node.id())) {
-                        result.record_omission(registrations, node, module, outcome.reason);
-                    }
-                    let Some(RegistrationResolution {
-                        object_path: Some(path),
-                        exports,
-                        ..
-                    }) = outcome.resolution
-                    else {
-                        continue;
+            "call_expression" => {
+                if let Some(module) = require_specifier(node, source, &file_scopes.loader) {
+                    let exports = if is_supported_module(module) {
+                        registration_exports_for_module(module)
+                    } else {
+                        let outcome = resolver.registration_exports(file, module)?;
+                        if outcome.omitted_link || inline.contains(&node.id()) {
+                            result.record_omission(registrations, node, module, outcome.reason);
+                        }
+                        outcome
+                            .resolution
+                            .map(|value| value.exports)
+                            .unwrap_or_default()
                     };
-                    (path, exports)
-                };
-                if exports
-                    .values()
-                    .any(|export| supports_commonjs(export.framework))
-                {
-                    exports.retain(|_, export| {
-                        callback_model(export.framework).is_none_or(|model| model.commonjs)
-                    });
-                    bindings
-                        .requires
-                        .insert(node.id(), (path, Value::Namespace(exports)));
+                    if exports
+                        .values()
+                        .any(|export| supports_commonjs(export.framework))
+                    {
+                        bindings
+                            .requires
+                            .insert(node.id(), Value::Namespace(exports));
+                    }
                 }
             }
             "variable_declarator" => {
@@ -823,7 +787,7 @@ pub(super) fn discover<'tree>(
             _ => None,
         };
         if let Some(target) = target {
-            bindings.invalidate(target, false);
+            bindings.invalidate(target);
         }
     }
     // Unknown code can mutate a framework object handed to it, including through a container.
@@ -899,7 +863,7 @@ pub(super) fn discover<'tree>(
         }
     }
     for argument in escaped {
-        bindings.invalidate(argument, true);
+        bindings.invalidate(argument);
     }
     for call in nodes
         .into_iter()
@@ -911,7 +875,7 @@ pub(super) fn discover<'tree>(
         if bindings.inert_call(function) {
             result.inert.insert(function.start_byte());
         }
-        if !callback_framework && bindings.requires.is_empty() {
+        if !callback_framework {
             continue;
         }
         let value = bindings.value(function, 0, false);

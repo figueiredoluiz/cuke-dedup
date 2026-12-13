@@ -6240,9 +6240,9 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
-          "name": "inline_jest_callbacks_follow_live_registration_exports",
+          "name": "inline_registration_calls_report_partial_modules",
           "requiredStatus": "language-inapplicable",
-          "rationale": "JS/TS-only: CommonJS member calls on Jest-Cucumber re-exports introduce positional callback bindings. Semantic residue: none; Ruby has no CommonJS loader or Jest-Cucumber callback model.",
+          "rationale": "JS/TS-only: Inline CommonJS calls propagate partial module diagnostics. Semantic residue: none; Ruby has no CommonJS registration loader.",
           "behaviorClass": "language-specific-api"
         },
         {
