@@ -67,6 +67,31 @@ fn runner_entry_limit_spans_all_default_roots() {
     assert_eq!(runner_entries(&root, None, 3).unwrap().len(), 2);
 }
 
+/// Only loadable sources contribute identities, even when other entries look like Ruby paths.
+#[cfg(unix)]
+#[test]
+fn runner_entries_skip_non_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical_platform_path(dir.path()).unwrap();
+    let features = root.join("features");
+    std::fs::create_dir(&features).unwrap();
+    let helper = features.join("helper.rb");
+    std::fs::write(&helper, "").unwrap();
+    std::os::unix::fs::symlink("missing.rb", features.join("dangling.rb")).unwrap();
+    assert!(std::process::Command::new("mkfifo")
+        .arg(features.join("pipe.rb"))
+        .status()
+        .unwrap()
+        .success());
+    std::fs::create_dir_all(root.join("vendor/gems")).unwrap();
+    std::fs::write(root.join("vendor/gems/acme[dev]"), "").unwrap();
+
+    assert_eq!(
+        runner_entries(&root, None, 4).unwrap(),
+        BTreeSet::from([file_identity(&helper).unwrap()])
+    );
+}
+
 /// A named child lookup does not need permission to enumerate the package.
 #[cfg(windows)]
 #[test]
