@@ -1,0 +1,16 @@
+inheritance: true
+
+reviews:
+  path_instructions:
+    - path: "src/**/*.rs"
+      instructions: |
+        Trace successful, uncertain, and failed inputs through to findings and diagnostics. Flag branches that grant trust on missing evidence or report complete results after a required read or analysis fails. Check sibling consumers and account for work once across retries and fallbacks.
+    - path: "{tests/**,src/**/tests.rs,src/**/tests/**,fixtures/**,npm/test/**}"
+      instructions: |
+        Check that regressions assert the observable result and an opposite-result control. Flag absence assertions that would also pass if discovery, parsing, or detection were disabled. Treat internal counters as supporting evidence for observable outcomes.
+    - path: "npm/{bin,lib}/**"
+      instructions: |
+        Trace launch failures, child exit status, and signal handling through to the caller. Check that platform and path changes preserve the documented command behavior and that retries or fallbacks preserve the original failure evidence.
+    - path: "{scripts/**,.githooks/**,.github/workflows/**}"
+      instructions: |
+        Check that launch errors, timeouts, missing results, and skipped required checks fail validation. Look for races between validation and use of a file, ref, or artifact. Verify that the evidence belongs to the exact candidate and that cleanup handles partial failure and retries.
