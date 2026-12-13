@@ -1,7 +1,7 @@
 // Loads every Ruby fixture suite under real Ruby with a recording Cucumber DSL and compares what
 // Ruby registered with what the analyzer extracted. For a suite the analyzer reports complete, the
-// registered and extracted matchers (kind, text, flags) must be the same multiset, every selected
-// file must load, and no step keyword may be replaced. Locations are not compared: Cucumber
+// registered and extracted matchers (kind, text, flags) must be the same multiset, discovery must list the expected entry files and their
+// dependencies, each entry file must load, and no step keyword may be replaced. Locations are not compared: Cucumber
 // records a handler's own location. Incomplete suites are counted, not judged: the analyzer keeps
 // error-recovered definitions for them by contract. Owned control suites run first and must each
 // produce their expected answer. Handler blocks never run.
@@ -9,12 +9,11 @@
 // Usage: node scripts/check/check-ruby-execution.mjs [BINARY]
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir, userInfo } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { materializeParityLane, materializeRubyGroup, rubyGroupSelection, within } from "./lib/parity-runner.mjs";
-import { globalExcludesPath, hiddenWhitelistConflict, ignoreFiles, ignoreLayoutConflict, problems, ruleText, selectedFiles, undiscovered } from "./lib/ruby-execution.mjs";
+import { discoveredDefinitions, problems, selectionProblems } from "./lib/ruby-execution.mjs";
 
 const binary = resolve(process.argv[2] ?? "target/debug/cuke-dedup");
 const harness = resolve("scripts/check/lib/ruby-load-harness.rb");
@@ -117,67 +116,55 @@ const controls = [
   },
 ];
 
-// Owned controls for file selection, judged end to end: each must report no problem, or fail with
-// `error` (kind and reason) when selection cannot be computed. A raising
-// file that selection must leave out makes a broken rule fail as a load error and as
-// `selected but not discovered`; dropping `steps.rb` fails as an unregistered definition.
+// Literal expected entry paths exercise discovery without computing another file selection.
 const step = "Given('a step') { work() }\n";
 const selectionControls = [
-  { name: "selection/ignore-file", selection: ["--definitions", "*.rb"],
+  { name: "selection/ignore-file", selection: ["--definitions", "*.rb"], entries: ["steps.rb"],
     files: { ".gitignore": "broken.rb\n", "broken.rb": "raise 'loaded'\n", "steps.rb": step } },
-  // The `ignore` crate matches case-sensitively; git on macOS defaults `core.ignoreCase` on.
-  { name: "selection/ignore-case", selection: ["--definitions", "*.rb"],
+  { name: "selection/ignore-case", selection: ["--definitions", "*.rb"], entries: ["steps.rb"],
     files: { ".gitignore": "STEPS.rb\n", "steps.rb": step } },
-  // Discovery tests feature globs first, so a `.rb` file they match is not a definition. The file
-  // is parsed as Gherkin, so it holds a feature; selecting it reports it undiscovered.
   { name: "selection/feature-glob", selection: ["--features", "pages/**", "--definitions", "**/*.rb"],
-    files: { "pages/helper.rb": "Feature: claimed by the feature glob\n", "steps.rb": step } },
-  // The walk never enters `.hidden`, so its `.gitignore` does not conflict with the root's
-  // higher-ranked `.cuke-dedupignore`.
-  { name: "selection/pruned-ignore-file", selection: ["--definitions", "*.rb"],
+    entries: ["steps.rb"], files: { "pages/helper.rb": "Feature: claimed by the feature glob\n", "steps.rb": step } },
+  { name: "selection/ruby-opt-in", selection: ["--definitions", "**/*,steps.rb"], entries: ["steps.rb"],
+    files: { "steps.rb": step, "other.rb": "" } },
+  { name: "selection/braced-recursion", selection: [],
+    entries: ["steps/given.rb", "steps/nested/given.rb", "support/helper.rb"],
+    files: { ".cuke-dedup.json": JSON.stringify({ definitions: ["{steps/**/given.rb,support/helper.rb}"] }),
+      "steps/given.rb": step, "steps/nested/given.rb": "", "support/helper.rb": "", "other.rb": "" } },
+  { name: "selection/pruned-ignore-file", selection: ["--definitions", "*.rb"], entries: ["steps.rb"],
     files: { ".cuke-dedupignore": "broken.rb\n", "broken.rb": "raise 'loaded'\n", ".hidden/.gitignore": "steps.rb\n", "steps.rb": step } },
-  // Discovery reads `core.excludesFile` from `GIT_CONFIG_GLOBAL`. `broken.rb` registers a step
-  // before raising, so the analyzer listing it fails as a registration mismatch and Ruby loading it
-  // fails as a load error.
-  { name: "selection/global-excludes", selection: ["--definitions", "*.rb"], globalExcludes: "broken.rb\n",
+  { name: "selection/global-excludes", selection: ["--definitions", "*.rb"], entries: ["steps.rb"], globalExcludes: "broken.rb\n",
     files: { "broken.rb": "Given('a broken step') { work() }\nraise 'loaded'\n", "steps.rb": step } },
-  // A global negation lets discovery take a hidden file that selection prunes. The hidden file
-  // registers a step, so leaving the global rules out of the conflict check reports it as
-  // extracted but not registered instead of this error.
-  { name: "selection/global-hidden-whitelist", selection: ["--definitions", "*.rb"], globalExcludes: "!.hidden.rb\n",
-    error: ["ignore rules", "negation rule with hidden file .hidden.rb"],
-    files: { ".hidden.rb": "Given('a hidden step') { work() }\n", "steps.rb": step } },
-  // The configured excludes file is missing, so the crate applies no global rules. Git, left
-  // without `core.excludesFile`, would read the XDG default, which ignores `steps.rb`.
-  { name: "selection/missing-global-excludes", selection: ["--definitions", "*.rb"], globalExcludes: null, xdgIgnore: "steps.rb\n",
-    files: { "steps.rb": step } },
-  // The crate removes each ignore file's leading BOM; git removes one only at the start of the
-  // file it reads, so a BOM inside the combined mirror file would turn `broken.rb` into a
-  // different pattern.
-  { name: "selection/bom-per-file", selection: ["--definitions", "*.rb"],
+  { name: "selection/global-hidden-whitelist", selection: ["--definitions", "*.rb"], entries: [".hidden.rb", "steps.rb"],
+    globalExcludes: "!.hidden.rb\n", files: { ".hidden.rb": "", "steps.rb": step } },
+  { name: "selection/hidden-hard-exclude", selection: ["--definitions", "*.rb", "--exclude", ".hidden.rb"], entries: ["steps.rb"],
+    globalExcludes: "!.hidden.rb\n", files: { ".hidden.rb": "", "steps.rb": step } },
+  { name: "selection/missing-global-excludes", selection: ["--definitions", "*.rb"], entries: ["steps.rb"],
+    globalExcludes: null, xdgIgnore: "steps.rb\n", files: { "steps.rb": step } },
+  { name: "selection/bom-per-file", selection: ["--definitions", "*.rb"], entries: ["steps.rb"],
     files: { ".gitignore": "# first\n", ".ignore": "\uFEFFbroken.rb\n", "broken.rb": "raise 'loaded'\n", "steps.rb": step } },
-  // Discovery does not enter a directory its rules ignore, so `vendor/.gitignore` is not read and
-  // cannot conflict with the root's higher-ranked `.cuke-dedupignore`. `vendor/broken.rb` raises,
-  // so a mirror that let the deeper file un-ignore it fails as a load error.
-  { name: "selection/ignored-directory", selection: ["--definitions", "**/*.rb"],
+  { name: "selection/ignored-directory", selection: ["--definitions", "**/*.rb"], entries: ["steps.rb"],
     files: { ".cuke-dedupignore": "vendor/\n", "vendor/.gitignore": "!broken.rb\n", "vendor/broken.rb": "raise 'loaded'\n", "steps.rb": step } },
-  // Control: the same layout with `vendor` entered is a precedence the mirror cannot reproduce.
-  { name: "selection/entered-directory-conflict", selection: ["--definitions", "**/*.rb"],
-    error: ["ignore-file layout", ".cuke-dedupignore over vendor/.gitignore"],
-    files: { ".cuke-dedupignore": "other/\n", "vendor/.gitignore": "x.rb\n", "vendor/steps.rb": step } },
-  // A directory's own rules do not decide whether the walk enters it: `*` here ignores the
-  // directory's contents, not the directory, so the negation over `.hidden.rb` is read.
-  { name: "selection/self-ignoring-directory", selection: ["--definitions", "**/*.rb"],
-    error: ["ignore rules", "negation rule with hidden file vendor/.hidden.rb"],
-    files: { "vendor/.gitignore": "*\n!steps.rb\n!.hidden.rb\n", "vendor/.hidden.rb": "Given('a hidden step') { work() }\n", "vendor/steps.rb": step } },
-  // Names with line breaks cannot be read back from discovery's line-based report.
-  { name: "selection/line-break-name", selection: ["--definitions", "*.rb"],
-    error: ["file name", '"helper\\nx.rb"'],
-    files: { "helper\nx.rb": "", "steps.rb": step } },
-  // A BOM before a global negation still makes it a negation.
-  { name: "selection/bom-negation", selection: ["--definitions", "*.rb"], globalExcludes: "\uFEFF!.hidden.rb\n",
-    error: ["ignore rules", "negation rule with hidden file .hidden.rb"],
-    files: { ".hidden.rb": "Given('a hidden step') { work() }\n", "steps.rb": step } },
+  { name: "selection/entered-directory", selection: ["--definitions", "**/*.rb"], entries: ["steps.rb", "vendor/steps.rb"],
+    files: { ".cuke-dedupignore": "other/\n", "vendor/.gitignore": "x.rb\n", "vendor/steps.rb": "", "vendor/x.rb": "", "steps.rb": step } },
+  { name: "selection/ignore-precedence", selection: ["--definitions", "**/*.rb"], entries: ["steps.rb", "vendor/kept.rb"],
+    files: { ".cuke-dedupignore": "vendor/skipped.rb\n", ".ignore": "vendor/kept.rb\n", "vendor/.gitignore": "!skipped.rb\n!kept.rb\n",
+      "vendor/.cuke-dedupignore": "!kept.rb\n", "vendor/kept.rb": "", "vendor/skipped.rb": "", "steps.rb": step } },
+  { name: "selection/self-ignoring-directory", selection: ["--definitions", "**/*.rb"], entries: ["vendor/.hidden.rb", "vendor/steps.rb"],
+    files: { "vendor/.gitignore": "*\n!steps.rb\n!.hidden.rb\n", "vendor/.hidden.rb": "", "vendor/steps.rb": step } },
+  { name: "selection/line-break-name", selection: ["--definitions", "*.rb"], entries: ["helper\nx.rb", "steps.rb"],
+    expected: ['error: unsupported Ruby file name "helper\\nx.rb"'], files: { "helper\nx.rb": "", "steps.rb": step } },
+  { name: "selection/bom-negation", selection: ["--definitions", "*.rb"], entries: [".hidden.rb", "steps.rb"],
+    globalExcludes: "\uFEFF!.hidden.rb\n", files: { ".hidden.rb": "", "steps.rb": step } },
+  { name: "selection/support-order", selection: ["--definitions", "**/*.rb"],
+    entries: ["support/b.rb", "support/a.rb", "steps.rb"],
+    files: { "support/a.rb": "CHECKER_SHARED\n", "support/b.rb": "CHECKER_SHARED = true\n", "steps.rb": step } },
+  { name: "selection/required-dependency", selection: ["--definitions", "steps.rb"], entries: ["steps.rb"],
+    dependencies: ["support/helper.rb"], files: { "steps.rb": "CHECKER_ROOT = true\nrequire_relative 'support/helper'\n" + step,
+      "support/helper.rb": "CHECKER_ROOT\n", "support/decoy.rb": "" } },
+  { name: "selection/wrong-entries", selection: ["--definitions", "steps.rb,extra.rb"], entries: ["steps.rb", "omitted.rb"],
+    expected: ["selected but not discovered: omitted.rb", "discovered but not selected: extra.rb"],
+    files: { "steps.rb": step, "extra.rb": "", "omitted.rb": "" } },
 ];
 
 /** A harness result reduced to comparable strings. */
@@ -192,19 +179,23 @@ async function suites(scratch) {
   const manifest = await readJson(join(rubyRoot, "manifest.json"));
   const groups = { ...manifest.groupOracles };
   for (const file of manifest.groupManifests ?? []) Object.assign(groups, (await readJson(within(rubyRoot, file))).groupOracles);
+  const files = await readJson(join(rubyRoot, "execution-files.json"));
+  assert.deepEqual(Object.keys(files).sort(), Object.keys(groups).sort(), "Ruby execution files must cover every parity group");
   const result = Object.entries(groups).map(([name, oracle]) => ({
     name: `ruby-parity/${name}`,
     prepare: async () => ({
       project: await materializeRubyGroup({ root: rubyRoot, scratch: join(scratch, name), oracle }),
       selection: rubyGroupSelection(oracle),
       expectsIncomplete: oracle.complete === false,
+      entries: files[name].entries,
+      dependencies: files[name].dependencies,
     }),
   }));
   for (const item of (await readJson("fixtures/language-parity/manifest.json")).cases) {
     const directory = join(scratch, "language-parity", item.id);
     result.push({
       name: `language-parity/${item.id}`,
-      prepare: async () => ({ project: directory, selection: await materializeParityLane({ directory, item, language: "ruby", extension: "rb" }) }),
+      prepare: async () => ({ project: directory, selection: await materializeParityLane({ directory, item, language: "ruby", extension: "rb" }), entries: ["steps.rb"] }),
     });
   }
   return result;
@@ -214,30 +205,30 @@ async function suites(scratch) {
  * Analyzer view: completeness, extracted registrations and the files discovery listed. Exit 2 is
  * accepted only for a suite whose oracle expects incompleteness and whose report says so.
  */
-async function analyze(project, selection, expectsIncomplete) {
+async function analyze(project, selection, expectsIncomplete, env) {
   const run = spawnSync(binary, [".", ...selection, "--reporters", "jsonl", "--no-metrics", "--explain-discovery",
-    "--emit-fingerprints", "fingerprints.jsonl"], { cwd: project, encoding: "utf8", timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+    "--emit-fingerprints", "fingerprints.jsonl"], { cwd: project, env, encoding: "utf8", timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
   if (run.error) throw new Error(`cannot run the analyzer: ${run.error.message}`);
   const rows = run.stdout.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
   const summary = rows.find((row) => row.type === "summary");
   if (run.status === 2 && expectsIncomplete && summary?.corpus.incomplete) return { complete: false };
-  if (run.error || run.signal || ![0, 1].includes(run.status)) {
-    throw new Error(`analyzer failed (${run.error?.message ?? run.signal ?? `exit ${run.status}`}): ${run.stderr.trim().split("\n").at(-1)}`);
+  if (![0, 1].includes(run.status)) {
+    throw new Error(`analyzer failed (${run.signal ?? `exit ${run.status}`}): ${run.stderr.trim().split("\n").at(-1)}`);
   }
   if (!summary) throw new Error("analyzer report has no summary record");
-  const listed = run.stderr.split("\n").flatMap((line) => line.match(/^cuke-dedup: definition (.+)$/)?.[1] ?? [])
-    // Discovery prints native separators; selected paths use `/`.
-    .map((path) => path.split(sep).join("/"));
+  if (summary.corpus.incomplete) return { complete: false };
+  // Discovery prints native separators; fixture paths use `/`.
+  const listed = discoveredDefinitions(run.stderr).map((path) => path.split(sep).join("/"));
   const registrations = (await readFile(join(project, "fingerprints.jsonl"), "utf8")).split("\n").filter(Boolean)
     .map((line) => JSON.parse(line))
     .map(({ path, line, matcherKind, matcher, matcherFlags }) =>
       ({ path, line, matcherKind, matcher, matcherFlags: [...matcherFlags].filter((flag) => flag !== "u").sort().join("") }));
-  return { complete: !summary.corpus.incomplete, listed, registrations };
+  return { complete: true, listed, registrations };
 }
 
 /** The suite's merged configuration, as `--print-config` reports it. */
-function effectiveConfig(project, selection) {
-  const run = spawnSync(binary, [".", ...selection, "--print-config"], { cwd: project, encoding: "utf8", timeout: 30_000 });
+function effectiveConfig(project, selection, env) {
+  const run = spawnSync(binary, [".", ...selection, "--print-config"], { cwd: project, env, encoding: "utf8", timeout: 30_000 });
   if (run.status !== 0) throw new Error(`analyzer --print-config failed: ${run.stderr.trim()}`);
   return JSON.parse(run.stdout);
 }
@@ -257,137 +248,38 @@ async function execute(project, files, paths) {
   return readJson(output);
 }
 
-/**
- * Ignore files applied through git. Discovery reads `.gitignore`, `.ignore` and
- * `.cuke-dedupignore` in each directory it enters, later files taking precedence, plus the user's
- * global git excludes, so a mirror holds one `.gitignore` per directory with their rules in that
- * order and keeps the global excludes. Matching stays case-sensitive, as in the `ignore` crate,
- * also where git defaults `core.ignoreCase` on. A directory the rules ignore is not entered, so its
- * ignore files are dropped: their rules reach only paths under it, which git reports ignored
- * already. A layout among the entered files whose cross-directory precedence the mirror cannot
- * reproduce throws.
- * @param {string} project The project directory.
- * @param {{path: string, rank: number, directory: string, text: Buffer}[]} files From `ignoreFiles`, with each `ruleText`.
- * @param {string[]} candidates Files to test.
- * @param {Buffer | undefined} excludes The global excludes file's bytes, from `globalExcludes`.
- * @returns {Promise<{entered: typeof files, ignored: Set<string>}>} The ignore files discovery
- *   reads and the ignored candidates.
- */
-async function applyIgnoreFiles(project, files, candidates, excludes) {
-  const mirror = await mkdtemp(join(tmpdir(), "cuke-ruby-ignore-"));
-  try {
-    const rules = new Map();
-    for (const { rank, directory, text } of files) rules.set(directory, [...(rules.get(directory) ?? []), [rank, text]]);
-    for (const [directory, sources] of rules) {
-      await mkdir(join(mirror, directory), { recursive: true });
-      await writeFile(join(mirror, directory, ".gitignore"), Buffer.concat(sources.sort(([a], [b]) => a - b).flatMap(([, text]) => [text, Buffer.from("\n")])));
+/** Checks discovery including dependencies, then asks Ruby to load only the fixture's entry files. */
+async function judge({ project, selection, entries, dependencies = [], expectsIncomplete }, env) {
+  assert.ok(Array.isArray(entries) && Array.isArray(dependencies), "expected Ruby entry and dependency file lists");
+  const expected = [...entries, ...dependencies];
+  assert.equal(new Set(expected).size, expected.length, "expected distinct Ruby files");
+  for (const file of expected) {
+    if (typeof file !== "string" || !file.endsWith(".rb") || /[\x00-\x1f\x7f\\]/u.test(file)) {
+      throw new Error(`unsupported Ruby file name ${JSON.stringify(file)}`);
     }
-    for (const candidate of candidates) {
-      await mkdir(dirname(join(mirror, candidate)), { recursive: true });
-      await writeFile(join(mirror, candidate), "");
-    }
-    // Inherited variables (a pre-push hook sets GIT_DIR) would redirect git. Git resolves
-    // `core.excludesFile` differently from the analyzer's `ignore` crate, so its own config is
-    // replaced by a copy of the file the crate resolves. The copy is always set, empty when there is
-    // none, since an unset `core.excludesFile` makes git read its XDG default.
-    const empty = join(mirror, ".empty-gitconfig");
-    await writeFile(empty, "");
-    const global = join(mirror, ".global-excludes");
-    await writeFile(global, excludes ?? "");
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: "1" };
-    const config = ["-c", "core.ignoreCase=false", "-c", `core.excludesFile=${global}`];
-    /** Runs git in the mirror, outside the caller's repository; a launch error, signal or status outside `ok` throws. */
-    const git = (args, input, ok = [0]) => {
-      const run = spawnSync("git", [...config, ...args], { cwd: mirror, env, input, encoding: "utf8" });
-      if (run.error) throw new Error(`cannot run git: ${run.error.message}`);
-      if (run.signal || !ok.includes(run.status)) throw new Error(`git ${args[0]} failed (${run.signal ?? run.status}): ${run.stderr.trim()}`);
-      return run.stdout;
-    };
-    /** The paths git's rules ignore; a path under an ignored directory counts. */
-    const ignored = (paths) => new Set(paths.length === 0 ? [] : git(["check-ignore", "--no-index", "-z", "--stdin"], paths.join("\0"), [0, 1]).split("\0").filter(Boolean));
-    // No template: its `info/exclude` is not a file discovery reads.
-    git(["init", "-q", "--template="]);
-    // Probed without the trailing `/`: git then decides from the parent's rules, as the walk does
-    // before entering, and a `dir/` form would also apply the directory's own `.gitignore`.
-    const pruned = ignored([...new Set(files.map(({ directory }) => directory.slice(0, -1)).filter(Boolean))]);
-    const entered = files.filter(({ directory }) => !pruned.has(directory.slice(0, -1)));
-    const conflict = ignoreLayoutConflict(entered);
-    if (conflict) throw new Error(`unsupported ignore-file layout in ${project}: ${conflict}`);
-    return { entered, ignored: ignored(candidates) };
-  } finally {
-    await rm(mirror, { recursive: true, force: true });
+    within(project, file);
   }
-}
-
-/** `path` from the analyzer's working directory; `..` is left to the OS, as symlinks need. */
-const anchor = (project, path) => (isAbsolute(path) ? path : `${project}${sep}${path}`);
-
-/** The file at `path` from the analyzer's working directory, or `undefined` when unreadable. */
-function readAnchored(project, path) {
-  try {
-    return readFileSync(anchor(project, path));
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The bytes of the global excludes file discovery applies in `project`, or `undefined` when there
- * is none or it is unreadable, which leaves no rules, as in the crate. Rust's `home_dir` reads an
- * empty HOME as unset and asks the password database.
- * @param {string} project The project directory, the analyzer's working directory.
- * @returns {Buffer | undefined} The file's `ruleText`.
- */
-function globalExcludes(project) {
-  /** The file at `candidate` from the analyzer's working directory. */
-  const read = (candidate) => readAnchored(project, candidate);
-  const path = globalExcludesPath({ env: process.env, home: homedir() || userInfo().homedir, read });
-  const bytes = path ? read(path) : undefined;
-  return bytes && ruleText(bytes);
-}
-
-/** Every regular file under `directory`, root-relative and `/`-separated; links are not followed. */
-async function listFiles(root, directory = "") {
-  const entries = await readdir(join(root, directory), { withFileTypes: true });
-  const nested = await Promise.all(entries.map((entry) => {
-    const path = directory ? `${directory}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) return listFiles(root, path);
-    return entry.isFile() ? [path] : [];
-  }));
-  return nested.flat();
-}
-
-/**
- * Problems for one prepared suite, or `null` when the analyzer reports it incomplete. The files
- * Ruby loads come from the effective configuration and ignore files, not from discovery, and a
- * selected file that discovery did not list is a problem of its own.
- */
-async function judge({ project, selection, expectsIncomplete }) {
-  const analyzer = await analyze(project, selection, expectsIncomplete);
+  const analyzer = await analyze(project, selection, expectsIncomplete, env);
   if (!analyzer.complete) return null;
-  const config = effectiveConfig(project, selection);
-  const paths = await listFiles(project);
-  // Discovery reports definitions one per stderr line, so a name holding a line break cannot be
-  // compared; globset would still select it.
-  const unlisted = paths.find((path) => /[\n\r]/.test(path));
-  if (unlisted) throw new Error(`unsupported file name in ${project}: ${JSON.stringify(unlisted)}`);
-  const read = ignoreFiles(paths, config);
-  // Every rule source discovery reads, each read once: the project's ignore files and the global
-  // excludes file.
-  const texts = await Promise.all(read.map(async ({ path }) => ruleText(await readFile(join(project, path)))));
-  const excludes = globalExcludes(project);
-  const configured = selectedFiles(paths, config);
-  const { entered, ignored } = await applyIgnoreFiles(project, read.map((file, index) => ({ ...file, text: texts[index] })), configured, excludes);
-  const whitelist = hiddenWhitelistConflict(paths, [...entered.map(({ text }) => text), ...(excludes ? [excludes] : [])].map((text) => text.toString("utf8")), config);
-  if (whitelist) throw new Error(`unsupported ignore rules in ${project}: ${whitelist}`);
-  const files = configured.filter((file) => !ignored.has(file));
-  return [...undiscovered(files, analyzer.listed), ...problems(analyzer, await execute(project, files, config.rubyLoadPaths ?? []))];
+  const differences = selectionProblems(expected, analyzer.listed);
+  if (differences.length > 0) return differences;
+  const config = effectiveConfig(project, selection, env);
+  return problems(analyzer, await execute(project, entries.toSorted(), config.rubyLoadPaths ?? []));
 }
 
 const scratch = await mkdtemp(join(tmpdir(), "cuke-ruby-execution-"));
 const failures = [];
 const counts = { matched: 0, exempt: 0, incomplete: 0 };
 try {
+  // Own the ambient ignore inputs so explicit expectations do not depend on the user's Git files.
+  const home = join(scratch, "home");
+  await mkdir(home);
+  const emptyConfig = join(home, ".gitconfig");
+  await writeFile(emptyConfig, "");
+  const analyzerEnv = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("GIT_"))),
+    HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_SYSTEM: emptyConfig,
+  };
   for (const control of controls) {
     const project = join(scratch, control.name);
     for (const [file, source] of Object.entries(control.files)) {
@@ -407,7 +299,7 @@ try {
       await mkdir(dirname(join(project, file)), { recursive: true });
       await writeFile(join(project, file), source);
     }
-    const saved = { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+    const env = { ...analyzerEnv };
     if (control.globalExcludes !== undefined) {
       // The crate rejects an `excludesfile` value with whitespace, which a temporary directory may
       // hold, so the value is relative to the project, the analyzer's working directory. `null`
@@ -415,19 +307,15 @@ try {
       const excludes = `${project}.excludes`;
       if (control.globalExcludes !== null) await writeFile(excludes, control.globalExcludes);
       await writeFile(`${excludes}.gitconfig`, `[core]\n\texcludesFile = ../${basename(excludes)}\n`);
-      process.env.GIT_CONFIG_GLOBAL = `${excludes}.gitconfig`;
+      env.GIT_CONFIG_GLOBAL = `${excludes}.gitconfig`;
     }
     if (control.xdgIgnore !== undefined) {
       await mkdir(`${project}.xdg/git`, { recursive: true });
       await writeFile(`${project}.xdg/git/ignore`, control.xdgIgnore);
-      process.env.XDG_CONFIG_HOME = `${project}.xdg`;
+      env.XDG_CONFIG_HOME = `${project}.xdg`;
     }
-    const observed = await judge({ project, selection: control.selection }).catch((error) => [`error: ${error.message}`]);
-    for (const [name, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-    const expected = control.error ? [`error: unsupported ${control.error[0]} in ${project}: ${control.error[1]}`] : [];
+    const observed = await judge({ ...control, project }, env).catch((error) => [`error: ${error.message}`]);
+    const expected = control.expected ?? [];
     try {
       assert.deepEqual(observed, expected);
     } catch {
@@ -436,7 +324,7 @@ try {
   }
   const seen = new Set();
   for (const suite of await suites(scratch)) {
-    const observed = await suite.prepare().then(judge).catch((error) => [`error: ${error.message}`]);
+    const observed = await suite.prepare().then((prepared) => judge(prepared, analyzerEnv)).catch((error) => [`error: ${error.message}`]);
     if (observed === null) {
       counts.incomplete += 1;
     } else if (exempt.has(suite.name)) {
