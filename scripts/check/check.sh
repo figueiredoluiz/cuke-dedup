@@ -96,6 +96,7 @@ if [[ "$mode" == "full" ]]; then
 fi
 
 python3 -m unittest discover -s scripts/release -p 'test_*.py'
+python3 -m unittest discover -s scripts/check -p 'test_*.py'
 
 if [[ "$check_actions" == "1" ]]; then
   if ! command -v actionlint >/dev/null 2>&1; then

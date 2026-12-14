@@ -1,7 +1,8 @@
 """Controls for scoped advisory Clippy on Git snapshots."""
 
 import argparse
-from contextlib import chdir
+from contextlib import chdir, redirect_stderr, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -13,14 +14,21 @@ from unittest.mock import Mock, patch
 import advisory_clippy as pilot
 
 
+def isolated_git_env():
+    """Keep Git fixture behavior independent of contributor configuration."""
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return env
+
+
 class AdvisoryClippyTests(unittest.TestCase):
     """Exercise scope selection and diagnostic matching without compiling fixtures."""
 
     def test_staged_scope_excludes_tests_deletions_and_unstaged_paths(self):
         """Select changed source modules from the staged tree of an unborn branch."""
-        env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-        with tempfile.TemporaryDirectory() as folder, chdir(folder), patch.dict(os.environ, env, clear=True):
-            pilot.git("init", "--quiet")
+        with (tempfile.TemporaryDirectory() as folder, chdir(folder),
+              patch.dict(os.environ, isolated_git_env(), clear=True)):
+            pilot.git("init", "--quiet", "--template=")
             kept = {"src/config.rs", "src/discovery/ignore_rules.rs", "src/ruby/config.rs",
                     "src/source_adapter/config.rs", "src/typescript/project_resolution.rs"}
             excluded = {"src/config/tests.rs", "src/configuration.rs", "src/discovery/tests/budget.rs",
@@ -54,6 +62,28 @@ class AdvisoryClippyTests(unittest.TestCase):
             raw, _ = pilot.snapshot_diff(argparse.Namespace(outgoing=None), Path(folder) / "after")
             self.assertEqual(pilot.changed_modules(raw), kept - {"src/config.rs"})
             self.assertEqual(pilot.changed_modules(b"README.md\0src/cli.rs\0"), set())
+
+    def test_outgoing_scope_uses_the_selected_tip(self):
+        """Select additions from the outgoing tip while omitting deletions and staged edits."""
+        with (tempfile.TemporaryDirectory() as folder, chdir(folder),
+              patch.dict(os.environ, isolated_git_env(), clear=True)):
+            pilot.git("init", "--quiet", "--template=")
+            pilot.git("config", "user.name", "Fixture")
+            pilot.git("config", "user.email", "fixture@example.test")
+            Path("src").mkdir()
+            Path("src/config.rs").touch()
+            pilot.git("add", "src/config.rs")
+            pilot.git("commit", "--quiet", "-m", "Base")
+            base = pilot.git("rev-parse", "HEAD").decode().strip()
+            Path("src/discovery.rs").touch()
+            pilot.git("rm", "--quiet", "src/config.rs")
+            pilot.git("add", "src/discovery.rs")
+            pilot.git("commit", "--quiet", "-m", "Tip")
+            tip = pilot.git("rev-parse", "HEAD").decode().strip()
+            Path("src/config.rs").write_text("// staged only\n", encoding="utf-8")
+            pilot.git("add", "src/config.rs")
+            raw, _ = pilot.snapshot_diff(argparse.Namespace(outgoing=[base, tip]), Path(folder) / "scratch")
+            self.assertEqual(pilot.changed_modules(raw), {"src/discovery.rs"})
 
     def test_only_primary_spans_of_the_selected_crate_and_lint_count(self):
         """Exclude unrelated files, targets and lint codes, and deduplicate primary sites."""
@@ -153,6 +183,57 @@ class AdvisoryClippyTests(unittest.TestCase):
                 pilot.stop_windows_tree(process, recovery)
             process.kill.assert_called_once()
             self.assertTrue(recovery.is_file())
+
+    def test_cargo_timeout_terminates_children(self):
+        """Use the platform's cleanup path and preserve the original timeout."""
+        with (patch.object(pilot.subprocess, "Popen") as spawn,
+              patch.object(pilot, "os") as platform,
+              patch.object(pilot, "signal") as signals,
+              patch.object(pilot, "stop_windows_tree") as terminate):
+            process = spawn.return_value.__enter__.return_value
+            process.wait.side_effect = subprocess.TimeoutExpired("cargo", 1)
+            env = {"CARGO_TARGET_DIR": "advisory-clippy-target"}
+            for platform_name in ("nt", "posix"):
+                with self.subTest(platform=platform_name):
+                    terminate.reset_mock()
+                    platform.killpg.reset_mock()
+                    platform.name = platform_name
+                    with self.assertRaises(subprocess.TimeoutExpired) as error:
+                        pilot.cargo(["clippy"], Path.cwd(), env, subprocess.DEVNULL, 1)
+                    self.assertIs(error.exception, process.wait.side_effect)
+                    if platform_name == "nt":
+                        terminate.assert_called_once_with(process, Path("advisory-clippy-target.cleanup-required"))
+                        platform.killpg.assert_not_called()
+                    else:
+                        platform.killpg.assert_called_once_with(process.pid, signals.SIGKILL)
+                        terminate.assert_not_called()
+
+    def test_cleanup_marker_withholds_cache_until_manual_recovery(self):
+        """Explain recovery while the marker exists and allow the next run after its removal."""
+        cache = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        recovery = cache / "advisory-clippy-target.cleanup-required"
+        recovery.touch()
+        errors, output = io.StringIO(), io.StringIO()
+        with (patch.dict(os.environ, {"CUKE_STATIC_ANALYSIS": "1"}),
+              patch.object(pilot.sys, "argv", ["advisory_clippy.py", "--staged"]),
+              patch.object(pilot, "git", return_value=os.fsencode(cache) + b"\n"),
+              patch.object(pilot, "snapshot_diff", return_value=(b"src/config.rs\0", {})),
+              patch.object(pilot, "inspect_tree", return_value=[]) as inspect,
+              redirect_stderr(errors), redirect_stdout(output)):
+            pilot.main()
+            inspect.assert_not_called()
+            self.assertTrue(recovery.is_file())
+            self.assertIn("Advisory Clippy incomplete", errors.getvalue())
+            self.assertIn(
+                f"Restart Windows, then remove {recovery} and retry.",
+                errors.getvalue(),
+            )
+            self.assertEqual(output.getvalue(), "")
+
+            recovery.unlink()
+            pilot.main()
+            inspect.assert_called_once()
+            self.assertIn("0 expect_used site(s) in 1 changed file(s)", output.getvalue())
 
     def test_opt_out_does_not_resolve_git_inputs(self):
         """Keep Git and Cargo out of the disabled path."""

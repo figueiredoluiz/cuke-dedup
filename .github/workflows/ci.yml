@@ -176,6 +176,7 @@ jobs:
           echo "$RUNNER_TEMP/actionlint-bin" >> "$GITHUB_PATH"
       - run: actionlint .github/workflows/*.yml
       - run: python3 -m unittest discover -s scripts/ci
+      - run: python3 -m unittest discover -s scripts/check -p 'test_*.py'
 
   rust-stable-platforms:
     needs: metadata

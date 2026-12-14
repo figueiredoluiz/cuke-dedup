@@ -17,6 +17,10 @@ MODULES = (
 )
 TEST_PARTS = {"test", "tests", "test.rs", "tests.rs", "fixtures"}
 MAX_FINDINGS_SHOWN = 20
+WINDOWS_RECOVERY = (
+    "could not confirm Windows Cargo cleanup. "
+    "Restart Windows, then remove {marker} and retry."
+)
 
 
 def git(*args, env=None, data=None):
@@ -80,7 +84,7 @@ def stop_windows_tree(process, recovery):
         recovery.touch()
         if process.poll() is None:
             process.kill()
-        raise ValueError(f"could not confirm Windows Cargo cleanup; see {recovery}") from error
+        raise ValueError(WINDOWS_RECOVERY.format(marker=recovery)) from error
 
 
 def cargo(args, source, env, output, timeout):
@@ -197,7 +201,7 @@ def main():
                 lock_cache(lock)
                 recovery = target.with_suffix(".cleanup-required")
                 if recovery.exists():
-                    raise ValueError(f"previous Windows Cargo cleanup was not confirmed; see {recovery}")
+                    raise ValueError(WINDOWS_RECOVERY.format(marker=recovery))
                 findings = inspect_tree(scratch / "source", index_env, selected, target)
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
         print(f"Advisory Clippy incomplete: {error}", file=sys.stderr)
