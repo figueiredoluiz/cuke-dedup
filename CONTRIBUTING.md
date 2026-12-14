@@ -40,6 +40,10 @@ git config core.hooksPath .githooks
 
 The commit hook checks the staged patch for secrets, whitespace errors and malformed npm manifests. The push hook checks the outgoing range on a clean checkout, including function documentation for source edits and workflow lint for workflow or local Action metadata edits. Fetch `origin main` before the first push of a new branch.
 
+Set `CUKE_STATIC_ANALYSIS=1` when committing or pushing to run the advisory Clippy pilot. It uses the project's pinned toolchain to report `expect_used` in changed production configuration and discovery files from the staged or outgoing snapshot. The pilot keeps its own Cargo package and build caches under Git metadata. Warnings and incomplete runs are advisory.
+
+If the pilot reports unconfirmed Windows Cargo cleanup, restart Windows. Then remove the reported `advisory-clippy-target.cleanup-required` file and retry.
+
 ## Running the checks
 
 | Command | What it does |

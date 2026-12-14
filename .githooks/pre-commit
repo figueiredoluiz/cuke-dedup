@@ -25,3 +25,12 @@ git diff --cached --no-renames --diff-filter=AMT --name-only -z -- package.json 
     esac
     git show ":$manifest" | node -e 'JSON.parse(require("node:fs").readFileSync(0, "utf8"))'
   done
+
+if [[ "${CUKE_STATIC_ANALYSIS:-}" == 1 ]]; then
+  python_cmd=python3
+  if [[ "${OS:-}" == Windows_NT ]] || ! command -v "$python_cmd" >/dev/null 2>&1; then
+    python_cmd=python
+  fi
+  "$python_cmd" scripts/check/advisory_clippy.py --staged ||
+    echo "Advisory Clippy incomplete." >&2
+fi
