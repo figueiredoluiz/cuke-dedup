@@ -128,8 +128,8 @@ const SCOPES = [
     files: () => ALL_RUST_SOURCES.filter(
       (path) => isTestPath(path) || path.startsWith("fuzz/"),
     ),
-    maximumPercentage: 2.00,
-    maximumDuplicatedLines: 1507,
+    maximumPercentage: 1.94,
+    maximumDuplicatedLines: 1505,
     minimumFiles: 12,
     minimumLines: 15_000,
   },
