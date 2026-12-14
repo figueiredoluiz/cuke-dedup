@@ -144,8 +144,7 @@ impl std::error::Error for OutsideRoots {}
 enum Access {
     Git,
     Source(Option<u32>),
-    #[cfg(windows)]
-    Directory,
+    Directory { list: bool },
 }
 
 /// Canonical project and load-path directories authorized by the caller.
@@ -253,10 +252,16 @@ impl<'a> InputRoots<'a> {
         Ok(entry.map(|(_, resolved)| resolved))
     }
 
+    /// Resolves a directory alias under the same root and hop limits as a source lookup.
+    pub(crate) fn directory_target(self, path: &Path) -> Result<Option<PathBuf>> {
+        let entry = available(self.walk(path, Access::Directory { list: false }))?;
+        Ok(entry.map(|(_, target)| target))
+    }
+
     /// Opens the parent for a Windows filename query without following an unapproved link.
     #[cfg(windows)]
     pub(crate) fn source_directory(self, path: &Path) -> Result<Option<File>> {
-        let entry = available(self.walk(path, Access::Directory))?;
+        let entry = available(self.walk(path, Access::Directory { list: true }))?;
         Ok(entry.map(|(handle, _)| handle))
     }
 
@@ -330,9 +335,7 @@ impl<'a> InputRoots<'a> {
                 continue;
             }
             let parent = parents.last().expect("the selected root stays open");
-            let leaf = remaining.is_empty();
-            #[cfg(windows)]
-            let leaf = leaf && access != Access::Directory;
+            let leaf = remaining.is_empty() && !matches!(access, Access::Directory { .. });
             let entry = match platform::open_component(
                 parent,
                 &name,
@@ -427,8 +430,7 @@ impl<'a> InputRoots<'a> {
                 }
             }
         }
-        #[cfg(windows)]
-        if access == Access::Directory {
+        if matches!(access, Access::Directory { .. }) {
             return Ok(parents.pop().map(|handle| (handle, resolved)));
         }
         if access == Access::Git {
@@ -687,20 +689,29 @@ mod platform {
         Some(1)
     }
 
-    /// Opens the canonical checkout directory selected by the operator.
-    pub(super) fn open_root(repository: &Path, access: Access) -> io::Result<File> {
-        if !matches!(access, Access::Source(_)) {
-            return handle::open_ambient_dir(repository, cap_primitives::ambient_authority());
-        }
-        // Ruby can traverse a root and read named entries without directory listing access.
+    /// A metadata lookup can succeed even when the directory denies listing or explicit traversal.
+    /// Source reads retain their existing traversal and attribute requirements.
+    fn directory_access(access: Access) -> u32 {
         const FILE_TRAVERSE: u32 = 0x0020;
         const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+        if matches!(access, Access::Directory { list: false }) {
+            0
+        } else {
+            FILE_TRAVERSE | FILE_READ_ATTRIBUTES
+        }
+    }
+
+    /// Opens the canonical checkout directory selected by the operator.
+    pub(super) fn open_root(repository: &Path, access: Access) -> io::Result<File> {
+        if matches!(access, Access::Git | Access::Directory { list: true }) {
+            return handle::open_ambient_dir(repository, cap_primitives::ambient_authority());
+        }
         const FILE_SHARE_READ: u32 = 0x1;
         const FILE_SHARE_WRITE: u32 = 0x2;
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
         use std::os::windows::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new()
-            .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES)
+            .access_mode(directory_access(access))
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(repository);
@@ -761,6 +772,9 @@ mod platform {
         if leaf && !entry.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, NotRegular));
         }
+        if matches!(access, Access::Directory { .. }) && !entry.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
         let file = if leaf {
             let mut opts = handle::OpenOptions::new();
             opts.read(true)
@@ -770,37 +784,19 @@ mod platform {
                 opts.share_mode(mode);
             }
             handle::open(parent, name, &opts)?
-        } else if matches!(access, Access::Directory) && !final_component {
-            // Ruby can traverse a directory it cannot list, so source parents need no listing
-            // access and a denial must not read as a missing candidate.
-            use cap_primitives::fs::OpenOptionsExt;
-            const FILE_TRAVERSE: u32 = 0x0020;
-            const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-            const FILE_SHARE_READ: u32 = 0x1;
-            const FILE_SHARE_WRITE: u32 = 0x2;
-            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-            let mut opts = handle::OpenOptions::new();
-            opts.access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                ._cap_fs_ext_follow(handle::FollowSymlinks::No);
-            share_blocking(handle::open(parent, name, &opts), access)?
         } else {
-            // Git reads and the final stored-name query parent need listing access; every other
-            // intermediate parent only needs traversal.
+            // Git reads and the final stored-name query parent need listing access.
             use cap_primitives::fs::OpenOptionsExt;
-            const FILE_TRAVERSE: u32 = 0x0020;
-            const FILE_READ_ATTRIBUTES: u32 = 0x0080;
             const FILE_SHARE_READ: u32 = 0x1;
             const FILE_SHARE_WRITE: u32 = 0x2;
             const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
             let listing = matches!(access, Access::Git)
-                || (matches!(access, Access::Directory) && final_component);
+                || (matches!(access, Access::Directory { list: true }) && final_component);
             let opened = if listing {
                 handle::open_dir_nofollow(parent, name)
             } else {
                 let mut opts = handle::OpenOptions::new();
-                opts.access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES)
+                opts.access_mode(directory_access(access))
                     .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
                     .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
                     ._cap_fs_ext_follow(handle::FollowSymlinks::No);

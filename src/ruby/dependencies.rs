@@ -271,11 +271,12 @@ fn resolve_graph(
         .cloned()
         .collect();
     // An entry point that cannot be canonicalized loses only its own edges; extraction reports it.
-    let entry_points: BTreeSet<_> = queue
+    let mut entry_points: BTreeSet<_> = queue
         .iter()
         .filter_map(|f| canonical_platform_path(&f.path).ok())
         .collect();
     let mut known = entry_points.clone();
+    let runner = std::cell::OnceCell::new();
     // Skipped Ruby files by canonical path. A load this graph admits analyzes the file, so it is no
     // longer skipped; targets are canonical, discovered paths derive from the normalized root.
     let mut skipped: std::collections::BTreeMap<_, _> = files
@@ -397,6 +398,21 @@ fn resolve_graph(
                     ));
                     continue;
                 }
+                // A narrow glob cannot establish that this source loads only through its caller.
+                // Check once per new target. A partial runner scan cannot prove load order.
+                let independent = runner.get_or_init(|| {
+                    runner_entries(
+                        &root,
+                        alias.as_deref(),
+                        crate::resource_limits::MAX_WORKSPACE_SCAN_ENTRIES,
+                    )
+                });
+                if !independent
+                    .as_ref()
+                    .is_ok_and(|files| file_identity(&target).is_ok_and(|id| !files.contains(&id)))
+                {
+                    entry_points.insert(target.clone());
+                }
                 known.insert(target.clone());
                 if let Some(discovered) = skipped.remove(&target) {
                     promoted.insert(discovered);
@@ -435,6 +451,109 @@ fn resolve_graph(
     files
         .skipped_definitions
         .retain(|file| !promoted.contains(&file.path));
+    Ok(())
+}
+
+/// Compares actual files so hard links and alternate directory spellings share an identity.
+#[cfg(unix)]
+fn file_identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let info = path.metadata()?;
+    Ok((info.dev(), info.ino()))
+}
+
+/// Obtains the volume serial and file index without opening the source for reading.
+#[cfg(windows)]
+fn file_identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().access_mode(0).open(path)?;
+    let info = winx::winapi_util::file::information(&file)?;
+    Ok((info.volume_serial_number(), info.file_index()))
+}
+
+/// Cucumber-Ruby expands features and vendor/{gems,plugins}/*/cucumber before the recursive glob.
+/// Check independently loaded files without selecting them for analysis or executing their code.
+fn runner_entries(
+    root: &Path,
+    project_alias: Option<&Path>,
+    limit: usize,
+) -> anyhow::Result<BTreeSet<(u64, u64)>> {
+    // Default entry points are project-relative. Do not search configured load paths per entry.
+    let roots = source_roots(root, project_alias, &[], &[]);
+    let mut entries = BTreeSet::new();
+    let mut work = WorkBudget::new(limit);
+    collect_runner_sources(&root.join("features"), roots, &mut entries, &mut work)?;
+    for vendor in ["vendor/gems", "vendor/plugins"] {
+        let Some(directory) = roots.directory_target(&root.join(vendor))? else {
+            continue;
+        };
+        for package in std::fs::read_dir(directory)? {
+            anyhow::ensure!(work.admit(1), "Ruby runner entry limit exceeded");
+            let package = package?;
+            let name = package.file_name();
+            let name = name.as_encoded_bytes();
+            if name.starts_with(b".") {
+                continue;
+            }
+            // The first glob matches any entry named cucumber. Cucumber then normalizes
+            // backslashes before checking its type and expanding the second glob.
+            if name.iter().any(|byte| b"*?[{\\".contains(byte)) {
+                if let Some(dir) = roots.directory_target(&package.path())? {
+                    anyhow::ensure!(
+                        !crate::contained_read::candidate_exists(&dir.join("cucumber")),
+                        "ambiguous Ruby runner glob"
+                    );
+                }
+                continue;
+            }
+            collect_runner_sources(
+                &package.path().join("cucumber"),
+                roots,
+                &mut entries,
+                &mut work,
+            )?;
+        }
+    }
+    Ok(entries)
+}
+
+/// The recursive glob skips dot names and linked subdirectories. A file link's visible suffix
+/// controls loading, even when the target has a different extension.
+fn collect_runner_sources(
+    directory: &Path,
+    roots: InputRoots<'_>,
+    entries: &mut BTreeSet<(u64, u64)>,
+    work: &mut WorkBudget,
+) -> anyhow::Result<()> {
+    let Some(directory) = roots.directory_target(directory)? else {
+        return Ok(());
+    };
+    let mut stack = vec![std::fs::read_dir(directory)?];
+    while let Some(current) = stack.last_mut() {
+        let Some(entry) = current.next() else {
+            stack.pop();
+            continue;
+        };
+        anyhow::ensure!(work.admit(1), "Ruby runner entry limit exceeded");
+        let entry = entry?;
+        if entry.file_name().as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            // Bound open directory handles as well as total work.
+            anyhow::ensure!(stack.len() < 64, "Ruby runner directory depth exceeded");
+            stack.push(std::fs::read_dir(entry.path())?);
+        } else if entry.path().extension().is_some_and(|ext| ext == "rb") {
+            if kind.is_file() {
+                entries.insert(file_identity(&entry.path())?);
+            } else if kind.is_symlink() {
+                if let Some(target) = roots.readable_file(&entry.path())? {
+                    entries.insert(file_identity(&target)?);
+                }
+            }
+        }
+    }
     Ok(())
 }
 
