@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 
 /// Index metadata is shared by the walk, conventional selection and dependency discovery.
@@ -238,7 +238,16 @@ fn visit_index(
         }
         let (empty, status, stderr) =
             read_git_process(git.args(["--stage", "-z"]), failure, |stdout| {
-                visit_index_records(stdout, &mut visit)
+                visit_index_records(
+                    BufReader::new(stdout),
+                    IndexListingLimits {
+                        records: MAX_DISCOVERY_WALK_ENTRIES,
+                        // Two 64 MiB snapshot inputs can contribute to a split index.
+                        listing_bytes: 128 * 1024 * 1024,
+                        record_bytes: MAX_CHANGED_PATH_BYTES as u64 + 1,
+                    },
+                    &mut visit,
+                )
             })?;
         // Older Git rejects --sparse with a usage error before listing any entries.
         if sparse && empty && status.code() == Some(129) {
@@ -254,24 +263,36 @@ fn visit_index(
     }
 }
 
+struct IndexListingLimits {
+    records: usize,
+    listing_bytes: u64,
+    record_bytes: u64,
+}
+
 /// Streams bounded records and reports whether Git emitted an empty listing.
 fn visit_index_records(
-    stdout: ChildStdout,
+    reader: impl BufRead,
+    limits: IndexListingLimits,
     visit: &mut impl FnMut(&[u8], &[u8]) -> Result<()>,
 ) -> Result<bool> {
-    // Two 64 MiB snapshot inputs can contribute to a split index.
-    let mut reader = BufReader::new(stdout).take(128 * 1024 * 1024 + 1);
+    let mut reader = reader.take(limits.listing_bytes + 1);
     let mut record = Vec::new();
-    let mut remaining = MAX_DISCOVERY_WALK_ENTRIES;
+    let mut remaining = limits.records;
     loop {
         record.clear();
+        // At the count limit, one byte distinguishes an overflow from EOF.
+        let read_limit = if remaining == 0 {
+            1
+        } else {
+            limits.record_bytes
+        };
         if reader
             .by_ref()
-            .take(MAX_CHANGED_PATH_BYTES as u64 + 1)
+            .take(read_limit)
             .read_until(0, &mut record)?
             == 0
         {
-            return Ok(remaining == MAX_DISCOVERY_WALK_ENTRIES);
+            return Ok(remaining == limits.records);
         }
         ensure!(
             remaining > 0 && reader.limit() > 0 && record.pop() == Some(0),

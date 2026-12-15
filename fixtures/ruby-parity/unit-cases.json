@@ -3286,6 +3286,31 @@
         }
       ]
     },
+    "src/modes/index_links/tests/listing.rs": {
+      "tests": [
+        {
+          "name": "index_listing_stops_at_record_count",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git index listing bounds apply before language selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "index_listing_preserves_framing_at_byte_limits",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git index record framing is shared by all adapters.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "index_listing_shares_the_byte_limit_across_records",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The shared Git listing byte limit applies before language selection.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/modes/tests.rs": {
       "tests": [
         {
