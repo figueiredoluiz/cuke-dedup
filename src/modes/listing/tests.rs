@@ -31,6 +31,7 @@ fn listing_fixture() -> (tempfile::TempDir, PathBuf) {
     fs::write(suite.join("content[1]"), "base").unwrap();
     fs::write(root.join("outside"), "base").unwrap();
     git(&root, &["init", "--quiet"]);
+    git(&root, &["config", "--local", "core.excludesFile", ""]);
     git(&root, &["add", "--", "."]);
     git(
         &root,
@@ -150,6 +151,9 @@ fn literal_git_queries_bound_the_native_arguments() {
         PathBuf::from("a".repeat(6 * 1024)),
         PathBuf::from("b".repeat(6 * 1024)),
     ]);
+    for path in &total {
+        assert!(literal_arguments(&BTreeSet::from([path.clone()])).is_ok());
+    }
     let error = literal_arguments(&total).unwrap_err();
     assert!(error.to_string().contains("command byte limit"), "{error}");
 }
