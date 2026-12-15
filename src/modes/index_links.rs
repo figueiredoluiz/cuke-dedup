@@ -4,9 +4,10 @@ use crate::contained_read::{Contained, LINK_REMEDY};
 use crate::resource_limits::{WorkBudget, MAX_CHANGED_PATH_BYTES, MAX_DISCOVERY_WALK_ENTRIES};
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::Metadata;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
 #[cfg(all(test, unix))]
@@ -30,7 +31,7 @@ impl IndexLinks {
     /// Separates the metadata budget from the shared allowance for matching content.
     pub(super) fn with_limits(
         git: &ChangedGit,
-        mut remaining: usize,
+        remaining: usize,
         blob_bytes: usize,
     ) -> Result<Self> {
         // The index covers the checkout, including explicitly authorized sibling Ruby roots.
@@ -40,47 +41,11 @@ impl IndexLinks {
             command().args(["config", "--type=bool", "--get", "core.symlinks"]),
             "failed to read Git symlink settings",
         )?;
-        let mut paths = BTreeMap::new();
-        let mut folded = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
-        if symlinks.as_deref() == Some(b"false\n") {
-            visit_index(command, |header, raw| {
-                if let Some(oid) = header
-                    .strip_prefix(b"120000 ")
-                    .and_then(|h| h.strip_suffix(b" 0"))
-                {
-                    ensure!(
-                        matches!(oid.len(), 40 | 64) && oid.iter().all(u8::is_ascii_hexdigit),
-                        "invalid Git index link ID"
-                    );
-                    remaining = remaining
-                        .checked_sub(header.len() + raw.len() + 2)
-                        .context("Git index links exceed their byte limit")?;
-                    let path = path_from_git_bytes(raw)?;
-                    ensure!(
-                        !path.as_os_str().is_empty()
-                            && path.components().all(|c| matches!(c, Component::Normal(_))),
-                        "invalid relative Git index link"
-                    );
-                    let oid = std::str::from_utf8(oid)?.to_owned();
-                    folded.entry(fold(&path)).or_default().push(path.clone());
-                    paths.insert(path, Some(oid));
-                }
-                Ok(())
-            })?;
-            if !folded.is_empty() {
-                // An exact record for a regular file or conflict takes precedence over an alias.
-                visit_index(command, |_, raw| {
-                    let path = path_from_git_bytes(raw)?;
-                    if !paths.contains_key(&path) && folded.contains_key(&fold(&path)) {
-                        remaining = remaining
-                            .checked_sub(raw.len() + 1)
-                            .context("Git index aliases exceed their byte limit")?;
-                        paths.insert(path, None);
-                    }
-                    Ok(())
-                })?;
-            }
-        }
+        let LinkNames { paths, folded } = if symlinks.as_deref() == Some(b"false\n") {
+            collect_link_names(command, remaining)?
+        } else {
+            LinkNames::default()
+        };
         Ok(Self {
             root: root.clone(),
             paths,
@@ -133,23 +98,8 @@ impl IndexLinks {
         };
         let mut query = self.lock()?;
         let oid = match self.paths.get(relative) {
-            Some(oid) => oid.as_ref(),
-            None => {
-                let mut matched = None;
-                if let Some(candidates) = self.folded.get(&fold(relative)) {
-                    for candidate in candidates {
-                        if same_entry(&self.root, candidate, path, &mut query.probes)? {
-                            ensure!(
-                                matched.is_none(),
-                                "ambiguous Git index link {}",
-                                path.display()
-                            );
-                            matched = self.paths.get(candidate).and_then(Option::as_ref);
-                        }
-                    }
-                }
-                matched
-            }
+            Some(oid) => oid.as_deref(),
+            None => self.alternate_oid(relative, path, &mut query.probes)?,
         };
         let Some(oid) = oid else {
             return Ok(false); // fail-closed: no stage-zero link for this directory entry.
@@ -157,6 +107,30 @@ impl IndexLinks {
         query
             .matches(&self.root, path, oid)
             .with_context(|| format!("cannot verify Git index link {}", path.display()))
+    }
+
+    /// Resolves an alternate spelling only if exactly one indexed link matches the entry.
+    fn alternate_oid(
+        &self,
+        relative: &Path,
+        selected: &Path,
+        probes: &mut WorkBudget,
+    ) -> Result<Option<&str>> {
+        let Some(candidates) = self.folded.get(&fold(relative)) else {
+            return Ok(None);
+        };
+        let mut matched = None;
+        for candidate in candidates {
+            if same_entry(&self.root, candidate, selected, probes)? {
+                ensure!(
+                    matched.is_none(),
+                    "ambiguous Git index link {}",
+                    selected.display()
+                );
+                matched = self.paths.get(candidate).and_then(Option::as_deref);
+            }
+        }
+        Ok(matched)
     }
 
     /// Serializes both batch streams and their shared allowances across source readers.
@@ -174,6 +148,81 @@ impl IndexLinks {
     }
 }
 
+/// Holds indexed links and exact records that exclude alternate matches.
+#[derive(Default)]
+struct LinkNames {
+    paths: BTreeMap<PathBuf, Option<String>>,
+    folded: BTreeMap<PathBuf, Vec<PathBuf>>,
+}
+
+impl LinkNames {
+    /// Records a validated stage-zero link under the retained metadata allowance.
+    fn insert_link(&mut self, header: &[u8], raw: &[u8], remaining: &mut usize) -> Result<()> {
+        if let Some(oid) = stage_zero_link_id(header)? {
+            *remaining = remaining
+                .checked_sub(header.len() + raw.len() + 2)
+                .context("Git index links exceed their byte limit")?;
+            let path = index_link_path(raw)?;
+            self.folded
+                .entry(fold(&path))
+                .or_default()
+                .push(path.clone());
+            self.paths.insert(path, Some(oid.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Records an exact index spelling that takes precedence over an alternate link.
+    fn insert_blocker(&mut self, raw: &[u8], remaining: &mut usize) -> Result<()> {
+        let path = path_from_git_bytes(raw)?;
+        if !self.paths.contains_key(&path) && self.folded.contains_key(&fold(&path)) {
+            *remaining = remaining
+                .checked_sub(raw.len() + 1)
+                .context("Git index aliases exceed their byte limit")?;
+            self.paths.insert(path, None);
+        }
+        Ok(())
+    }
+}
+
+/// Collects stage-zero links first, then verifies their exact blockers.
+fn collect_link_names(command: impl Fn() -> Command, mut remaining: usize) -> Result<LinkNames> {
+    let mut names = LinkNames::default();
+    visit_index(&command, |header, raw| {
+        names.insert_link(header, raw, &mut remaining)
+    })?;
+    if !names.folded.is_empty() {
+        visit_index(command, |_, raw| names.insert_blocker(raw, &mut remaining))?;
+    }
+    Ok(names)
+}
+
+/// Accepts only valid object IDs from stage-zero link records.
+fn stage_zero_link_id(header: &[u8]) -> Result<Option<&str>> {
+    let Some(oid) = header
+        .strip_prefix(b"120000 ")
+        .and_then(|h| h.strip_suffix(b" 0"))
+    else {
+        return Ok(None); // fail-closed: other records do not authorize a placeholder.
+    };
+    ensure!(
+        matches!(oid.len(), 40 | 64) && oid.iter().all(u8::is_ascii_hexdigit),
+        "invalid Git index link ID"
+    );
+    Ok(Some(std::str::from_utf8(oid)?))
+}
+
+/// Checks that a stage-zero link name is a nonempty checkout-relative path.
+fn index_link_path(raw: &[u8]) -> Result<PathBuf> {
+    let path = path_from_git_bytes(raw)?;
+    ensure!(
+        !path.as_os_str().is_empty()
+            && path.components().all(|c| matches!(c, Component::Normal(_))),
+        "invalid relative Git index link"
+    );
+    Ok(path)
+}
+
 /// Bounds even compressed-index expansion and keeps sparse directories collapsed.
 fn visit_index(
     command: impl Fn() -> Command,
@@ -187,35 +236,9 @@ fn visit_index(
         if sparse {
             git.arg("--sparse");
         }
-        let mut empty = true;
-        let ((), status, stderr) =
+        let (empty, status, stderr) =
             read_git_process(git.args(["--stage", "-z"]), failure, |stdout| {
-                // Two 64 MiB snapshot inputs can contribute to a split index.
-                let mut reader = BufReader::new(stdout).take(128 * 1024 * 1024 + 1);
-                let mut record = Vec::new();
-                let mut remaining = MAX_DISCOVERY_WALK_ENTRIES;
-                loop {
-                    record.clear();
-                    if reader
-                        .by_ref()
-                        .take(MAX_CHANGED_PATH_BYTES as u64 + 1)
-                        .read_until(0, &mut record)?
-                        == 0
-                    {
-                        return Ok(());
-                    }
-                    ensure!(
-                        remaining > 0 && reader.limit() > 0 && record.pop() == Some(0),
-                        "Git index listing exceeds its record or byte limit"
-                    );
-                    empty = false;
-                    remaining -= 1;
-                    let tab = record
-                        .iter()
-                        .position(|b| *b == b'\t')
-                        .context("invalid Git index record")?;
-                    visit(&record[..tab], &record[tab + 1..])?;
-                }
+                visit_index_records(stdout, &mut visit)
             })?;
         // Older Git rejects --sparse with a usage error before listing any entries.
         if sparse && empty && status.code() == Some(129) {
@@ -228,6 +251,38 @@ fn visit_index(
             String::from_utf8_lossy(&stderr).trim()
         );
         return Ok(());
+    }
+}
+
+/// Streams bounded records and reports whether Git emitted an empty listing.
+fn visit_index_records(
+    stdout: ChildStdout,
+    visit: &mut impl FnMut(&[u8], &[u8]) -> Result<()>,
+) -> Result<bool> {
+    // Two 64 MiB snapshot inputs can contribute to a split index.
+    let mut reader = BufReader::new(stdout).take(128 * 1024 * 1024 + 1);
+    let mut record = Vec::new();
+    let mut remaining = MAX_DISCOVERY_WALK_ENTRIES;
+    loop {
+        record.clear();
+        if reader
+            .by_ref()
+            .take(MAX_CHANGED_PATH_BYTES as u64 + 1)
+            .read_until(0, &mut record)?
+            == 0
+        {
+            return Ok(remaining == MAX_DISCOVERY_WALK_ENTRIES);
+        }
+        ensure!(
+            remaining > 0 && reader.limit() > 0 && record.pop() == Some(0),
+            "Git index listing exceeds its record or byte limit"
+        );
+        remaining -= 1;
+        let tab = record
+            .iter()
+            .position(|b| *b == b'\t')
+            .context("invalid Git index record")?;
+        visit(&record[..tab], &record[tab + 1..])?;
     }
 }
 
@@ -251,16 +306,9 @@ pub(super) fn same_entry(
     selected: &Path,
     probes: &mut WorkBudget,
 ) -> Result<bool> {
-    let mut charge = || -> Result<()> {
-        ensure!(
-            probes.admit(1),
-            "Git index alias lookup exceeds its work limit"
-        );
-        Ok(())
-    };
     let mut path = root.to_owned();
     for part in relative {
-        charge()?;
+        charge_alias_probe(probes)?;
         #[cfg(windows)]
         ensure!(
             crate::config::plain_name(part) && crate::config::plain_chars(part),
@@ -268,64 +316,102 @@ pub(super) fn same_entry(
             selected.display()
         );
         path.push(part);
-        let metadata = match path.symlink_metadata() {
-            Ok(metadata) => metadata,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound
-                        | std::io::ErrorKind::NotADirectory
-                        | std::io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                return Ok(false)
-            }
-            Err(error) => return Err(error.into()),
+        let Some(metadata) = candidate_metadata(&path)? else {
+            return Ok(false);
         };
-        #[cfg(windows)]
+        if !is_plain_entry(&metadata) {
+            return Ok(false);
+        }
+    }
+    same_native_entry(&path, selected, probes)
+}
+
+/// Charges each directory lookup before accessing the filesystem.
+fn charge_alias_probe(probes: &mut WorkBudget) -> Result<()> {
+    ensure!(
+        probes.admit(1),
+        "Git index alias lookup exceeds its work limit"
+    );
+    Ok(())
+}
+
+/// Treats unavailable alternate spellings as misses and propagates operational failures.
+fn candidate_metadata(path: &Path) -> io::Result<Option<Metadata>> {
+    match path.symlink_metadata() {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::NotADirectory
+                    | io::ErrorKind::PermissionDenied
+            ) =>
         {
-            use std::os::windows::fs::MetadataExt;
-            if metadata.file_attributes() & 0x400 != 0 {
-                return Ok(false);
-            }
+            Ok(None)
         }
-        if metadata.is_symlink() || !(metadata.is_dir() || metadata.is_file()) {
-            return Ok(false);
+        Err(error) => Err(error),
+    }
+}
+
+/// Rejects link and special-file redirections in the indexed spelling.
+fn is_plain_entry(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return false;
         }
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(path.canonicalize()? == selected.canonicalize()?)
+    !metadata.is_symlink() && (metadata.is_dir() || metadata.is_file())
+}
+
+/// Checks both verified spellings with the host's native path resolution.
+#[cfg(not(target_os = "linux"))]
+fn same_native_entry(path: &Path, selected: &Path, _: &mut WorkBudget) -> Result<bool> {
+    Ok(path.canonicalize()? == selected.canonicalize()?)
+}
+
+/// Confirms matching device and inode before checking the directory entry of multi-link files.
+#[cfg(target_os = "linux")]
+fn same_native_entry(path: &Path, selected: &Path, probes: &mut WorkBudget) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let original = path.symlink_metadata()?;
+    let current = selected.symlink_metadata()?;
+    if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
+        return Ok(false);
     }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let original = path.symlink_metadata()?;
-        let current = selected.symlink_metadata()?;
-        if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
-            return Ok(false);
-        }
-        if current.nlink() == 1 {
+    if current.nlink() == 1 {
+        return Ok(true);
+    }
+    same_hard_link_entry(path, selected, probes)
+}
+
+/// Distinguishes the selected entry from another hard link to the same inode.
+#[cfg(target_os = "linux")]
+fn same_hard_link_entry(path: &Path, selected: &Path, probes: &mut WorkBudget) -> Result<bool> {
+    let parent = selected.parent().context("missing Git link parent")?;
+    if !crate::contained_read::same_directory(
+        parent,
+        path.parent().context("missing index parent")?,
+    )? {
+        return Ok(false);
+    }
+    if path.file_name() == selected.file_name() {
+        return Ok(true);
+    }
+    Ok(!contains_indexed_entry(parent, path, probes)?)
+}
+
+/// Determines whether the index spelling names a separate entry in the selected parent.
+#[cfg(target_os = "linux")]
+fn contains_indexed_entry(parent: &Path, path: &Path, probes: &mut WorkBudget) -> Result<bool> {
+    for entry in std::fs::read_dir(parent)? {
+        charge_alias_probe(probes)?;
+        if Some(entry?.file_name().as_os_str()) == path.file_name() {
             return Ok(true);
         }
-        // Two hard links can share an inode and differ only by case. Check actual entries.
-        let parent = selected.parent().context("missing Git link parent")?;
-        if !crate::contained_read::same_directory(
-            parent,
-            path.parent().context("missing index parent")?,
-        )? {
-            return Ok(false);
-        }
-        if path.file_name() != selected.file_name() {
-            for entry in std::fs::read_dir(parent)? {
-                charge()?;
-                if Some(entry?.file_name().as_os_str()) == path.file_name() {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
     }
+    Ok(false)
 }
 
 /// Git's portable batch interfaces allow a size check before requesting content.
@@ -355,6 +441,11 @@ impl BlobQuery {
             .checked_sub(length)
             .context("Git link blobs exceed their byte limit")?;
         let live = Contained::new(root, LINK_REMEDY).read_bytes(path, "Git index link", size)?;
+        Ok(live == self.read_blob(oid, size, length)?)
+    }
+
+    /// Reads the exact staged bytes and validates the batch response framing.
+    fn read_blob(&mut self, oid: &str, size: u64, length: usize) -> Result<Vec<u8>> {
         let (actual, mut stdout) = self.blobs.request(oid)?;
         ensure!(actual == size, "Git index blob changed");
         let mut blob = vec![0; length + 1];
@@ -363,7 +454,7 @@ impl BlobQuery {
             blob.pop() == Some(b'\n') && stdout.buffer().is_empty(),
             "invalid Git blob framing"
         );
-        Ok(live == blob)
+        Ok(blob)
     }
 }
 
@@ -389,7 +480,7 @@ impl Batch {
     }
 
     /// Validates the requested object and leaves its optional contents for the caller.
-    fn request(&mut self, oid: &str) -> Result<(u64, BufReader<&mut std::process::ChildStdout>)> {
+    fn request(&mut self, oid: &str) -> Result<(u64, BufReader<&mut ChildStdout>)> {
         let child = match &mut self.child {
             Some(child) => child,
             slot @ None => slot.insert(self.command.spawn()?),
@@ -399,14 +490,7 @@ impl Batch {
             "{oid}"
         )?;
         let mut stdout = BufReader::new(child.stdout.as_mut().context("missing Git blob output")?);
-        let mut header = String::new();
-        stdout.by_ref().take(96).read_line(&mut header)?;
-        let size = header
-            .strip_suffix('\n')
-            .and_then(|h| h.strip_prefix(oid))
-            .and_then(|h| h.strip_prefix(" blob "))
-            .context("missing or invalid Git index blob")?
-            .parse()?;
+        let size = read_blob_size(&mut stdout, oid)?;
         Ok((size, stdout))
     }
 
@@ -421,6 +505,18 @@ impl Batch {
         }
         Ok(())
     }
+}
+
+/// Parses the bounded object header for the requested blob.
+fn read_blob_size(reader: impl BufRead, oid: &str) -> Result<u64> {
+    let mut header = String::new();
+    reader.take(96).read_line(&mut header)?;
+    Ok(header
+        .strip_suffix('\n')
+        .and_then(|h| h.strip_prefix(oid))
+        .and_then(|h| h.strip_prefix(" blob "))
+        .context("missing or invalid Git index blob")?
+        .parse()?)
 }
 
 impl Drop for Batch {
