@@ -67,10 +67,33 @@ fn folded_lookup_checks_native_entry_identity() {
     );
 }
 
+/// A matching inode still needs an unambiguous directory entry and a readable parent.
+#[cfg(target_os = "linux")]
+#[test]
+fn hard_link_entry_lookup_checks_names_and_parent_errors() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let selected = root.join("selected");
+    let indexed = root.join("indexed");
+    fs::write(&selected, "target").unwrap();
+    fs::hard_link(&selected, &indexed).unwrap();
+    let check = |path| same_hard_link_entry(path, &selected, &mut WorkBudget::new(10));
+    assert!(!check(&indexed).unwrap());
+
+    fs::remove_file(&indexed).unwrap();
+    assert!(check(&indexed).unwrap());
+
+    let missing = root.join("removed-parent/indexed");
+    let error = check(&missing).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
 /// A listing that looks plausible up to a malformed record must never authorize a partial result.
 #[test]
 fn reject_invalid_link_listings_and_short_batch_records() {
-    use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let root = canonical_platform_path(directory.path()).unwrap();
     fs::write(root.join("a"), "abc").unwrap();
@@ -78,20 +101,6 @@ fn reject_invalid_link_listings_and_short_batch_records() {
     let tool = root.join("fixture-git");
     view.executable.clone_from(&tool);
     let listing = format!("120000 {oid} 0\\ta\\000");
-    let configure = |list: &str, batch: &str| {
-        let script = format!(
-            r#"#!/bin/sh
-case "$*" in
-  *" config "*) echo false ;;
-  *" ls-files "*) {list} ;;
-  *" cat-file "*) read -r object; {batch} ;;
-  *) exit 1 ;;
-esac
-"#
-        );
-        fs::write(&tool, script).unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
-    };
     for (record, reason) in [
         ("exit 128", "failed to list Git index links"),
         ("printf truncated", "listing exceeds"),
@@ -104,12 +113,12 @@ esac
             "invalid relative Git index link",
         ),
     ] {
-        configure(record, "exit 1");
+        configure_fixture_git(&tool, record, "exit 1");
         let error = IndexLinks::new(&view).unwrap_err();
         assert!(format!("{error:#}").contains(reason), "{error:#}");
     }
     let pair = format!("printf '{listing}100644 {oid} 0\\tA\\000'");
-    configure(&pair, "exit 1");
+    configure_fixture_git(&tool, &pair, "exit 1");
     let bytes = format!("120000 {oid} 0\ta\0").len();
     let small = IndexLinks::with_limits(&view, bytes, 3).unwrap_err();
     assert!(small.to_string().contains("aliases exceed"), "{small}");
@@ -123,9 +132,26 @@ esac
             "invalid Git blob framing",
         ),
     ] {
-        configure(&format!("printf '{listing}'"), batch);
+        configure_fixture_git(&tool, &format!("printf '{listing}'"), batch);
         let links = IndexLinks::new(&view).unwrap();
         let error = links.matches(&root.join("a")).unwrap_err();
         assert!(format!("{error:#}").contains(reason), "{error:#}");
     }
+}
+
+/// Provides controlled Git listings and blob replies through a local executable fixture.
+fn configure_fixture_git(tool: &Path, list: &str, batch: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in
+  *" config "*) echo false ;;
+  *" ls-files "*) {list} ;;
+  *" cat-file "*) read -r object; {batch} ;;
+  *) exit 1 ;;
+esac
+"#
+    );
+    fs::write(tool, script).unwrap();
+    fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
 }

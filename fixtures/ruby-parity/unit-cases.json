@@ -3271,6 +3271,13 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "hard_link_entry_lookup_checks_names_and_parent_errors",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git hard-link entry verification and parent lookup errors apply to all adapters before language selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "reject_invalid_link_listings_and_short_batch_records",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
