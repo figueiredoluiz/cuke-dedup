@@ -1,0 +1,130 @@
+use super::{visit_index_records, IndexListingLimits};
+use std::io::{BufReader, Cursor};
+
+const LIMIT: &str = "Git index listing exceeds its record or byte limit";
+const RECORD: &[u8] = b"metadata\tname\t\xff\0";
+
+/// Examines a listing through the same framed-record visitor used for both Git passes.
+fn listing(input: &[u8], records: usize, listing_bytes: u64, record_bytes: u64) -> Listing {
+    let mut reader = BufReader::with_capacity(64, Cursor::new(input));
+    let mut visited = Vec::new();
+    let result = visit_index_records(
+        &mut reader,
+        IndexListingLimits {
+            records,
+            listing_bytes,
+            record_bytes,
+        },
+        &mut |header, name| {
+            visited.push((header.to_vec(), name.to_vec()));
+            Ok(())
+        },
+    );
+    let buffered = reader.buffer().len() as u64;
+    Listing {
+        result: result.map_err(|error| error.to_string()),
+        visited,
+        consumed: reader.get_ref().position() - buffered,
+        buffered,
+    }
+}
+
+struct Listing {
+    result: Result<bool, String>,
+    visited: Vec<(Vec<u8>, Vec<u8>)>,
+    consumed: u64,
+    buffered: u64,
+}
+
+/// Requires EOF or a single overflow byte after the last permitted record.
+#[test]
+fn index_listing_stops_at_record_count() {
+    let record_bytes = RECORD.len() as u64;
+    let two_records = [RECORD, RECORD].concat();
+    for (input, records, expected, consumed) in [
+        (&b""[..], 0, Ok(true), 0),
+        (RECORD, 0, Err(LIMIT), 1),
+        (RECORD, 1, Ok(false), record_bytes),
+        (&two_records[..], 1, Err(LIMIT), record_bytes + 1),
+    ] {
+        let actual = listing(input, records, 64, record_bytes);
+        assert_eq!(
+            actual.result.as_ref().copied().map_err(String::as_str),
+            expected
+        );
+        assert_eq!(
+            actual.consumed, consumed,
+            "{input:?} with {records} records"
+        );
+        assert_eq!(actual.buffered, input.len() as u64 - consumed);
+        let names = if consumed >= record_bytes {
+            vec![(b"metadata".to_vec(), b"name\t\xff".to_vec())]
+        } else {
+            vec![]
+        };
+        assert_eq!(actual.visited, names);
+    }
+}
+
+/// Charges the delimiters and disallows partial records at either byte ceiling.
+#[test]
+fn index_listing_preserves_framing_at_byte_limits() {
+    let record_bytes = RECORD.len() as u64;
+    let valid = listing(RECORD, 2, record_bytes, record_bytes);
+    assert_eq!(valid.result, Ok(false));
+    assert_eq!(valid.consumed, record_bytes);
+    assert_eq!(
+        valid.visited,
+        [(b"metadata".to_vec(), b"name\t\xff".to_vec())]
+    );
+
+    for (input, total, individual, reason, consumed) in [
+        (RECORD, record_bytes - 1, record_bytes, LIMIT, record_bytes),
+        (RECORD, 64, record_bytes - 1, LIMIT, record_bytes - 1),
+        (
+            &RECORD[..RECORD.len() - 1],
+            64,
+            record_bytes,
+            LIMIT,
+            record_bytes - 1,
+        ),
+        (
+            &b"missing-tab\0"[..],
+            64,
+            record_bytes,
+            "invalid Git index record",
+            12,
+        ),
+    ] {
+        let actual = listing(input, 2, total, individual);
+        assert_eq!(
+            actual.result.as_ref().copied().map_err(String::as_str),
+            Err(reason)
+        );
+        assert_eq!(actual.consumed, consumed, "{input:?}");
+        assert_eq!(actual.visited, []);
+    }
+}
+
+/// Requires a shared byte allowance across multiple individually admissible records.
+#[test]
+fn index_listing_shares_the_byte_limit_across_records() {
+    let second = &b"metadata\tmore\t\xff\0"[..];
+    let input = [RECORD, second].concat();
+    let total = input.len() as u64;
+    let individual = RECORD.len() as u64;
+    let first_record = (b"metadata".to_vec(), b"name\t\xff".to_vec());
+    let second_record = (b"metadata".to_vec(), b"more\t\xff".to_vec());
+
+    let valid = listing(&input, 2, total, individual);
+    assert_eq!(valid.result, Ok(false));
+    assert_eq!(valid.consumed, total);
+    assert_eq!(valid.visited, [first_record.clone(), second_record]);
+
+    for budget in [individual, individual + 1, total - 1] {
+        let limited = listing(&input, 2, budget, individual);
+        assert_eq!(limited.result.as_ref().map_err(String::as_str), Err(LIMIT));
+        assert_eq!(limited.consumed, budget + 1, "listing budget {budget}");
+        assert_eq!(limited.visited, [first_record.clone()]);
+    }
+}
