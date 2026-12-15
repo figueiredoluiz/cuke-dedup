@@ -11,8 +11,6 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
 #[cfg(test)]
-mod listing_tests;
-#[cfg(all(test, unix))]
 mod tests;
 
 /// Index metadata is shared by the walk, conventional selection and dependency discovery.

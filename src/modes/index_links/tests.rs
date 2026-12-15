@@ -1,8 +1,14 @@
+#[cfg(unix)]
 use super::*;
+#[cfg(unix)]
 use crate::config::canonical_platform_path;
+#[cfg(unix)]
 use std::fs;
 
+mod listing;
+
 /// Compare two native spellings of one directory, then replace the indexed entry during analysis.
+#[cfg(unix)]
 #[test]
 fn folded_lookup_checks_live_files_before_accepting_aliases() {
     use std::os::unix::fs::symlink;
@@ -92,6 +98,7 @@ fn hard_link_entry_lookup_checks_names_and_parent_errors() {
 }
 
 /// A listing that looks plausible up to a malformed record must never authorize a partial result.
+#[cfg(unix)]
 #[test]
 fn reject_invalid_link_listings_and_short_batch_records() {
     let directory = tempfile::tempdir().unwrap();
@@ -140,6 +147,7 @@ fn reject_invalid_link_listings_and_short_batch_records() {
 }
 
 /// Provides controlled Git listings and blob replies through a local executable fixture.
+#[cfg(unix)]
 fn configure_fixture_git(tool: &Path, list: &str, batch: &str) {
     use std::os::unix::fs::PermissionsExt;
     let script = format!(

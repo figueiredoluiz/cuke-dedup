@@ -1,4 +1,4 @@
-use super::{visit_index_records, IndexListingLimits};
+use super::super::{visit_index_records, IndexListingLimits};
 use std::io::{BufReader, Cursor};
 
 const LIMIT: &str = "Git index listing exceeds its record or byte limit";
@@ -125,6 +125,9 @@ fn index_listing_shares_the_byte_limit_across_records() {
         let limited = listing(&input, 2, budget, individual);
         assert_eq!(limited.result.as_ref().map_err(String::as_str), Err(LIMIT));
         assert_eq!(limited.consumed, budget + 1, "listing budget {budget}");
-        assert_eq!(limited.visited, [first_record.clone()]);
+        assert_eq!(
+            limited.visited.as_slice(),
+            std::slice::from_ref(&first_record)
+        );
     }
 }
