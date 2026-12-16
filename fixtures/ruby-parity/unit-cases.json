@@ -3271,6 +3271,41 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "folded_keys_preserve_existing_component_equivalences",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git index spelling keys retain existing path equivalences and component boundaries for all adapters.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "folded_lookup_groups_unicode_without_granting_native_identity",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Unicode index candidates still require native entry identity before language selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "wider_index_spellings_skip_non_native_windows_components",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A non-native Windows candidate component cannot interrupt lookup for any adapter.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "unaddressable_wider_index_spellings_are_misses",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A native filename limit does not abort lookup of a valid file in a wider index spelling group.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "expanded_spelling_candidates_withhold_linux_hard_link_proof",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Expanded Git spelling candidates cannot grant Linux hard-link identity to any adapter.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "hard_link_entry_lookup_checks_names_and_parent_errors",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",

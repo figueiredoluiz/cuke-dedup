@@ -41,6 +41,135 @@ fn folded_lookup_checks_live_files_before_accepting_aliases() {
     links.finish().unwrap();
 }
 
+/// Keeps prior key equivalences and preserves component boundaries after folding.
+#[test]
+fn folded_keys_preserve_existing_component_equivalences() {
+    use super::native_entry::fold;
+    use std::path::Path;
+
+    for (left, right, equivalent) in [
+        ("FEATURES/LOGIN.feature", "features/login.feature", true),
+        ("caf\u{e9}.feature", "cafe\u{301}.feature", true),
+        ("I.feature", "ı.feature", true),
+        ("gross.feature", "groß.feature", true),
+        ("groẞ.feature", "gross.feature", true),
+        ("gro/ß.feature", "gros/s.feature", false),
+        ("groẞ.feature", "grow.feature", false),
+    ] {
+        assert_eq!(
+            fold(Path::new(left)) == fold(Path::new(right)),
+            equivalent,
+            "{left:?} and {right:?}"
+        );
+    }
+}
+
+/// Groups Unicode spellings as candidates and lets the filesystem decide entry identity.
+#[cfg(unix)]
+#[test]
+fn folded_lookup_groups_unicode_without_granting_native_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = canonical_platform_path(directory.path()).unwrap();
+    let name = "groß.feature";
+    let indexed = root.join(name);
+    let alternate = root.join("groẞ.feature");
+    fs::write(&indexed, "target").unwrap();
+    let same_entry = alternate.exists();
+    let (view, _) = crate::modes::indexed_link(&root, name);
+    if !same_entry {
+        // Leave the distinct sibling untracked so this exercises alternate identity.
+        fs::write(&alternate, "target").unwrap();
+    }
+    let links = IndexLinks::new(&view).unwrap();
+    assert!(
+        links.contains(&alternate),
+        "the uppercase sharp S must be considered"
+    );
+    assert_eq!(links.matches(&alternate).unwrap(), same_entry);
+    assert!(links.matches(&indexed).unwrap());
+    assert!(!links.contains(&root.join("other.feature")));
+    links.finish().unwrap();
+}
+
+/// Skips an unaddressable wider spelling while keeping existing errors for legacy candidates.
+#[cfg(target_os = "linux")]
+#[test]
+fn unaddressable_wider_index_spellings_are_misses() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = canonical_platform_path(directory.path()).unwrap();
+    fs::write(root.join("control.feature"), "target").unwrap();
+    let (mut view, oid) = crate::modes::indexed_link(&root, "control.feature");
+    let tool = root.join("fixture-git");
+    view.executable.clone_from(&tool);
+
+    let counts: Vec<_> = (1..=4096).collect();
+    for (live, indexed, legacy) in [("ß", "ẞ", false), ("i", "ı", true)] {
+        let first_invalid = counts.partition_point(|&count| {
+            let name = format!("{}.feature", indexed.repeat(count));
+            !native_filename_is_unaddressable(&root.join(name))
+        });
+        let count = counts[first_invalid];
+        let live = root.join(format!("{}.feature", live.repeat(count)));
+        let indexed = format!("{}.feature", indexed.repeat(count));
+        if native_filename_is_unaddressable(&live) {
+            eprintln!("the test filesystem has no filename width difference for this pair");
+            continue;
+        }
+        fs::write(&live, "target").unwrap();
+        let list = format!("printf '120000 {oid} 0\\t{indexed}\\000'");
+        configure_fixture_git(&tool, &list, "exit 1");
+        let links = IndexLinks::new(&view).unwrap();
+        assert!(links.contains(&live));
+        let result = links.matches(&live);
+        if legacy {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::InvalidFilename
+            );
+        } else {
+            assert!(!result.unwrap());
+        }
+        links.finish().unwrap();
+    }
+}
+
+/// Uses the test volume's own filename limit to distinguish missing and invalid paths.
+#[cfg(target_os = "linux")]
+fn native_filename_is_unaddressable(path: &Path) -> bool {
+    match path.symlink_metadata().unwrap_err().kind() {
+        std::io::ErrorKind::InvalidFilename => true,
+        std::io::ErrorKind::NotFound => false,
+        error => panic!("cannot determine the native filename limit: {error:?}"),
+    }
+}
+
+/// Rejects a non-native Windows component in a wider candidate before probing the filesystem.
+#[cfg(windows)]
+#[test]
+fn wider_index_spellings_skip_non_native_windows_components() {
+    use super::{same_entry, WorkBudget};
+    use std::path::Path;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = crate::config::canonical_platform_path(directory.path()).unwrap();
+    let native = root.canonicalize().unwrap();
+    let check = |indexed, selected| {
+        same_entry(
+            &root,
+            Path::new(indexed),
+            &native.join(selected),
+            &mut WorkBudget::new(1),
+        )
+    };
+
+    std::fs::write(root.join("control.feature"), "target").unwrap();
+    assert!(check("control.feature", "control.feature").unwrap());
+    assert!(!check(r"groẞ.\barrel.ts", r"groß.\barrel.ts").unwrap());
+    let legacy = check(r"GROẞ.\barrel.ts", r"groẞ.\barrel.ts").unwrap_err();
+    assert!(legacy.to_string().contains("cannot verify Git index alias"));
+}
+
 /// Distinguish a unique entry from a second directory entry, a redirected parent and an exhausted lookup.
 #[cfg(target_os = "linux")]
 #[test]
@@ -68,11 +197,37 @@ fn folded_lookup_checks_native_entry_identity() {
     fs::hard_link(&file, root.join("sub/a")).unwrap();
     assert!(!check("sub/a", 2).unwrap());
     assert!(check("a", 1).unwrap());
-    let error = check(&"x".repeat(4096), 1).unwrap_err();
-    assert_eq!(
-        error.downcast_ref::<std::io::Error>().unwrap().kind(),
-        std::io::ErrorKind::InvalidFilename
-    );
+}
+
+/// A wider spelling candidate cannot reuse the Linux proof for existing hard-link groups.
+#[cfg(target_os = "linux")]
+#[test]
+fn expanded_spelling_candidates_withhold_linux_hard_link_proof() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let indexed = Path::new("gross.feature");
+    let path = root.join(indexed);
+    fs::write(&path, "target").unwrap();
+    fs::hard_link(&path, root.join("anchor")).unwrap();
+    for name in ["groß.feature", "groẞ.feature"] {
+        let alias = root.join(name);
+        if !alias.exists() {
+            fs::hard_link(&path, &alias).unwrap();
+        }
+    }
+
+    let check = |name| same_entry(root, indexed, &root.join(name), &mut WorkBudget::new(1));
+    assert!(!check("groẞ.feature").unwrap());
+    let exhausted = check("groß.feature").unwrap_err();
+    assert!(exhausted.to_string().contains("alias lookup exceeds"));
+    assert!(check("gross.feature").unwrap());
+
+    let raw = Path::new(std::ffi::OsStr::from_bytes(b"raw-\xff"));
+    let raw_path = root.join(raw);
+    fs::hard_link(&path, &raw_path).unwrap();
+    assert!(same_entry(root, raw, &raw_path, &mut WorkBudget::new(1)).unwrap());
 }
 
 /// A matching inode still needs an unambiguous directory entry and a readable parent.

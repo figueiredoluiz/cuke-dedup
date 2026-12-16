@@ -13,8 +13,8 @@ mod native_entry;
 #[cfg(test)]
 mod tests;
 
-use native_entry::fold;
 pub(super) use native_entry::same_entry;
+use native_entry::{fold, relative_to};
 
 /// Index metadata is shared by the walk, conventional selection and dependency discovery.
 #[derive(Debug)]
@@ -64,21 +64,7 @@ impl IndexLinks {
 
     /// Compare only the checkout prefix. A verbatim-only suffix must survive unchanged.
     pub(super) fn relative<'a>(&self, path: &'a Path) -> Option<&'a Path> {
-        if let Ok(relative) = path.strip_prefix(&self.root) {
-            return Some(relative);
-        }
-        #[cfg(windows)]
-        {
-            let mut parts = path.components();
-            let prefix = parts
-                .by_ref()
-                .take(self.root.components().count())
-                .collect();
-            if crate::config::normalize_platform_path(prefix) == self.root {
-                return Some(parts.as_path());
-            }
-        }
-        None
+        relative_to(&self.root, path)
     }
 
     /// Checks provisional ownership without requesting a blob or reading live bytes.

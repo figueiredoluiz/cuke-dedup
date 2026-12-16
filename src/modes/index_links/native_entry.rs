@@ -7,18 +7,53 @@ use anyhow::{ensure, Result};
 use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
 
 /// Narrows candidates only. Native file identity must still prove an alternate spelling.
 pub(super) fn fold(path: &Path) -> PathBuf {
-    use unicode_normalization::UnicodeNormalization;
+    use caseless::Caseless;
     path.iter()
         .map(|part| match part.to_str() {
+            Some(name) if name.is_ascii() => part.to_ascii_lowercase(),
+            // Fold the prior uppercase key to preserve existing candidate groups.
             Some(name) => std::ffi::OsString::from(
-                name.nfd().flat_map(char::to_uppercase).collect::<String>(),
+                uppercase_spelling(name)
+                    .default_case_fold()
+                    .nfd()
+                    .collect::<String>(),
             ),
             None => part.to_ascii_uppercase(),
         })
         .collect()
+}
+
+/// Produces the original uppercase spelling used to group index candidates.
+fn uppercase_spelling(name: &str) -> impl Iterator<Item = char> + '_ {
+    name.nfd().flat_map(char::to_uppercase)
+}
+
+/// Retains the previous key for checks that require the original candidate group.
+fn uppercase_component(part: &std::ffi::OsStr) -> std::ffi::OsString {
+    match part.to_str() {
+        Some(name) => uppercase_spelling(name).collect::<String>().into(),
+        None => part.to_ascii_uppercase(),
+    }
+}
+
+/// Matches only the checkout prefix and preserves verbatim path spellings below it.
+pub(super) fn relative_to<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+    if let Ok(relative) = path.strip_prefix(root) {
+        return Some(relative);
+    }
+    #[cfg(windows)]
+    {
+        let mut parts = path.components();
+        let prefix = parts.by_ref().take(root.components().count()).collect();
+        if crate::config::normalize_platform_path(prefix).as_path() == root {
+            return Some(parts.as_path());
+        }
+    }
+    None
 }
 
 /// Rejects redirections and distinct case-sensitive siblings before comparing bytes.
@@ -28,24 +63,35 @@ pub(in crate::modes) fn same_entry(
     selected: &Path,
     probes: &mut WorkBudget,
 ) -> Result<bool> {
+    let legacy_group = || {
+        relative_to(root, selected).is_some_and(|selected_relative| {
+            relative
+                .iter()
+                .map(uppercase_component)
+                .eq(selected_relative.iter().map(uppercase_component))
+        })
+    };
     let mut path = root.to_owned();
     for part in relative {
         charge_alias_probe(probes)?;
         #[cfg(windows)]
-        ensure!(
-            crate::config::plain_name(part) && crate::config::plain_chars(part),
-            "cannot verify Git index alias for {}",
-            selected.display()
-        );
+        if !crate::config::plain_name(part) || !crate::config::plain_chars(part) {
+            ensure!(
+                !legacy_group(),
+                "cannot verify Git index alias for {}",
+                selected.display()
+            );
+            return Ok(false);
+        }
         path.push(part);
-        let Some(metadata) = candidate_metadata(&path)? else {
+        let Some(metadata) = candidate_metadata(&path, || !legacy_group())? else {
             return Ok(false);
         };
         if !is_plain_entry(&metadata) {
             return Ok(false);
         }
     }
-    same_native_entry(&path, selected, probes)
+    same_native_entry(&path, selected, probes, legacy_group)
 }
 
 /// Charges each directory lookup before accessing the filesystem.
@@ -57,8 +103,11 @@ fn charge_alias_probe(probes: &mut WorkBudget) -> Result<()> {
     Ok(())
 }
 
-/// Treats unavailable alternate spellings as misses and propagates operational failures.
-fn candidate_metadata(path: &Path) -> io::Result<Option<Metadata>> {
+/// Treats unavailable spellings as misses and preserves operational errors outside the wider group.
+fn candidate_metadata(
+    path: &Path,
+    wider_group: impl FnOnce() -> bool,
+) -> io::Result<Option<Metadata>> {
     match path.symlink_metadata() {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error)
@@ -71,6 +120,7 @@ fn candidate_metadata(path: &Path) -> io::Result<Option<Metadata>> {
         {
             Ok(None)
         }
+        Err(error) if error.kind() == io::ErrorKind::InvalidFilename && wider_group() => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -89,13 +139,23 @@ fn is_plain_entry(metadata: &Metadata) -> bool {
 
 /// Checks both verified spellings with the host's native path resolution.
 #[cfg(not(target_os = "linux"))]
-fn same_native_entry(path: &Path, selected: &Path, _: &mut WorkBudget) -> Result<bool> {
+fn same_native_entry(
+    path: &Path,
+    selected: &Path,
+    _: &mut WorkBudget,
+    _legacy_group: impl FnOnce() -> bool,
+) -> Result<bool> {
     Ok(path.canonicalize()? == selected.canonicalize()?)
 }
 
 /// Confirms matching device and inode before checking the directory entry of multi-link files.
 #[cfg(target_os = "linux")]
-fn same_native_entry(path: &Path, selected: &Path, probes: &mut WorkBudget) -> Result<bool> {
+fn same_native_entry(
+    path: &Path,
+    selected: &Path,
+    probes: &mut WorkBudget,
+    legacy_group: impl FnOnce() -> bool,
+) -> Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let original = path.symlink_metadata()?;
     let current = selected.symlink_metadata()?;
@@ -104,6 +164,10 @@ fn same_native_entry(path: &Path, selected: &Path, probes: &mut WorkBudget) -> R
     }
     if current.nlink() == 1 {
         return Ok(true);
+    }
+    // The existing scan of recorded names applies only to the original candidate groups.
+    if !legacy_group() {
+        return Ok(false);
     }
     same_hard_link_entry(path, selected, &current, probes)
 }
@@ -161,7 +225,7 @@ pub(super) fn names_still_match(
 fn names_expected_inode(path: &Path, expected: &Metadata, probes: &mut WorkBudget) -> Result<bool> {
     use std::os::unix::fs::MetadataExt;
     charge_alias_probe(probes)?;
-    Ok(candidate_metadata(path)?.is_some_and(|actual| {
+    Ok(candidate_metadata(path, || false)?.is_some_and(|actual| {
         is_plain_entry(&actual) && (actual.dev(), actual.ino()) == (expected.dev(), expected.ino())
     }))
 }

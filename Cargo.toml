@@ -36,6 +36,7 @@ ruby-source-capture = []
 
 [dependencies]
 anyhow = "1.0"
+caseless = "0.2.2"
 clap = { version = "4.5", features = ["derive"] }
 cucumber-expressions = { version = "0.5", features = ["into-regex"] }
 erased-serde = "0.4"
