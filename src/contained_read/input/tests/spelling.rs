@@ -1,13 +1,13 @@
 //! Native source-root spelling controls.
 
 #[cfg(unix)]
-use super::{
+use super::super::{
     normalized_prefix_available, platform, spelling_candidate, verified_case_suffix, walk,
     InputRoots,
 };
 #[cfg(target_os = "macos")]
-use super::{open_repository_input, OutsideRoots};
-use super::{same_component_spelling, select_spelling_root};
+use super::super::{open_repository_input, OutsideRoots};
+use super::super::{same_component_spelling, select_spelling_root};
 use std::ffi::OsStr;
 #[cfg(unix)]
 use std::io;

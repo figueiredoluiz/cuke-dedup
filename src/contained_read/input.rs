@@ -496,7 +496,4 @@ fn prepend_components(path: &Path, remaining: &mut VecDeque<OsString>) -> Result
 }
 
 #[cfg(test)]
-#[path = "input/tests/spelling.rs"]
-mod spelling_tests;
-#[cfg(test)]
 mod tests;
