@@ -242,7 +242,7 @@ impl<'a> Walk<'a> {
 }
 
 /// Recognizes a final directory marker before path rebasing can erase it.
-fn directory_required(target: &Path) -> bool {
+pub(super) fn directory_required(target: &Path) -> bool {
     let raw = target.as_os_str().as_encoded_bytes();
     raw.ends_with(b"/")
         || raw.ends_with(b"/.")
