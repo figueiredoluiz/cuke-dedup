@@ -3311,6 +3311,52 @@
         }
       ]
     },
+    "src/modes/listing/tests.rs": {
+      "tests": [
+        {
+          "name": "working_tree_listing_keeps_literal_paths_within_scope",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Working-tree Git scope and literal path names precede language selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "working_tree_listing_refuses_expanded_directory_selection",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Expanded Git paths must not reach any language adapter.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "literal_git_queries_bound_the_native_arguments",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "All adapters share the Git command argument and relative path limits.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "working_tree_listing_retains_type_changes",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git type changes are selected before language analysis.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "literal_git_queries_preserve_index_backed_ancestor_ignores",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Native Git ignore precedence applies before adapter discovery.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "literal_git_queries_reject_an_embedded_git_repository",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git directory records cannot satisfy a leaf selection.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/modes/tests.rs": {
       "tests": [
         {
