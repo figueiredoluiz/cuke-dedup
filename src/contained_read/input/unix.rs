@@ -5,7 +5,7 @@ use anyhow::Result;
 use rustix::fs::{open, openat, readlinkat, statat, AtFlags, FileType, Mode, OFlags};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -104,6 +104,23 @@ pub(super) fn open_component(
     _: bool,
     behind_links: bool,
 ) -> io::Result<Entry> {
+    open_component_using(
+        parent,
+        name,
+        leaf,
+        || open_leaf(parent, name, access, behind_links),
+        File::metadata,
+    )
+}
+
+/// Resolves one entry and checks the leaf returned by the supplied native open operation.
+pub(super) fn open_component_using(
+    parent: &File,
+    name: &OsStr,
+    leaf: bool,
+    open_leaf: impl FnOnce() -> io::Result<File>,
+    inspect_leaf: impl FnOnce(&File) -> io::Result<Metadata>,
+) -> io::Result<Entry> {
     let metadata = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
     let kind = FileType::from_raw_mode(metadata.st_mode);
     if kind == FileType::Symlink {
@@ -117,7 +134,21 @@ pub(super) fn open_component(
     if kind != FileType::RegularFile {
         return Err(io::Error::new(io::ErrorKind::InvalidData, NotRegular));
     }
-    checked_leaf(open_leaf(parent, name, access, behind_links)?)
+    open_checked_leaf(open_leaf, inspect_leaf)
+}
+
+/// Opens a verified leaf candidate and checks the type on the resulting handle.
+fn open_checked_leaf(
+    open_leaf: impl FnOnce() -> io::Result<File>,
+    inspect_leaf: impl FnOnce(&File) -> io::Result<Metadata>,
+) -> io::Result<Entry> {
+    let file = open_leaf()?;
+    // An inspection failure after a successful open cannot establish a missing entry.
+    let metadata = inspect_leaf(&file).map_err(io::Error::other)?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, NotRegular));
+    }
+    Ok(Entry::File(file))
 }
 
 /// Opens a leaf without following it and preserves Ruby's direct unreadable-file fallback.
@@ -151,12 +182,4 @@ fn open_leaf(parent: &File, name: &OsStr, access: Access, behind_links: bool) ->
         }
         Err(error) => Err(error),
     }
-}
-
-/// Checks the opened handle because the earlier lookup can describe a different entry.
-pub(super) fn checked_leaf(file: File) -> io::Result<Entry> {
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, NotRegular));
-    }
-    Ok(Entry::File(file))
 }

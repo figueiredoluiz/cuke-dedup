@@ -9199,6 +9199,13 @@
           "stage": "bounded-io",
           "rationale": "Adapter-independent containment verifies the opened Unix leaf handle while accepting regular files and separate hard-link paths.",
           "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "unix_input_preserves_failed_handle_metadata",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Adapter-independent containment distinguishes a failure to inspect an opened Unix handle from a missing source, preserving its operating system error.",
+          "behaviorClass": "shared-engine-invariant"
         }
       ]
     }

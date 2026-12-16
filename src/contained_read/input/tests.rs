@@ -132,7 +132,23 @@ fn unix_input_checks_opened_leaf_type() {
         assert_eq!(text, "feature input");
     }
     let directory = File::open(&root).unwrap();
-    let Err(error) = platform::checked_leaf(directory) else {
+    let name = path.file_name().unwrap();
+    let regular = platform::open_component_using(
+        &directory,
+        name,
+        true,
+        || File::open(&path),
+        File::metadata,
+    );
+    assert!(matches!(regular, Ok(Entry::File(_))));
+    let result = platform::open_component_using(
+        &directory,
+        name,
+        true,
+        || directory.try_clone(),
+        File::metadata,
+    );
+    let Err(error) = result else {
         panic!("directory handle admitted as a regular file");
     };
     assert_eq!(error.to_string(), NOT_REGULAR);
@@ -141,4 +157,53 @@ fn unix_input_checks_opened_leaf_type() {
         InputRoots::new(&root, &[]).directory_target(&root).unwrap(),
         Some(root)
     );
+}
+
+/// An unsuccessful inspection of an already opened leaf stays an operational error.
+#[cfg(unix)]
+#[test]
+fn unix_input_preserves_failed_handle_metadata() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("feature.txt");
+    std::fs::write(&path, "feature input").unwrap();
+    let directory = File::open(fixture.path()).unwrap();
+    let name = path.file_name().unwrap();
+
+    let missing = platform::open_component_using(
+        &directory,
+        name,
+        true,
+        || Err(io::Error::from_raw_os_error(libc::ENOENT)),
+        |_| panic!("a failed open has no handle to inspect"),
+    );
+    assert!(available(missing.map(Some).map_err(Into::into))
+        .unwrap()
+        .is_none());
+
+    for errno in [libc::ENOENT, libc::EACCES] {
+        let result = platform::open_component_using(
+            &directory,
+            name,
+            true,
+            || File::open(&path),
+            |_| Err(io::Error::from_raw_os_error(errno)),
+        );
+        let propagated = match available(result.map(Some).map_err(Into::into)) {
+            Err(error) => error,
+            Ok(_) => panic!("opened leaf inspection was treated as a pathname result"),
+        };
+        let error = propagated.downcast_ref::<io::Error>().unwrap();
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::Other,
+            "an opened leaf needs inspection"
+        );
+        assert_eq!(
+            error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<io::Error>())
+                .and_then(io::Error::raw_os_error),
+            Some(errno)
+        );
+    }
 }
