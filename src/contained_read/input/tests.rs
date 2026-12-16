@@ -228,6 +228,23 @@ pub(super) fn injected_leaf_open_error(name: &std::ffi::OsStr) -> Option<io::Err
     })
 }
 
+/// Creates two ordered Ruby load roots and a selected source containing the supplied requests.
+#[cfg(any(unix, windows))]
+fn ruby_dependency_fixture(source: &str) -> (tempfile::TempDir, PathBuf) {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = crate::contained_read::canonical_platform_path(fixture.path()).unwrap();
+    for name in ["first", "second"] {
+        std::fs::create_dir(root.join(name)).unwrap();
+    }
+    std::fs::write(
+        root.join(".cuke-dedup.json"),
+        r#"{"rubyLoadPaths":["first","second"]}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("entry.rb"), source).unwrap();
+    (fixture, root)
+}
+
 /// Returns the resolved targets of a selected Ruby source under its configured load paths.
 #[cfg(any(unix, windows))]
 fn ruby_dependency_targets(root: &Path) -> Vec<PathBuf> {
@@ -246,6 +263,11 @@ fn ruby_dependency_targets(root: &Path) -> Vec<PathBuf> {
     };
     RubyAdapter::discover_dependencies(&config, &ExcludeSet::default(), &mut files);
     assert_eq!(files.errors, Vec::<String>::new());
+    assert_eq!(
+        files.dependency_gaps.len(),
+        0,
+        "source misses and request refusals must stay local to the load"
+    );
     files
         .dependencies
         .into_iter()
@@ -257,20 +279,7 @@ fn ruby_dependency_targets(root: &Path) -> Vec<PathBuf> {
 #[cfg(unix)]
 #[test]
 fn descriptor_exhaustion_stops_ruby_candidate_fallback() {
-    let fixture = tempfile::tempdir().unwrap();
-    let root = crate::contained_read::canonical_platform_path(fixture.path()).unwrap();
-    std::fs::create_dir(root.join("first")).unwrap();
-    std::fs::create_dir(root.join("second")).unwrap();
-    std::fs::write(
-        root.join(".cuke-dedup.json"),
-        r#"{"rubyLoadPaths":["first","second"]}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("entry.rb"),
-        "require 'probe'\nrequire 'control'\n",
-    )
-    .unwrap();
+    let (_fixture, root) = ruby_dependency_fixture("require 'probe'\nrequire 'control'\n");
     let first = root.join("first/probe.rb");
     let second = root.join("second/probe.rb");
     let control = root.join("second/control.rb");
@@ -331,16 +340,8 @@ fn windows_directory_open_verifies_the_returned_handle() {
 #[cfg(windows)]
 #[test]
 fn windows_ruby_falls_back_after_a_non_directory_parent() {
-    let fixture = tempfile::tempdir().unwrap();
-    let root = crate::contained_read::canonical_platform_path(fixture.path()).unwrap();
-    std::fs::create_dir(root.join("first")).unwrap();
-    std::fs::create_dir_all(root.join("second/pkg")).unwrap();
-    std::fs::write(
-        root.join(".cuke-dedup.json"),
-        r#"{"rubyLoadPaths":["first","second"]}"#,
-    )
-    .unwrap();
-    std::fs::write(root.join("entry.rb"), "require 'pkg/item'\n").unwrap();
+    let (_fixture, root) = ruby_dependency_fixture("require 'pkg/item'\n");
+    std::fs::create_dir(root.join("second/pkg")).unwrap();
     let first_parent = root.join("first/pkg");
     let second = root.join("second/pkg/item.rb");
     std::fs::write(&second, "").unwrap();
