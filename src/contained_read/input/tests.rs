@@ -207,3 +207,149 @@ fn unix_input_preserves_failed_handle_metadata() {
         );
     }
 }
+
+#[cfg(unix)]
+std::thread_local! {
+    static LEAF_OPEN_FAILURE: std::cell::Cell<Option<(&'static str, i32)>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
+/// Supplies one open error for the named leaf on the current test thread.
+#[cfg(unix)]
+pub(super) fn injected_leaf_open_error(name: &std::ffi::OsStr) -> Option<io::Error> {
+    LEAF_OPEN_FAILURE.with(|failure| {
+        let (expected, errno) = failure.get()?;
+        if name != expected {
+            return None;
+        }
+        failure.set(None);
+        Some(io::Error::from_raw_os_error(errno))
+    })
+}
+
+/// Returns the resolved targets of a selected Ruby source under its configured load paths.
+#[cfg(any(unix, windows))]
+fn ruby_dependency_targets(root: &Path) -> Vec<PathBuf> {
+    use crate::config::Config;
+    use crate::discovery::{DiscoveredFiles, ExcludeSet};
+    use crate::ruby::{RubyAdapter, RUBY};
+    use crate::source_adapter::{SourceFile, StatefulSourceAdapter};
+
+    let config = Config::load(root, Default::default()).unwrap();
+    let mut files = DiscoveredFiles {
+        definitions: vec![SourceFile {
+            path: root.join("entry.rb"),
+            language: RUBY,
+        }],
+        ..DiscoveredFiles::default()
+    };
+    RubyAdapter::discover_dependencies(&config, &ExcludeSet::default(), &mut files);
+    assert_eq!(files.errors, Vec::<String>::new());
+    files
+        .dependencies
+        .into_iter()
+        .map(|edge| edge.target)
+        .collect()
+}
+
+/// Descriptor exhaustion refuses one Ruby load while a missing file permits fallback.
+#[cfg(unix)]
+#[test]
+fn descriptor_exhaustion_stops_ruby_candidate_fallback() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = crate::contained_read::canonical_platform_path(fixture.path()).unwrap();
+    std::fs::create_dir(root.join("first")).unwrap();
+    std::fs::create_dir(root.join("second")).unwrap();
+    std::fs::write(
+        root.join(".cuke-dedup.json"),
+        r#"{"rubyLoadPaths":["first","second"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("entry.rb"),
+        "require 'probe'\nrequire 'control'\n",
+    )
+    .unwrap();
+    let first = root.join("first/probe.rb");
+    let second = root.join("second/probe.rb");
+    let control = root.join("second/control.rb");
+    std::fs::write(&second, "").unwrap();
+    std::fs::write(&control, "").unwrap();
+    assert_eq!(ruby_dependency_targets(&root), [second, control.clone()]);
+
+    std::fs::write(&first, "").unwrap();
+    assert_eq!(ruby_dependency_targets(&root), [first, control.clone()]);
+    for errno in [libc::EMFILE, libc::ENFILE] {
+        LEAF_OPEN_FAILURE.set(Some(("probe.rb", errno)));
+        assert_eq!(
+            ruby_dependency_targets(&root).as_slice(),
+            std::slice::from_ref(&control),
+            "a failed first open with errno {errno} must stop that Ruby load"
+        );
+        assert_eq!(LEAF_OPEN_FAILURE.take(), None);
+    }
+}
+
+/// A metadata-only directory lookup verifies the opened kind even after an earlier directory stat.
+#[cfg(windows)]
+#[test]
+fn windows_directory_open_verifies_the_returned_handle() {
+    use cap_primitives::fs as handle;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let directory = Path::new("directory");
+    let file = Path::new("source.rb");
+    std::fs::create_dir(fixture.path().join(directory)).unwrap();
+    std::fs::write(fixture.path().join(file), "").unwrap();
+    let parent =
+        handle::open_ambient_dir(fixture.path(), cap_primitives::ambient_authority()).unwrap();
+    let directory_stat = handle::stat(&parent, directory, handle::FollowSymlinks::No).unwrap();
+    let file_stat = handle::stat(&parent, file, handle::FollowSymlinks::No).unwrap();
+    let access = Access::Directory { list: false };
+    let open =
+        |name, stat| platform::open_regular_component(&parent, name, false, access, true, stat);
+
+    let Entry::Directory(opened) = open(directory, &directory_stat).unwrap() else {
+        panic!("metadata-only open did not retain the directory handle");
+    };
+    assert!(opened.metadata().unwrap().is_dir());
+
+    let Err(error) = open(file, &directory_stat) else {
+        panic!("opened file was accepted as a directory after a directory stat");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "Git input path changed during lookup");
+
+    let Err(error) = open(file, &file_stat) else {
+        panic!("a known file was accepted for a directory lookup");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+}
+
+/// A known regular file in place of a parent lets Ruby search its next load root.
+#[cfg(windows)]
+#[test]
+fn windows_ruby_falls_back_after_a_non_directory_parent() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = crate::contained_read::canonical_platform_path(fixture.path()).unwrap();
+    std::fs::create_dir(root.join("first")).unwrap();
+    std::fs::create_dir_all(root.join("second/pkg")).unwrap();
+    std::fs::write(
+        root.join(".cuke-dedup.json"),
+        r#"{"rubyLoadPaths":["first","second"]}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("entry.rb"), "require 'pkg/item'\n").unwrap();
+    let first_parent = root.join("first/pkg");
+    let second = root.join("second/pkg/item.rb");
+    std::fs::write(&second, "").unwrap();
+    std::fs::write(&first_parent, "").unwrap();
+    assert_eq!(ruby_dependency_targets(&root), [second]);
+
+    std::fs::remove_file(&first_parent).unwrap();
+    std::fs::create_dir(&first_parent).unwrap();
+    let first = first_parent.join("item.rb");
+    std::fs::write(&first, "").unwrap();
+    assert_eq!(ruby_dependency_targets(&root), [first]);
+}

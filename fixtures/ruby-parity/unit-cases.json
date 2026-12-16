@@ -9194,6 +9194,27 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "descriptor_exhaustion_stops_ruby_candidate_fallback",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An exhausted leaf open stops the Ruby load request without selecting a later load root, while a genuine miss permits fallback.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_directory_open_verifies_the_returned_handle",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The Windows metadata-only directory open confirms the type of the returned handle before accepting it.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_ruby_falls_back_after_a_non_directory_parent",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An ordinary non-directory intermediate component on Windows remains a source miss, permitting Ruby's next configured load root.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "unix_input_checks_opened_leaf_type",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",

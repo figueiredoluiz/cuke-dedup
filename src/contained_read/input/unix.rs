@@ -108,7 +108,13 @@ pub(super) fn open_component(
         parent,
         name,
         leaf,
-        || open_leaf(parent, name, access, behind_links),
+        || {
+            #[cfg(test)]
+            if let Some(error) = super::tests::injected_leaf_open_error(name) {
+                return Err(error);
+            }
+            open_leaf(parent, name, access, behind_links)
+        },
         File::metadata,
     )
 }

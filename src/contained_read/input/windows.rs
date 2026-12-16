@@ -94,7 +94,7 @@ pub(super) fn open_component(
 }
 
 /// Applies the requested type and access policy to an ordinary Windows component.
-fn open_regular_component(
+pub(super) fn open_regular_component(
     parent: &File,
     name: &Path,
     leaf: bool,
@@ -105,7 +105,7 @@ fn open_regular_component(
     if leaf && !entry.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, NotRegular));
     }
-    if matches!(access, Access::Directory { .. }) && !entry.is_dir() {
+    if !leaf && !entry.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
     let file = if leaf {
@@ -165,10 +165,11 @@ fn open_directory(
     share_blocking(opened, access)
 }
 
-/// Rejects a reparse point or a nonregular leaf based on the opened handle.
+/// Confirms the expected kind on the opened handle and rejects reparse points.
 fn checked_entry(file: File, leaf: bool) -> io::Result<Entry> {
     let meta = file.metadata()?;
-    if meta.file_attributes() & REPARSE_POINT != 0 || (leaf && !meta.is_file()) {
+    let expected_type = if leaf { meta.is_file() } else { meta.is_dir() };
+    if meta.file_attributes() & REPARSE_POINT != 0 || !expected_type {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Git input path changed during lookup",
