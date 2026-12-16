@@ -1,5 +1,5 @@
 #[cfg(target_os = "linux")]
-use super::native_entry::same_hard_link_entry;
+use super::native_entry::{names_still_match, same_hard_link_entry};
 #[cfg(unix)]
 use super::*;
 #[cfg(unix)]
@@ -85,26 +85,63 @@ fn hard_link_entry_lookup_checks_names_and_parent_errors() {
     let indexed = root.join("indexed");
     fs::write(&selected, "target").unwrap();
     fs::hard_link(&selected, &indexed).unwrap();
-    let check = |path| same_hard_link_entry(path, &selected, &mut WorkBudget::new(10));
-    assert!(!check(&indexed).unwrap());
-    assert!(same_hard_link_entry(&selected, &selected, &mut WorkBudget::new(0)).unwrap());
-    let exhausted = same_hard_link_entry(&indexed, &selected, &mut WorkBudget::new(0)).unwrap_err();
+    let expected = fs::symlink_metadata(&selected).unwrap();
+    let check =
+        |path, limit| same_hard_link_entry(path, &selected, &expected, &mut WorkBudget::new(limit));
+    assert!(!check(&indexed, 2).unwrap());
+    assert!(check(&selected, 0).unwrap());
+    let exhausted = check(&indexed, 0).unwrap_err();
     assert!(exhausted.to_string().contains("alias lookup exceeds"));
 
     let absent = root.join("absent");
-    assert!(same_hard_link_entry(&absent, &selected, &mut WorkBudget::new(2)).unwrap());
-    let exhausted = same_hard_link_entry(&absent, &selected, &mut WorkBudget::new(1)).unwrap_err();
-    assert!(exhausted.to_string().contains("alias lookup exceeds"));
+    for limit in [1, 2] {
+        assert!(check(&absent, limit)
+            .unwrap_err()
+            .to_string()
+            .contains("alias lookup exceeds"));
+    }
+    assert!(!check(&absent, 3).unwrap());
 
     fs::remove_file(&indexed).unwrap();
-    assert!(check(&indexed).unwrap());
+    assert!(
+        !check(&indexed, 10).unwrap(),
+        "a removed name has no live entry"
+    );
 
     let missing = root.join("removed-parent/indexed");
-    let error = check(&missing).unwrap_err();
+    let error = check(&missing, 10).unwrap_err();
     assert_eq!(
         error.downcast_ref::<std::io::Error>().unwrap().kind(),
         std::io::ErrorKind::NotFound
     );
+}
+
+/// Requires each live spelling to retain the initially observed plain inode.
+#[cfg(target_os = "linux")]
+#[test]
+fn hard_link_rechecks_require_the_expected_live_inode() {
+    use std::os::unix::fs::symlink;
+    let directory = tempfile::tempdir().unwrap();
+    let selected = directory.path().join("selected");
+    let alias = directory.path().join("alias");
+    fs::write(&selected, "target").unwrap();
+    fs::hard_link(&selected, &alias).unwrap();
+    let expected = fs::symlink_metadata(&selected).unwrap();
+    let check =
+        |left, right, limit| names_still_match(left, right, &expected, &mut WorkBudget::new(limit));
+    assert!(check(&selected, &alias, 2).unwrap());
+    let exhausted = check(&selected, &alias, 1).unwrap_err();
+    assert!(exhausted.to_string().contains("alias lookup exceeds"));
+
+    fs::remove_file(&alias).unwrap();
+    for (left, right) in [(&selected, &alias), (&alias, &selected)] {
+        assert!(!check(left, right, 2).unwrap());
+    }
+    fs::write(&alias, "target").unwrap();
+    assert!(!check(&selected, &alias, 2).unwrap());
+    fs::remove_file(&alias).unwrap();
+    symlink(&selected, &alias).unwrap();
+    assert!(!check(&selected, &alias, 2).unwrap());
 }
 
 /// A listing that looks plausible up to a malformed record must never authorize a partial result.

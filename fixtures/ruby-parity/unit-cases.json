@@ -3278,6 +3278,13 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "hard_link_rechecks_require_the_expected_live_inode",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git index link verification requires each rechecked name to identify the expected native inode before language selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "reject_invalid_link_listings_and_short_batch_records",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
