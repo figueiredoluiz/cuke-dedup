@@ -1,8 +1,12 @@
 //! Opens Windows checkout components relative to retained directory handles.
 
-use super::*;
+use super::{Access, Entry, NotRegular, ParentUnavailable, UnsupportedComponent, UnsupportedLink};
 use cap_primitives::fs as handle;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io;
 use std::os::windows::fs::MetadataExt;
+use std::path::Path;
 
 const REPARSE_POINT: u32 = 0x400;
 

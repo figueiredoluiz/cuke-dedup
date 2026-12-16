@@ -1,8 +1,14 @@
 //! Opens Unix checkout components relative to retained directory handles.
 
-use super::*;
+use super::{Access, Entry, NotRegular};
+use anyhow::Result;
 use rustix::fs::{open, openat, readlinkat, statat, AtFlags, FileType, Mode, OFlags};
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io;
 use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 /// Requests a searchable directory handle without following a replacement link.
 fn directory_flags() -> OFlags {

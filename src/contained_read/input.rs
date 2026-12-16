@@ -1,8 +1,10 @@
 //! Opens project and library inputs through selected directory handles.
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use std::collections::VecDeque;
-use std::ffi::{OsStr, OsString};
+#[cfg(not(target_os = "linux"))]
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};

@@ -1,6 +1,14 @@
 //! Resolves selected roots and links using a stack of verified directory handles.
 
-use super::*;
+use super::{platform, prepend_components, Access, Entry, InputRoots, OutsideRoots, NOT_REGULAR};
+use anyhow::{bail, Result};
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io;
+#[cfg(windows)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 
 impl InputRoots<'_> {
     /// Opens one selected input through directory handles and returns its resolved spelling.
