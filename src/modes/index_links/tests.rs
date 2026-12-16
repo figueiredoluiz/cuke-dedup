@@ -152,10 +152,22 @@ fn wider_index_spellings_skip_non_native_windows_components() {
     use std::path::Path;
 
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let wider = Path::new(r"groẞ.\barrel.ts");
-    let selected = root.canonicalize().unwrap().join(r"groß.\barrel.ts");
-    assert!(!same_entry(root, wider, &selected, &mut WorkBudget::new(1)).unwrap());
+    let root = crate::config::canonical_platform_path(directory.path()).unwrap();
+    let native = root.canonicalize().unwrap();
+    let check = |indexed, selected| {
+        same_entry(
+            &root,
+            Path::new(indexed),
+            &native.join(selected),
+            &mut WorkBudget::new(1),
+        )
+    };
+
+    std::fs::write(root.join("control.feature"), "target").unwrap();
+    assert!(check("control.feature", "control.feature").unwrap());
+    assert!(!check(r"groẞ.\barrel.ts", r"groß.\barrel.ts").unwrap());
+    let legacy = check(r"GROẞ.\barrel.ts", r"groẞ.\barrel.ts").unwrap_err();
+    assert!(legacy.to_string().contains("cannot verify Git index alias"));
 }
 
 /// Distinguish a unique entry from a second directory entry, a redirected parent and an exhausted lookup.
