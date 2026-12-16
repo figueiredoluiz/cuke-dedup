@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use super::native_entry::same_hard_link_entry;
 #[cfg(unix)]
 use super::*;
 #[cfg(unix)]
@@ -85,6 +87,14 @@ fn hard_link_entry_lookup_checks_names_and_parent_errors() {
     fs::hard_link(&selected, &indexed).unwrap();
     let check = |path| same_hard_link_entry(path, &selected, &mut WorkBudget::new(10));
     assert!(!check(&indexed).unwrap());
+    assert!(same_hard_link_entry(&selected, &selected, &mut WorkBudget::new(0)).unwrap());
+    let exhausted = same_hard_link_entry(&indexed, &selected, &mut WorkBudget::new(0)).unwrap_err();
+    assert!(exhausted.to_string().contains("alias lookup exceeds"));
+
+    let absent = root.join("absent");
+    assert!(same_hard_link_entry(&absent, &selected, &mut WorkBudget::new(2)).unwrap());
+    let exhausted = same_hard_link_entry(&absent, &selected, &mut WorkBudget::new(1)).unwrap_err();
+    assert!(exhausted.to_string().contains("alias lookup exceeds"));
 
     fs::remove_file(&indexed).unwrap();
     assert!(check(&indexed).unwrap());
