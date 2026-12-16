@@ -47,7 +47,13 @@ fn source_candidate_io_outcomes_preserve_unknowns() {
         .is_err(),
         "an uninspectable reparse point must stay an error, not a miss"
     );
-    #[cfg(unix)]
+    assert_eq!(available(Ok(Some(7))).unwrap(), Some(7));
+}
+
+/// Descriptor exhaustion stops source lookup instead of looking like an absent file.
+#[cfg(unix)]
+#[test]
+fn descriptor_exhaustion_is_a_source_lookup_failure() {
     for errno in [libc::EMFILE, libc::ENFILE] {
         let result = available::<()>(Err(io::Error::from_raw_os_error(errno).into()));
         assert_eq!(
@@ -59,7 +65,6 @@ fn source_candidate_io_outcomes_preserve_unknowns() {
             Some(errno)
         );
     }
-    assert_eq!(available(Ok(Some(7))).unwrap(), Some(7));
 }
 
 /// Directory leaves, marker strings and alias hop accounting keep their boundary outcomes.
@@ -99,4 +104,41 @@ fn alias_hops_counts_symlinks_and_refuses_over_limit() {
     let link = base.join("m41.rb");
     assert_eq!(super::platform::alias_hops(&link, 40), None);
     assert_eq!(super::platform::alias_hops(&link, 50), Some(41));
+}
+
+/// Accepts only opened regular leaf handles, preserving independent hard-link spellings.
+#[cfg(unix)]
+#[test]
+fn unix_input_checks_opened_leaf_type() {
+    use std::io::Read;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = crate::contained_read::canonical_platform_path(fixture.path()).unwrap();
+    let path = root.join("feature.txt");
+    std::fs::write(&path, "feature input").unwrap();
+    assert_eq!(
+        InputRoots::new(&root, &[])
+            .readable_file(&path)
+            .unwrap()
+            .as_ref(),
+        Some(&path)
+    );
+    let hard_link = root.join("other.txt");
+    std::fs::hard_link(&path, &hard_link).unwrap();
+    for path in [&path, &hard_link] {
+        let mut input = open_repository_input(&root, None, path).unwrap().unwrap();
+        let mut text = String::new();
+        input.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "feature input");
+    }
+    let directory = File::open(&root).unwrap();
+    let Err(error) = platform::checked_leaf(directory) else {
+        panic!("directory handle admitted as a regular file");
+    };
+    assert_eq!(error.to_string(), NOT_REGULAR);
+    assert!(available::<()>(Err(error.into())).unwrap().is_none());
+    assert_eq!(
+        InputRoots::new(&root, &[]).directory_target(&root).unwrap(),
+        Some(root)
+    );
 }

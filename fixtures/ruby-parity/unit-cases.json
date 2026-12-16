@@ -9185,6 +9185,20 @@
           "stage": "bounded-io",
           "rationale": "Platform alias-hop counting: dotted spellings stay free and over-limit symlink chains refuse, matching the configured-alias lookup budget.",
           "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "descriptor_exhaustion_is_a_source_lookup_failure",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Adapter-independent bounded lookup preserves a descriptor exhaustion error instead of classifying the request as missing.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "unix_input_checks_opened_leaf_type",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Adapter-independent containment verifies the opened Unix leaf handle while accepting regular files and separate hard-link paths.",
+          "behaviorClass": "shared-engine-invariant"
         }
       ]
     }
