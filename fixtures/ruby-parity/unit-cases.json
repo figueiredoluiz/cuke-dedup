@@ -9185,6 +9185,48 @@
           "stage": "bounded-io",
           "rationale": "Platform alias-hop counting: dotted spellings stay free and over-limit symlink chains refuse, matching the configured-alias lookup budget.",
           "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "descriptor_exhaustion_is_a_source_lookup_failure",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Adapter-independent bounded lookup preserves a descriptor exhaustion error instead of classifying the request as missing.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "descriptor_exhaustion_stops_ruby_candidate_fallback",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An exhausted leaf open stops the Ruby load request without selecting a later load root, while a genuine miss permits fallback.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_directory_open_verifies_the_returned_handle",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The Windows metadata-only directory open confirms the type of the returned handle before accepting it.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_ruby_falls_back_after_a_non_directory_parent",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An ordinary non-directory intermediate component on Windows remains a source miss, permitting Ruby's next configured load root.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "unix_input_checks_opened_leaf_type",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Adapter-independent containment verifies the opened Unix leaf handle while accepting regular files and separate hard-link paths.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "unix_input_preserves_failed_handle_metadata",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Adapter-independent containment distinguishes a failure to inspect an opened Unix handle from a missing source, preserving its operating system error.",
+          "behaviorClass": "shared-engine-invariant"
         }
       ]
     }
