@@ -52,6 +52,42 @@ fn source_candidate_io_outcomes_preserve_unknowns() {
     assert_eq!(available(Ok(Some(7))).unwrap(), Some(7));
 }
 
+/// Verification failures after opening a directory leave inventory unknown.
+#[test]
+fn directory_verification_errors_do_not_hide_opened_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = crate::contained_read::canonical_platform_path(temp.path()).unwrap();
+    let roots = InputRoots::new(&root, &[]);
+    assert_eq!(
+        roots
+            .directory_target_using(&root, |(_, target)| Ok(target))
+            .unwrap(),
+        Some(root.clone())
+    );
+    assert_eq!(
+        roots
+            .directory_target_using(&root.join("missing"), |_| {
+                panic!("a missing directory must not be verified")
+            })
+            .unwrap(),
+        None
+    );
+    for kind in [
+        io::ErrorKind::PermissionDenied,
+        io::ErrorKind::NotFound,
+        io::ErrorKind::Other,
+    ] {
+        let error = roots
+            .directory_target_using(&root, |_| Err(io::Error::from(kind).into()))
+            .expect_err("verification failure after an open must stay an error");
+        assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), kind);
+    }
+    let refused = roots
+        .directory_target_using(&root, |_| Err(OutsideRoots.into()))
+        .unwrap_err();
+    assert!(refused.is::<OutsideRoots>());
+}
+
 /// Descriptor exhaustion stops source lookup instead of looking like an absent file.
 #[cfg(unix)]
 #[test]

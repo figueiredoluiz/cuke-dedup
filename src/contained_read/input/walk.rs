@@ -183,33 +183,15 @@ impl<'a> Walk<'a> {
         Ok((file, self.resolved))
     }
 
-    /// Returns a directory handle and its checked spelling for directory callers.
+    /// Returns a directory handle only for callers that asked for a directory.
     fn finish_directory(mut self) -> Result<Option<(File, PathBuf)>> {
         if matches!(self.access, Access::Directory { .. }) {
-            #[cfg(target_os = "macos")]
-            return self
-                .parents
-                .pop()
-                .map(|directory| self.finish_native_directory(directory))
-                .transpose();
-            #[cfg(not(target_os = "macos"))]
             return Ok(self.parents.pop().map(|handle| (handle, self.resolved)));
         }
         if self.access == Access::Git {
             bail!(NOT_REGULAR);
         }
         Ok(None)
-    }
-
-    /// Checks that the reported native spelling still names the opened directory in scope.
-    #[cfg(target_os = "macos")]
-    fn finish_native_directory(&self, directory: File) -> Result<(File, PathBuf)> {
-        let target = native_handle_path(&directory)?;
-        self.roots.relative(&target, self.access)?;
-        if !crate::contained_read::same_file_as(&directory, &target)? {
-            return Err(OutsideRoots.into());
-        }
-        Ok((directory, target))
     }
 
     /// Expands a link while preserving the existing Git and native source hop-limit outcomes.
@@ -257,7 +239,7 @@ impl<'a> Walk<'a> {
 
 /// Reads the native path from an opened macOS handle without re-resolving the request.
 #[cfg(target_os = "macos")]
-fn native_handle_path(handle: &File) -> io::Result<PathBuf> {
+pub(super) fn native_handle_path(handle: &File) -> io::Result<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     let name = rustix::fs::getpath(handle)?;
     Ok(PathBuf::from(OsString::from_vec(name.into_bytes())))

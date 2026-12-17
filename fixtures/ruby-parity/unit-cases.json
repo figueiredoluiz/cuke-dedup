@@ -9289,6 +9289,13 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "directory_verification_errors_do_not_hide_opened_directories",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A failure after opening a directory leaves the runner inventory unknown. A missing directory still permits the scan to continue.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "walker_boundaries_keep_classifications_and_messages",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
