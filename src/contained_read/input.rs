@@ -258,8 +258,34 @@ impl<'a> InputRoots<'a> {
 
     /// Resolves a directory alias under the same root and hop limits as a source lookup.
     pub(crate) fn directory_target(self, path: &Path) -> Result<Option<PathBuf>> {
+        self.directory_target_using(path, |entry| {
+            #[cfg(target_os = "macos")]
+            let target = self.native_directory_target(&entry.0);
+            #[cfg(not(target_os = "macos"))]
+            let target = Ok(entry.1);
+            target
+        })
+    }
+
+    /// Classifies misses while opening the directory and propagates any later verification failure.
+    fn directory_target_using(
+        self,
+        path: &Path,
+        verify: impl FnOnce((File, PathBuf)) -> Result<PathBuf>,
+    ) -> Result<Option<PathBuf>> {
         let entry = available(self.walk(path, Access::Directory { list: false }))?;
-        Ok(entry.map(|(_, target)| target))
+        entry.map(verify).transpose()
+    }
+
+    /// Checks that the reported native spelling still names the opened directory in scope.
+    #[cfg(target_os = "macos")]
+    fn native_directory_target(self, directory: &File) -> Result<PathBuf> {
+        let target = walk::native_handle_path(directory)?;
+        self.relative(&target, Access::Directory { list: false })?;
+        if !crate::contained_read::same_file_as(directory, &target)? {
+            return Err(OutsideRoots.into());
+        }
+        Ok(target)
     }
 
     /// Opens the parent for a Windows filename query without following an unapproved link.

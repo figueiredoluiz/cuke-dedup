@@ -171,11 +171,7 @@ impl<'a> Walk<'a> {
         #[cfg(any(windows, target_os = "macos"))]
         if matches!(self.access, Access::Source(_)) {
             #[cfg(target_os = "macos")]
-            let target = {
-                use std::os::unix::ffi::OsStringExt;
-                let name = rustix::fs::getpath(&file).map_err(|_| OutsideRoots)?;
-                PathBuf::from(OsString::from_vec(name.into_bytes()))
-            };
+            let target = native_handle_path(&file).map_err(|_| OutsideRoots)?;
             #[cfg(windows)]
             let target = crate::config::normalize_platform_path(
                 winx::file::get_file_path(&file).map_err(|_| OutsideRoots)?,
@@ -239,6 +235,14 @@ impl<'a> Walk<'a> {
         }
         Ok(())
     }
+}
+
+/// Reads the native path from an opened macOS handle without re-resolving the request.
+#[cfg(target_os = "macos")]
+pub(super) fn native_handle_path(handle: &File) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let name = rustix::fs::getpath(handle)?;
+    Ok(PathBuf::from(OsString::from_vec(name.into_bytes())))
 }
 
 /// Recognizes a final directory marker before path rebasing can erase it.
