@@ -9264,6 +9264,13 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "directory_target_returns_the_stored_spelling",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "macOS directory lookup reports stored names for native aliases and separate entries for distinct Unicode spellings.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "macos_normalized_link_targets_keep_native_spelling_and_directory_markers",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",

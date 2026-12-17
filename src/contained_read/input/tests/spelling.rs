@@ -273,6 +273,56 @@ fn normalized_prefix_propagates_operational_failures() {
     }
 }
 
+/// macOS directory lookup returns the stored entry for its selected native spelling.
+#[cfg(target_os = "macos")]
+#[test]
+fn directory_target_returns_the_stored_spelling() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let composed = root.join("Résumé");
+    let decomposed = root.join("Re\u{301}sume\u{301}");
+    std::fs::create_dir(&composed).unwrap();
+    let stored = std::fs::read_dir(&root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let alternate = if stored == composed {
+        decomposed
+    } else {
+        composed
+    };
+    let alternate_target = if alternate.is_dir() {
+        &stored
+    } else {
+        std::fs::create_dir(&alternate).unwrap();
+        &alternate
+    };
+    let link = root.join("linked");
+    let link_target = if alternate_target == &stored {
+        &alternate
+    } else {
+        &stored
+    };
+    std::os::unix::fs::symlink(link_target.file_name().unwrap(), &link).unwrap();
+    let ordinary = root.join("ordinary");
+    std::fs::write(&ordinary, b"regular input").unwrap();
+
+    let roots = InputRoots::new(&root, &[]);
+    for (request, expected) in [
+        (&stored, &stored),
+        (&alternate, alternate_target),
+        (&link, &stored),
+    ] {
+        assert_eq!(
+            roots.directory_target(request).unwrap().as_ref(),
+            Some(expected)
+        );
+    }
+    assert_eq!(roots.directory_target(&ordinary).unwrap(), None);
+}
+
 /// Absolute and relative links preserve the native spelling and the directory-only constraint.
 #[cfg(target_os = "macos")]
 #[test]
