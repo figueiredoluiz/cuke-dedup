@@ -159,6 +159,12 @@ enum Access {
 }
 
 impl Access {
+    /// Keeps alternate root spelling admission consistent for Ruby directory and source lookups.
+    #[cfg(windows)]
+    fn uses_metadata_root_proof(self) -> bool {
+        matches!(self, Self::Source(_) | Self::Directory { list: false })
+    }
+
     /// Keeps Git's hop allowance separate from the native Ruby lookup limit.
     fn link_limit(self) -> usize {
         if self == Self::Git {
@@ -223,18 +229,18 @@ impl<'a> InputRoots<'a> {
         }
         #[cfg(not(target_os = "linux"))]
         if access != Access::Git {
-            return self.native_spelling_relative(&normalized);
+            return self.native_spelling_relative(&normalized, access);
         }
         Err(OutsideRoots.into())
     }
 
     /// Looks for a spelling variant only among the already authorized roots.
     #[cfg(not(target_os = "linux"))]
-    fn native_spelling_relative(self, normalized: &Path) -> Result<RootMatch<'a>> {
+    fn native_spelling_relative(self, normalized: &Path, access: Access) -> Result<RootMatch<'a>> {
         let roots =
             std::iter::once(self.project).chain(self.libraries.iter().map(PathBuf::as_path));
         select_spelling_root(roots, cfg!(target_os = "macos"), |root, normalize| {
-            verified_case_suffix(root, normalized, normalize)
+            verified_case_suffix(root, normalized, normalize, access)
         })?
         .ok_or_else(|| OutsideRoots.into())
     }
@@ -261,7 +267,9 @@ impl<'a> InputRoots<'a> {
         self.directory_target_using(path, |entry| {
             #[cfg(target_os = "macos")]
             let target = self.native_directory_target(&entry.0);
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(windows)]
+            let target = self.windows_directory_target(entry);
+            #[cfg(not(any(windows, target_os = "macos")))]
             let target = Ok(entry.1);
             target
         })
@@ -341,11 +349,17 @@ fn select_spelling_root<'a>(
 
 /// Accepts a native spelling variant of the selected directory.
 #[cfg(any(not(target_os = "linux"), all(test, unix)))]
-fn verified_case_suffix(root: &Path, spelling: &Path, normalize: bool) -> Result<Option<PathBuf>> {
-    let Some((prefix, tail, normalized)) = spelling_candidate(root, spelling, normalize) else {
+fn verified_case_suffix(
+    root: &Path,
+    spelling: &Path,
+    normalize: bool,
+    access: Access,
+) -> Result<Option<PathBuf>> {
+    let Some((prefix, tail, normalized)) = spelling_candidate(root, spelling, normalize, access)
+    else {
         return Ok(None);
     };
-    if normalized != normalize || !verified_root_spelling(root, &prefix, normalized)? {
+    if normalized != normalize || !verified_root_spelling(root, &prefix, normalized, access)? {
         return Ok(None);
     }
     Ok(Some(tail))
@@ -357,6 +371,7 @@ fn spelling_candidate(
     root: &Path,
     spelling: &Path,
     allow_normalization: bool,
+    access: Access,
 ) -> Option<(PathBuf, PathBuf, bool)> {
     let mut components = spelling.components();
     let mut prefix = PathBuf::new();
@@ -364,7 +379,7 @@ fn spelling_candidate(
     for original in root.components() {
         let right = components.next()?.as_os_str();
         normalized |=
-            spelling_needs_normalization(original.as_os_str(), right, allow_normalization)?;
+            spelling_needs_normalization(original.as_os_str(), right, allow_normalization, access)?;
         prefix.push(right);
     }
     let mut tail = components.as_path().to_owned();
@@ -376,11 +391,22 @@ fn spelling_candidate(
 
 /// Confirms a distinct spelling against the selected native directory.
 #[cfg(any(not(target_os = "linux"), all(test, unix)))]
-fn verified_root_spelling(root: &Path, prefix: &Path, normalized: bool) -> Result<bool> {
+fn verified_root_spelling(
+    root: &Path,
+    prefix: &Path,
+    normalized: bool,
+    _access: Access,
+) -> Result<bool> {
     if prefix == root {
         return Ok(false);
     }
     if !normalized {
+        #[cfg(windows)]
+        if _access.uses_metadata_root_proof() {
+            // A failed root proof leaves the candidate unknown even if the root itself is absent.
+            return platform::same_directory_without_listing(root, prefix)
+                .map_err(|error| io::Error::other(error).into());
+        }
         return Ok(crate::contained_read::same_directory(root, prefix).unwrap_or(false));
     }
     #[cfg(unix)]
@@ -404,8 +430,17 @@ fn normalized_prefix_available(result: io::Result<bool>) -> Result<bool> {
 
 /// Classifies a spelling match or rejects the component when neither comparison matches.
 #[cfg(any(not(target_os = "linux"), all(test, unix)))]
-fn spelling_needs_normalization(left: &OsStr, right: &OsStr, allow: bool) -> Option<bool> {
+fn spelling_needs_normalization(
+    left: &OsStr,
+    right: &OsStr,
+    allow: bool,
+    _access: Access,
+) -> Option<bool> {
     if same_component_spelling(left, right, false) {
+        return Some(false);
+    }
+    #[cfg(windows)]
+    if _access.uses_metadata_root_proof() && platform::same_non_unicode_spelling(left, right) {
         return Some(false);
     }
     (allow && same_component_spelling(left, right, true)).then_some(true)

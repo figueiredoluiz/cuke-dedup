@@ -9271,10 +9271,91 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "windows_directory_targets_report_recorded_spelling",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Windows directory lookup reports the recorded name for case aliases and preserves distinct directory entries.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_directory_targets_reopen_enumerated_descendants",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A directory path returned with its recorded spelling admits an enumerated child in a separate contained lookup.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_directory_targets_keep_usable_aliases_for_verbatim_descendants",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A Windows verbatim native target under a plain root can retain its usable input alias only if the same directory still opens there.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_directory_targets_check_reusable_components_under_verbatim_roots",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A verbatim root retains the verified input alias when recorded components would be rejected or reinterpreted by an ordinary Windows lookup.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_directory_spelling_fallback_is_permission_only",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Only a denied native Windows name query can use the walked spelling for subsequent directory verification.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "macos_normalized_link_targets_keep_native_spelling_and_directory_markers",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
           "rationale": "Normalized root candidates preserve a link target's directory requirement and return the native spelling of a regular source.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "src/contained_read/input/tests/windows_spelling.rs": {
+      "tests": [
+        {
+          "name": "windows_directory_spelling_verifies_unlistable_renamed_roots",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An alternate spelling of a selected Windows directory root is verified without listing access.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_directory_spelling_reuses_a_verified_fallback_alias",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A verified walked alias can be enumerated and used for a second contained lookup.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_directory_identity_compares_full_ids",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Directory verification requires a complete available file ID and matching volume.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_directory_spelling_preserves_unpaired_units_in_root_aliases",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Directory and source lookups agree on a native case alias with an unpaired UTF-16 unit.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_alternate_root_preserves_proof_errors",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An operational error verifying a native root alias remains distinct from a different directory identity.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_root_proof_failure_does_not_skip_the_candidate",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A failed alternate-root proof stays an error at the public source and directory lookup boundaries.",
           "behaviorClass": "shared-engine-invariant"
         }
       ]

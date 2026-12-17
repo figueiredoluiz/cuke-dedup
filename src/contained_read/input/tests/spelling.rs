@@ -2,7 +2,7 @@
 
 #[cfg(unix)]
 use super::super::{
-    normalized_prefix_available, platform, spelling_candidate, verified_case_suffix, walk,
+    normalized_prefix_available, platform, spelling_candidate, verified_case_suffix, walk, Access,
     InputRoots,
 };
 #[cfg(target_os = "macos")]
@@ -86,38 +86,41 @@ fn normalized_root_candidates_require_native_spelling() {
     // A normalization-insensitive volume already resolves the alternate name.
     if alternate.is_dir() {
         assert_eq!(
-            verified_case_suffix(&root, &source, true).unwrap(),
+            verified_case_suffix(&root, &source, true, Access::Source(None)).unwrap(),
             Some(expected)
         );
         return;
     }
 
     assert_eq!(
-        verified_case_suffix(&root, &source, true).unwrap(),
+        verified_case_suffix(&root, &source, true, Access::Source(None)).unwrap(),
         None,
         "absent"
     );
     std::fs::create_dir(&alternate).unwrap();
     assert_eq!(
-        verified_case_suffix(&root, &source, true).unwrap(),
+        verified_case_suffix(&root, &source, true, Access::Source(None)).unwrap(),
         None,
         "distinct"
     );
     std::fs::remove_dir(&alternate).unwrap();
     std::fs::write(&alternate, b"not a directory").unwrap();
     assert_eq!(
-        verified_case_suffix(&root, &source, true).unwrap(),
+        verified_case_suffix(&root, &source, true, Access::Source(None)).unwrap(),
         None,
         "file"
     );
     std::fs::remove_file(&alternate).unwrap();
     std::os::unix::fs::symlink(&root, &alternate).unwrap();
     assert_eq!(
-        verified_case_suffix(&root, &source, true).unwrap(),
+        verified_case_suffix(&root, &source, true, Access::Source(None)).unwrap(),
         None,
         "alias link"
     );
-    assert_eq!(verified_case_suffix(&root, &source, false).unwrap(), None);
+    assert_eq!(
+        verified_case_suffix(&root, &source, false, Access::Source(None)).unwrap(),
+        None
+    );
     let roots = InputRoots::new(&root, &[]).with_project_alias(&alternate);
     assert_eq!(roots.directory_target(&alternate).unwrap(), Some(root));
 }
@@ -136,11 +139,11 @@ fn native_root_spelling_keeps_the_existing_case_match() {
     }
     let suffix = Path::new("steps.rb");
     assert_eq!(
-        verified_case_suffix(&root, &root.join(suffix), false).unwrap(),
+        verified_case_suffix(&root, &root.join(suffix), false, Access::Source(None)).unwrap(),
         None
     );
     assert_eq!(
-        verified_case_suffix(&root, &variant.join(suffix), false).unwrap(),
+        verified_case_suffix(&root, &variant.join(suffix), false, Access::Source(None)).unwrap(),
         Some(suffix.to_path_buf())
     );
 }
@@ -227,7 +230,8 @@ fn normalized_spelling_suffix_retains_directory_markers() {
         ("/Cafe\u{301}/steps.rb/", true),
         ("/Cafe\u{301}/steps.rb/.", true),
     ] {
-        let (_, suffix, normalized) = spelling_candidate(root, Path::new(request), true).unwrap();
+        let (_, suffix, normalized) =
+            spelling_candidate(root, Path::new(request), true, Access::Source(None)).unwrap();
         assert!(normalized);
         assert_eq!(walk::directory_required(&suffix), required);
     }
@@ -321,6 +325,162 @@ fn directory_target_returns_the_stored_spelling() {
         );
     }
     assert_eq!(roots.directory_target(&ordinary).unwrap(), None);
+}
+
+/// Windows directory targets report the recorded case and distinguish separate siblings.
+#[cfg(windows)]
+#[test]
+fn windows_directory_targets_report_recorded_spelling() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = crate::contained_read::canonical_platform_path(temp.path()).unwrap();
+    std::fs::create_dir(root.join("Stored")).unwrap();
+    let stored = std::fs::read_dir(&root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let alternate = root.join("stored");
+    let expected = if alternate.is_dir() {
+        &stored
+    } else {
+        std::fs::create_dir(&alternate).unwrap();
+        &alternate
+    };
+    let sibling = root.join("Other");
+    std::fs::create_dir(&sibling).unwrap();
+    let roots = super::super::InputRoots::new(&root, &[]);
+    for (request, expected) in [
+        (&stored, &stored),
+        (&alternate, expected),
+        (&sibling, &sibling),
+    ] {
+        assert_eq!(
+            roots.directory_target(request).unwrap().as_ref(),
+            Some(expected)
+        );
+    }
+    let ordinary = root.join("ordinary.rb");
+    std::fs::write(&ordinary, b"regular input").unwrap();
+    assert_eq!(roots.directory_target(&ordinary).unwrap(), None);
+    assert_eq!(roots.directory_target(&root.join("missing")).unwrap(), None);
+    let alias = root.join("alias");
+    match std::os::windows::fs::symlink_dir(alternate.file_name().unwrap(), &alias) {
+        Ok(()) => assert_eq!(
+            roots.directory_target(&alias).unwrap().as_ref(),
+            Some(expected)
+        ),
+        Err(error) if error.raw_os_error() == Some(1314) => {
+            eprintln!("Windows symbolic-link privilege unavailable");
+        }
+        Err(error) => panic!("could not create directory link fixture: {error}"),
+    }
+}
+
+/// The runner can reuse an enumerated path for a separate package directory lookup.
+#[cfg(windows)]
+#[test]
+fn windows_directory_targets_reopen_enumerated_descendants() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = crate::contained_read::canonical_platform_path(temp.path()).unwrap();
+    let requested = root.join("vendor/gems");
+    let mut stored = root.join("vendor/Gems");
+    std::fs::create_dir_all(&stored).unwrap();
+    if !requested.is_dir() {
+        stored = requested.clone();
+    }
+    let child = stored.join("package/cucumber");
+    std::fs::create_dir_all(&child).unwrap();
+    let roots = super::super::InputRoots::new(&root, &[]);
+    let target = roots.directory_target(&requested).unwrap().unwrap();
+    assert_eq!(target, stored);
+    let package = std::fs::read_dir(target).unwrap().next().unwrap().unwrap();
+    assert_eq!(
+        roots
+            .directory_target(&package.path().join("cucumber"))
+            .unwrap(),
+        Some(child)
+    );
+}
+
+/// A plain root keeps its usable alias when the native name requires verbatim lookup.
+#[cfg(windows)]
+#[test]
+fn windows_directory_targets_keep_usable_aliases_for_verbatim_descendants() {
+    use super::super::{platform, Access, InputRoots, OutsideRoots};
+    use crate::config::normalize_platform_path;
+
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = temp.path().canonicalize().unwrap();
+    let extended_root = fixture.join("suite");
+    std::fs::create_dir(&extended_root).unwrap();
+    let root = normalize_platform_path(extended_root.clone());
+    assert_ne!(root, extended_root);
+    let roots = InputRoots::new(&root, &[]);
+    let walked = root.join("walked-alias");
+    std::fs::create_dir(&walked).unwrap();
+    let target = |path: &Path| {
+        let directory = platform::open_root(path, Access::Directory { list: false }).unwrap();
+        roots.windows_directory_target((directory, walked.clone()))
+    };
+    let ordinary = root.join("Stored");
+    std::fs::create_dir(&ordinary).unwrap();
+    assert_eq!(target(&ordinary).unwrap(), ordinary);
+    for name in ["Stored ", "Stored."] {
+        let directory = extended_root.join(name);
+        std::fs::create_dir(&directory).unwrap();
+        assert_eq!(
+            roots.windows_directory_output(&directory, &walked).unwrap(),
+            walked
+        );
+        assert!(target(&directory).unwrap_err().is::<OutsideRoots>());
+    }
+    let outside = fixture.join("suite-sibling").join("Stored ");
+    std::fs::create_dir_all(&outside).unwrap();
+    assert!(target(&outside).unwrap_err().is::<OutsideRoots>());
+}
+
+/// Root admission alone cannot make a verbatim name usable by the next contained lookup.
+#[cfg(windows)]
+#[test]
+fn windows_directory_targets_check_reusable_components_under_verbatim_roots() {
+    let root = Path::new(r"\\?\C:\checkout.");
+    let roots = super::super::InputRoots::new(root, &[]);
+    let walked = root.join(r"vendor\gems");
+    let ordinary = root.join(r"Vendor\Gems");
+    assert_eq!(
+        roots.windows_directory_output(&ordinary, &walked).unwrap(),
+        ordinary
+    );
+    for name in ["AUX.directory", "name:stream", "name.", "name "] {
+        let native = root.join(name).join("package");
+        assert_eq!(
+            roots.windows_directory_output(&native, &walked).unwrap(),
+            walked,
+            "{name}"
+        );
+    }
+}
+
+/// A denied native name query keeps the walked spelling while other errors stay visible.
+#[cfg(windows)]
+#[test]
+fn windows_directory_spelling_fallback_is_permission_only() {
+    use super::super::platform::directory_spelling;
+    use std::io::{Error, ErrorKind};
+
+    let walked = PathBuf::from(r"C:\root\walked");
+    let native = PathBuf::from(r"C:\root\Walked");
+    assert_eq!(
+        directory_spelling(Ok(native.clone()), &walked).unwrap(),
+        native
+    );
+    let denied = Err(Error::from(ErrorKind::PermissionDenied));
+    assert_eq!(directory_spelling(denied, &walked).unwrap(), walked);
+    for kind in [ErrorKind::NotFound, ErrorKind::InvalidData] {
+        let result = directory_spelling(Err(Error::from(kind)), &walked);
+        assert_eq!(result.unwrap_err().kind(), kind);
+    }
 }
 
 /// Absolute and relative links preserve the native spelling and the directory-only constraint.
