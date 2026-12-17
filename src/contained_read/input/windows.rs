@@ -39,16 +39,26 @@ pub(super) fn open_root(repository: &Path, access: Access) -> io::Result<File> {
     if matches!(access, Access::Git | Access::Directory { list: true }) {
         return handle::open_ambient_dir(repository, cap_primitives::ambient_authority());
     }
+    let opened = open_directory_handle(repository, directory_access(access));
+    checked_directory(share_blocking(opened, access))
+}
+
+/// Opens the directory handle before the caller classifies native open errors.
+fn open_directory_handle(path: &Path, desired_access: u32) -> io::Result<File> {
     const FILE_SHARE_READ: u32 = 0x1;
     const FILE_SHARE_WRITE: u32 = 0x2;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     use std::os::windows::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .access_mode(directory_access(access))
+    std::fs::OpenOptions::new()
+        .access_mode(desired_access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(repository);
-    let file = share_blocking(file, access)?;
+        .open(path)
+}
+
+/// Requires a directory handle and preserves the caller's chosen open-error classification.
+pub(super) fn checked_directory(opened: io::Result<File>) -> io::Result<File> {
+    let file = opened?;
     if !file.metadata()?.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -151,9 +161,14 @@ fn reusable_directory_suffix(suffix: &Path) -> bool {
     })
 }
 
+/// Opens a spelling for an identity proof, preserving the native error if it cannot be read.
+fn open_identity_directory(path: &Path) -> io::Result<File> {
+    checked_directory(open_directory_handle(path, 0))
+}
+
 /// Compares the opened directory with the reported spelling without requesting listing access.
 fn same_opened_directory(directory: &File, target: &Path) -> io::Result<bool> {
-    let named = open_root(target, Access::Directory { list: false })?;
+    let named = open_identity_directory(target)?;
     same_directory_ids(directory_identity(directory)?, directory_identity(&named)?)
 }
 
@@ -179,7 +194,7 @@ pub(super) fn same_directory_ids(left: (u64, u128), right: (u64, u128)) -> io::R
 
 /// Verifies two spellings of a directory root using metadata-only opens.
 pub(super) fn same_directory_without_listing(root: &Path, alternate: &Path) -> io::Result<bool> {
-    let directory = open_root(root, Access::Directory { list: false })?;
+    let directory = open_identity_directory(root)?;
     same_opened_directory(&directory, alternate)
 }
 

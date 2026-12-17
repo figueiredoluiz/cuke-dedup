@@ -9341,7 +9341,21 @@
           "name": "windows_directory_spelling_preserves_unpaired_units_in_root_aliases",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
-          "rationale": "Case matching finds a native root alias even when a component contains an unpaired UTF-16 unit.",
+          "rationale": "Directory and source lookups agree on a native case alias with an unpaired UTF-16 unit.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_alternate_root_preserves_proof_errors",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An operational error verifying a native root alias remains distinct from a different directory identity.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "windows_root_proof_failure_does_not_skip_the_candidate",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A failed alternate-root proof stays an error at the public source and directory lookup boundaries.",
           "behaviorClass": "shared-engine-invariant"
         }
       ]

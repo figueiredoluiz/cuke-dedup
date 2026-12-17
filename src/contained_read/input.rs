@@ -159,6 +159,12 @@ enum Access {
 }
 
 impl Access {
+    /// Keeps alternate root spelling admission consistent for Ruby directory and source lookups.
+    #[cfg(windows)]
+    fn uses_metadata_root_proof(self) -> bool {
+        matches!(self, Self::Source(_) | Self::Directory { list: false })
+    }
+
     /// Keeps Git's hop allowance separate from the native Ruby lookup limit.
     fn link_limit(self) -> usize {
         if self == Self::Git {
@@ -396,8 +402,10 @@ fn verified_root_spelling(
     }
     if !normalized {
         #[cfg(windows)]
-        if matches!(_access, Access::Directory { list: false }) {
-            return Ok(platform::same_directory_without_listing(root, prefix).unwrap_or(false));
+        if _access.uses_metadata_root_proof() {
+            // A failed root proof leaves the candidate unknown even if the root itself is absent.
+            return platform::same_directory_without_listing(root, prefix)
+                .map_err(|error| io::Error::other(error).into());
         }
         return Ok(crate::contained_read::same_directory(root, prefix).unwrap_or(false));
     }
@@ -432,9 +440,7 @@ fn spelling_needs_normalization(
         return Some(false);
     }
     #[cfg(windows)]
-    if matches!(_access, Access::Directory { list: false })
-        && platform::same_non_unicode_spelling(left, right)
-    {
+    if _access.uses_metadata_root_proof() && platform::same_non_unicode_spelling(left, right) {
         return Some(false);
     }
     (allow && same_component_spelling(left, right, true)).then_some(true)
