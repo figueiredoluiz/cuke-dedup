@@ -1,12 +1,17 @@
 //! Opens Windows checkout components relative to retained directory handles.
 
-use super::{Access, Entry, NotRegular, ParentUnavailable, UnsupportedComponent, UnsupportedLink};
+use super::{
+    walk, Access, Entry, InputRoots, NotRegular, OutsideRoots, ParentUnavailable,
+    UnsupportedComponent, UnsupportedLink,
+};
+use anyhow::Result;
 use cap_primitives::fs as handle;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 const REPARSE_POINT: u32 = 0x400;
 
@@ -67,6 +72,133 @@ fn share_blocking(result: io::Result<File>, access: Access) -> io::Result<File> 
             error
         }
     })
+}
+
+impl InputRoots<'_> {
+    /// Verifies both spellings if the runner must reuse the walked path for descendant lookups.
+    pub(super) fn windows_directory_target(
+        self,
+        (directory, walked): (File, PathBuf),
+    ) -> Result<PathBuf> {
+        let native = directory_spelling(walk::native_handle_path(&directory), &walked)?;
+        let output = self.windows_directory_output(&native, &walked)?;
+        if !same_opened_directory(&directory, &native)?
+            || (output != native && !same_opened_directory(&directory, output)?)
+        {
+            return Err(OutsideRoots.into());
+        }
+        Ok(output.to_owned())
+    }
+
+    /// Retains the walked spelling when a native path cannot be reused by the current walker.
+    pub(super) fn windows_directory_output<'path>(
+        self,
+        native: &'path Path,
+        walked: &'path Path,
+    ) -> Result<&'path Path> {
+        let access = Access::Directory { list: false };
+        match self.relative(native, access) {
+            Ok((_, tail, _)) => {
+                if reusable_directory_suffix(&tail) {
+                    return Ok(native);
+                }
+                self.relative(walked, access)?;
+            }
+            Err(error) if error.is::<OutsideRoots>() => {
+                self.verify_windows_directory_root(native, walked, access)?;
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(walked)
+    }
+
+    /// Confirms the walked root in the native namespace without normalizing its descendant names.
+    fn verify_windows_directory_root(
+        self,
+        native: &Path,
+        walked: &Path,
+        access: Access,
+    ) -> Result<()> {
+        let (root, _, _) = self.relative(walked, access)?;
+        let prefix: PathBuf = native
+            .components()
+            .take(root.components().count())
+            .collect();
+        let (selected, tail, _) = self.relative(&prefix, access)?;
+        if selected == root && tail.as_os_str().is_empty() {
+            return Ok(());
+        }
+        Err(OutsideRoots.into())
+    }
+}
+
+/// Keeps the walked spelling if Windows denies a normalized lookup, as it can on SMB.
+pub(super) fn directory_spelling(
+    native: io::Result<PathBuf>,
+    walked: &Path,
+) -> io::Result<PathBuf> {
+    match native {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(walked.to_owned()),
+        result => result,
+    }
+}
+
+/// Checks descendant names that the runner may feed back into an ordinary Windows lookup.
+fn reusable_directory_suffix(suffix: &Path) -> bool {
+    suffix.components().all(|component| {
+        matches!(component, Component::Normal(name)
+            if crate::config::plain_name(name) && crate::config::plain_chars(name))
+    })
+}
+
+/// Compares the opened directory with the reported spelling without requesting listing access.
+fn same_opened_directory(directory: &File, target: &Path) -> io::Result<bool> {
+    let named = open_root(target, Access::Directory { list: false })?;
+    same_directory_ids(directory_identity(directory)?, directory_identity(&named)?)
+}
+
+/// Reads the volume and full file ID without reopening the directory or requesting access.
+fn directory_identity(directory: &File) -> io::Result<(u64, u128)> {
+    let id = fs_id::FileID::new(directory)?;
+    Ok((id.storage_id(), id.internal_file_id()))
+}
+
+/// Refuses identities that the filesystem marks as unavailable.
+pub(super) fn same_directory_ids(left: (u64, u128), right: (u64, u128)) -> io::Result<bool> {
+    if [left.1, right.1]
+        .into_iter()
+        .any(|id| matches!(id, 0 | u128::MAX))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a full directory file ID is unavailable",
+        ));
+    }
+    Ok(left == right)
+}
+
+/// Verifies two spellings of a directory root using metadata-only opens.
+pub(super) fn same_directory_without_listing(root: &Path, alternate: &Path) -> io::Result<bool> {
+    let directory = open_root(root, Access::Directory { list: false })?;
+    same_opened_directory(&directory, alternate)
+}
+
+/// Compares spellings with non-Unicode UTF-16 units before handle identity verification.
+pub(super) fn same_non_unicode_spelling(left: &OsStr, right: &OsStr) -> bool {
+    (left.to_str().is_none() || right.to_str().is_none())
+        && uppercase_wide(left) == uppercase_wide(right)
+}
+
+/// Uppercases Unicode scalars while preserving each unpaired surrogate exactly.
+fn uppercase_wide(name: &OsStr) -> Vec<u32> {
+    let mut spelling = Vec::new();
+    for unit in char::decode_utf16(name.encode_wide()) {
+        match unit {
+            Ok(scalar) => spelling.extend(scalar.to_uppercase().map(u32::from)),
+            Err(surrogate) => spelling.push(u32::from(surrogate.unpaired_surrogate())),
+        }
+    }
+    spelling
 }
 
 /// Inspects one Windows child using handle-relative opens and reads any link by handle.

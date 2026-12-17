@@ -3,6 +3,8 @@
 use super::*;
 
 mod spelling;
+#[cfg(windows)]
+mod windows_spelling;
 
 /// A missing or unreadable candidate permits fallback; an infrastructure failure stops lookup.
 #[test]
