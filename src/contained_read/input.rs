@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use std::collections::VecDeque;
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(not(target_os = "linux"), test))]
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
@@ -213,7 +213,7 @@ impl<'a> InputRoots<'a> {
     /// Selects a root without opening the candidate or resolving an unknown prefix, and reports
     /// the symlink hops the kernel spends on a verified alias prefix so the lookup limit sees them.
     fn relative(self, path: &Path, access: Access) -> Result<RootMatch<'a>> {
-        // One platform normalization serves every root check and the case-variant fallback.
+        // One platform normalization serves every root check and the native spelling fallback.
         let normalized = crate::config::normalize_platform_path(path.to_owned());
         if let Some(found) = self.library_relative(&normalized, access)? {
             return Ok(found);
@@ -221,19 +221,22 @@ impl<'a> InputRoots<'a> {
         if let Some(found) = relative_to_root(self.project, self.alias, &normalized, access)? {
             return Ok(found);
         }
+        #[cfg(not(target_os = "linux"))]
         if access != Access::Git {
-            // A case-variant spelling only names the selected directory where the filesystem
-            // resolves it; on case-sensitive systems the verified suffix can never match.
-            #[cfg(not(target_os = "linux"))]
-            for root in
-                std::iter::once(self.project).chain(self.libraries.iter().map(PathBuf::as_path))
-            {
-                if let Some(relative) = verified_case_suffix(root, &normalized) {
-                    return Ok((root, relative, 0));
-                }
-            }
+            return self.native_spelling_relative(&normalized);
         }
         Err(OutsideRoots.into())
+    }
+
+    /// Looks for a spelling variant only among the already authorized roots.
+    #[cfg(not(target_os = "linux"))]
+    fn native_spelling_relative(self, normalized: &Path) -> Result<RootMatch<'a>> {
+        let roots =
+            std::iter::once(self.project).chain(self.libraries.iter().map(PathBuf::as_path));
+        select_spelling_root(roots, cfg!(target_os = "macos"), |root, normalize| {
+            verified_case_suffix(root, normalized, normalize)
+        })?
+        .ok_or_else(|| OutsideRoots.into())
     }
 
     /// Prefers a configured load root and its verified alias before the project prefix.
@@ -290,27 +293,103 @@ fn relative_to_root<'a>(
     Ok(Some((root, relative, hops)))
 }
 
-/// Accepts a case variant only when it names the selected directory on this filesystem.
-#[cfg(not(target_os = "linux"))]
-fn verified_case_suffix(root: &Path, spelling: &Path) -> Option<PathBuf> {
-    let mut components = spelling.components();
-    let mut prefix = PathBuf::new();
-    for original in root.components() {
-        let part = components.next()?;
-        let left = original.as_os_str();
-        let right = part.as_os_str();
-        if !same_component_spelling(left, right) {
-            return None;
+/// Exhausts the existing root order before considering any new spelling.
+#[cfg(any(not(target_os = "linux"), test))]
+fn select_spelling_root<'a>(
+    roots: impl IntoIterator<Item = &'a Path> + Clone,
+    allow_normalization: bool,
+    mut verify: impl FnMut(&'a Path, bool) -> Result<Option<PathBuf>>,
+) -> Result<Option<RootMatch<'a>>> {
+    for normalize in [false, true] {
+        if normalize && !allow_normalization {
+            break;
         }
-        prefix.push(right);
+        for root in roots.clone() {
+            if let Some(relative) = verify(root, normalize)? {
+                return Ok(Some((root, relative, 0)));
+            }
+        }
     }
-    (prefix != root && crate::contained_read::same_directory(root, &prefix).ok()?)
-        .then_some(components.as_path().to_owned())
+    Ok(None)
 }
 
-/// Compares spelling only. A case variant still requires directory identity verification.
-#[cfg(not(target_os = "linux"))]
-fn same_component_spelling(left: &OsStr, right: &OsStr) -> bool {
+/// Accepts a native spelling variant of the selected directory.
+#[cfg(any(not(target_os = "linux"), all(test, unix)))]
+fn verified_case_suffix(root: &Path, spelling: &Path, normalize: bool) -> Result<Option<PathBuf>> {
+    let Some((prefix, tail, normalized)) = spelling_candidate(root, spelling, normalize) else {
+        return Ok(None);
+    };
+    if normalized != normalize || !verified_root_spelling(root, &prefix, normalized)? {
+        return Ok(None);
+    }
+    Ok(Some(tail))
+}
+
+/// Splits a spelling candidate without dropping the original request used for final markers.
+#[cfg(any(not(target_os = "linux"), all(test, unix)))]
+fn spelling_candidate(
+    root: &Path,
+    spelling: &Path,
+    allow_normalization: bool,
+) -> Option<(PathBuf, PathBuf, bool)> {
+    let mut components = spelling.components();
+    let mut prefix = PathBuf::new();
+    let mut normalized = false;
+    for original in root.components() {
+        let right = components.next()?.as_os_str();
+        normalized |=
+            spelling_needs_normalization(original.as_os_str(), right, allow_normalization)?;
+        prefix.push(right);
+    }
+    let mut tail = components.as_path().to_owned();
+    if normalized && walk::directory_required(spelling) {
+        tail.push(".");
+    }
+    Some((prefix, tail, normalized))
+}
+
+/// Confirms a distinct spelling against the selected native directory.
+#[cfg(any(not(target_os = "linux"), all(test, unix)))]
+fn verified_root_spelling(root: &Path, prefix: &Path, normalized: bool) -> Result<bool> {
+    if prefix == root {
+        return Ok(false);
+    }
+    if !normalized {
+        return Ok(crate::contained_read::same_directory(root, prefix).unwrap_or(false));
+    }
+    #[cfg(unix)]
+    {
+        normalized_prefix_available(platform::same_directory_without_links(root, prefix))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(false)
+    }
+}
+
+/// Rejects a symlink candidate and retains the source reader's other I/O distinctions.
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
+fn normalized_prefix_available(result: io::Result<bool>) -> Result<bool> {
+    match result {
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Ok(false),
+        result => Ok(available(result.map(Some).map_err(Into::into))?.unwrap_or(false)),
+    }
+}
+
+/// Classifies a spelling match or rejects the component when neither comparison matches.
+#[cfg(any(not(target_os = "linux"), all(test, unix)))]
+fn spelling_needs_normalization(left: &OsStr, right: &OsStr, allow: bool) -> Option<bool> {
+    if same_component_spelling(left, right, false) {
+        return Some(false);
+    }
+    (allow && same_component_spelling(left, right, true)).then_some(true)
+}
+
+/// Compares candidate spellings before the caller verifies native directory identity.
+#[cfg(any(not(target_os = "linux"), test))]
+fn same_component_spelling(left: &OsStr, right: &OsStr, normalize: bool) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+
     left == right
         || left
             .as_encoded_bytes()
@@ -319,9 +398,16 @@ fn same_component_spelling(left: &OsStr, right: &OsStr) -> bool {
             .to_str()
             .zip(right.to_str())
             .is_some_and(|(left, right)| {
-                left.chars()
-                    .flat_map(char::to_uppercase)
-                    .eq(right.chars().flat_map(char::to_uppercase))
+                if normalize {
+                    left.nfd()
+                        .flat_map(char::to_uppercase)
+                        .nfd()
+                        .eq(right.nfd().flat_map(char::to_uppercase).nfd())
+                } else {
+                    left.chars()
+                        .flat_map(char::to_uppercase)
+                        .eq(right.chars().flat_map(char::to_uppercase))
+                }
             })
 }
 

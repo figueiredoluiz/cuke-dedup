@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod spelling;
+
 /// A missing or unreadable candidate permits fallback; an infrastructure failure stops lookup.
 #[test]
 fn source_candidate_io_outcomes_preserve_unknowns() {

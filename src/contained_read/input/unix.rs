@@ -21,6 +21,24 @@ fn directory_flags() -> OFlags {
     access | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
 
+/// Verifies a native directory spelling using the handle reached without following links.
+#[cfg(any(not(target_os = "linux"), test))]
+pub(super) fn same_directory_without_links(root: &Path, spelling: &Path) -> io::Result<bool> {
+    let Ok(relative) = spelling.strip_prefix("/") else {
+        return Ok(false);
+    };
+    let mut dir = open_root(Path::new("/"), Access::Git)?;
+    for part in relative.components() {
+        dir = File::from(openat(
+            &dir,
+            part.as_os_str(),
+            directory_flags(),
+            Mode::empty(),
+        )?);
+    }
+    crate::contained_read::same_file_as(&dir, root)
+}
+
 /// Counts the symlink hops the kernel spends resolving an operator-configured alias
 /// spelling, returning `None` when they exceed the limit or cannot be established.
 pub(super) fn alias_hops(path: &Path, limit: usize) -> Option<usize> {

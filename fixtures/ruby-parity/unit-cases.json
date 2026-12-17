@@ -9205,6 +9205,73 @@
         }
       ]
     },
+    "src/contained_read/input/tests/spelling.rs": {
+      "tests": [
+        {
+          "name": "spelling_root_selection_preserves_existing_match_priority",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Existing case-only root matches are tried before the macOS canonical spelling tier, which keeps configured root order.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "source_root_candidate_spelling_covers_unicode_composition",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Contained source root candidates recognize canonical Unicode spellings before native entry verification.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "normalized_root_candidates_require_native_spelling",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Contained source candidates require the same native root without adding a symlink alias.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "native_root_spelling_keeps_the_existing_case_match",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Contained source lookup handles exact roots in the primary route and retains the native identity check for legacy case variants.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "macos_normalized_source_root_is_selected_for_ruby_inputs",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Canonical Unicode root spellings can select macOS source files and directories by native identity while Git keeps its configured-prefix boundary.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "normalized_spelling_suffix_retains_directory_markers",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A canonical root spelling preserves a request for a terminal directory when the path is split.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "normalized_prefix_rejects_an_ancestor_symlink",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Native spelling proof must bind the terminal handle to a directory walked without ancestor symlinks.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "normalized_prefix_propagates_operational_failures",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Native spelling lookup distinguishes unrelated or unreadable candidates from an operational lookup error.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "macos_normalized_link_targets_keep_native_spelling_and_directory_markers",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Normalized root candidates preserve a link target's directory requirement and return the native spelling of a regular source.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/contained_read/input/tests.rs": {
       "tests": [
         {
