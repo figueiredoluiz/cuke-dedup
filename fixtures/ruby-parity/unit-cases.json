@@ -9476,6 +9476,13 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "exact_root_spelling_does_not_gain_alias_trust",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An exact root spelling cannot gain native alias trust from the remaining rebase allowance.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "native_alias_proof_charges_links_and_keeps_terminal_metadata_access",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
