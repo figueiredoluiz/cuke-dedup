@@ -1,13 +1,15 @@
 //! Opens Unix checkout components relative to retained directory handles.
 
-use super::{Access, Entry, NotRegular};
+use super::{Access, Entry, LinkLimitExceeded, NotRegular};
 use anyhow::Result;
-use rustix::fs::{open, openat, readlinkat, statat, AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{fstat, open, openat, readlinkat, statat, AtFlags, FileType, Mode, OFlags, Stat};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::ffi::OsStringExt;
+#[cfg(any(not(target_os = "linux"), test))]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Requests a searchable directory handle without following a replacement link.
@@ -42,14 +44,54 @@ pub(super) fn same_directory_without_links(root: &Path, spelling: &Path) -> io::
 /// Counts the symlink hops the kernel spends resolving an operator-configured alias
 /// spelling, returning `None` when they exceed the limit or cannot be established.
 pub(super) fn alias_hops(path: &Path, limit: usize) -> Option<usize> {
+    bounded_alias_hops(path, limit).ok()
+}
+
+/// Distinguishes a spent allowance from an alias that cannot be inspected.
+pub(super) fn bounded_alias_hops(path: &Path, limit: usize) -> Result<usize> {
+    Ok(probe_alias(path, limit, false)?.0)
+}
+
+/// Checks directory identity using the same bounded traversal that charges its links.
+#[cfg(any(not(target_os = "linux"), test))]
+pub(super) fn bounded_same_directory(
+    root: &Path,
+    spelling: &Path,
+    limit: usize,
+) -> Result<Option<usize>> {
+    let (hops, reached) = probe_alias(spelling, limit, true)?;
+    let canonical = std::fs::metadata(root)?;
+    Ok(reached
+        .filter(|found| {
+            u128::from(canonical.dev()) == found.st_dev as u128
+                && u128::from(canonical.ino()) == found.st_ino as u128
+        })
+        .map(|_| hops))
+}
+
+/// Traverses from a retained root handle; native identity mode requires a directory endpoint.
+fn probe_alias(
+    path: &Path,
+    limit: usize,
+    directory_identity: bool,
+) -> Result<(usize, Option<Stat>)> {
     let mut allowance = limit;
-    let mut dir = open_root(Path::new("/"), Access::Git).ok()?;
+    let mut dir = open_root(Path::new("/"), Access::Git)?;
     let mut remaining = VecDeque::new();
-    super::prepend_components(path, &mut remaining).ok()?;
+    super::prepend_components(path, &mut remaining)?;
     while let Some(name) = remaining.pop_front() {
-        walk_alias_component(&mut dir, &name, &mut remaining, &mut allowance)?;
+        if let Some(reached) = walk_alias_component(
+            &mut dir,
+            &name,
+            &mut remaining,
+            &mut allowance,
+            directory_identity,
+        )? {
+            return Ok((limit - allowance, Some(reached)));
+        }
     }
-    Some(limit - allowance)
+    let reached = directory_identity.then(|| fstat(&dir)).transpose()?;
+    Ok((limit - allowance, reached))
 }
 
 /// Advances through a directory or follows one link within the configured allowance.
@@ -58,34 +100,74 @@ fn walk_alias_component(
     name: &OsStr,
     remaining: &mut VecDeque<OsString>,
     allowance: &mut usize,
-) -> Option<()> {
-    match alias_component_kind(dir, name).ok()? {
-        FileType::Symlink => {
-            let target = read_alias_target(dir, name, allowance)?;
-            queue_alias_target(dir, &target, remaining).ok()?;
-        }
-        FileType::Directory => {
-            *dir = File::from(openat(&*dir, name, directory_flags(), Mode::empty()).ok()?);
-        }
-        _ => (), // A regular or special leaf has no directory or link to follow.
+    directory_identity: bool,
+) -> Result<Option<Stat>> {
+    if count_only_parent(dir, name, directory_identity)? {
+        return Ok(None);
     }
-    Some(())
+    let metadata = statat(&*dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    advance_alias_metadata(
+        dir,
+        name,
+        remaining,
+        allowance,
+        directory_identity,
+        metadata,
+    )
 }
 
-/// Treats a parent marker as a directory step without following any candidate symlink.
-fn alias_component_kind(dir: &File, name: &OsStr) -> io::Result<FileType> {
-    if name.as_encoded_bytes() == b".." {
-        return Ok(FileType::Directory);
+/// Applies the observed type without re-resolving the name outside the retained parent.
+fn advance_alias_metadata(
+    dir: &mut File,
+    name: &OsStr,
+    remaining: &mut VecDeque<OsString>,
+    allowance: &mut usize,
+    directory_identity: bool,
+    metadata: Stat,
+) -> Result<Option<Stat>> {
+    match FileType::from_raw_mode(metadata.st_mode) {
+        FileType::Symlink => {
+            let target = read_alias_target(dir, name, allowance)?;
+            queue_alias_target(dir, &target, remaining)?;
+        }
+        FileType::Directory => {
+            return advance_alias_directory(dir, name, remaining, directory_identity, metadata)
+        }
+        _ if directory_identity => return Err(io::Error::from(io::ErrorKind::NotADirectory).into()),
+        _ => (), // A regular or special leaf has no directory or link to follow.
     }
-    let metadata = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    Ok(FileType::from_raw_mode(metadata.st_mode))
+    Ok(None)
+}
+
+/// Preserves the count-only probe's parent handling without an extra metadata query.
+fn count_only_parent(dir: &mut File, name: &OsStr, directory_identity: bool) -> Result<bool> {
+    if !directory_identity && name.as_encoded_bytes() == b".." {
+        *dir = File::from(openat(&*dir, name, directory_flags(), Mode::empty())?);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Returns terminal identity without requesting search access on that final directory.
+fn advance_alias_directory(
+    dir: &mut File,
+    name: &OsStr,
+    remaining: &VecDeque<OsString>,
+    directory_identity: bool,
+    metadata: Stat,
+) -> Result<Option<Stat>> {
+    if directory_identity && remaining.is_empty() {
+        return Ok(Some(metadata));
+    }
+    *dir = File::from(openat(&*dir, name, directory_flags(), Mode::empty())?);
+    Ok(None)
 }
 
 /// Charges the hop before reading its target.
-fn read_alias_target(dir: &File, name: &OsStr, allowance: &mut usize) -> Option<PathBuf> {
-    *allowance = allowance.checked_sub(1)?;
-    let target = readlinkat(dir, name, Vec::new()).ok()?;
-    Some(OsString::from_vec(target.into_bytes()).into())
+fn read_alias_target(dir: &File, name: &OsStr, allowance: &mut usize) -> Result<PathBuf> {
+    *allowance = allowance.checked_sub(1).ok_or(LinkLimitExceeded)?;
+    let target = readlinkat(dir, name, Vec::new())?;
+    Ok(OsString::from_vec(target.into_bytes()).into())
 }
 
 /// Rebases an absolute alias target or queues a relative target at the current directory.

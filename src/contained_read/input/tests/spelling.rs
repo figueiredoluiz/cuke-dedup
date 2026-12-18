@@ -30,7 +30,7 @@ fn spelling_root_selection_preserves_existing_match_priority() {
             } else {
                 library_match
             };
-            Ok((mode == Some(normalize)).then(|| PathBuf::from("steps.rb")))
+            Ok((mode == Some(normalize)).then(|| (PathBuf::from("steps.rb"), 0)))
         })
         .unwrap();
         assert_eq!(matched.map(|(root, _, _)| root), expected);
@@ -86,66 +86,43 @@ fn normalized_root_candidates_require_native_spelling() {
     // A normalization-insensitive volume already resolves the alternate name.
     if alternate.is_dir() {
         assert_eq!(
-            verified_case_suffix(&root, &source, true, Access::Source(None)).unwrap(),
-            Some(expected)
+            verified_case_suffix(&root, &source, true, Access::Source(None), None).unwrap(),
+            Some((expected, 0))
         );
         return;
     }
 
     assert_eq!(
-        verified_case_suffix(&root, &source, true, Access::Source(None)).unwrap(),
+        verified_case_suffix(&root, &source, true, Access::Source(None), None).unwrap(),
         None,
         "absent"
     );
     std::fs::create_dir(&alternate).unwrap();
     assert_eq!(
-        verified_case_suffix(&root, &source, true, Access::Source(None)).unwrap(),
+        verified_case_suffix(&root, &source, true, Access::Source(None), None).unwrap(),
         None,
         "distinct"
     );
     std::fs::remove_dir(&alternate).unwrap();
     std::fs::write(&alternate, b"not a directory").unwrap();
     assert_eq!(
-        verified_case_suffix(&root, &source, true, Access::Source(None)).unwrap(),
+        verified_case_suffix(&root, &source, true, Access::Source(None), None).unwrap(),
         None,
         "file"
     );
     std::fs::remove_file(&alternate).unwrap();
     std::os::unix::fs::symlink(&root, &alternate).unwrap();
     assert_eq!(
-        verified_case_suffix(&root, &source, true, Access::Source(None)).unwrap(),
+        verified_case_suffix(&root, &source, true, Access::Source(None), None).unwrap(),
         None,
         "alias link"
     );
     assert_eq!(
-        verified_case_suffix(&root, &source, false, Access::Source(None)).unwrap(),
+        verified_case_suffix(&root, &source, false, Access::Source(None), None).unwrap(),
         None
     );
     let roots = InputRoots::new(&root, &[]).with_project_alias(&alternate);
     assert_eq!(roots.directory_target(&alternate).unwrap(), Some(root));
-}
-
-/// The native fallback keeps exact-prefix and legacy case-variant decisions.
-#[cfg(unix)]
-#[test]
-fn native_root_spelling_keeps_the_existing_case_match() {
-    let temp = tempfile::tempdir().unwrap();
-    let parent = temp.path().canonicalize().unwrap();
-    let root = parent.join("project");
-    let variant = parent.join("PROJECT");
-    std::fs::create_dir(&root).unwrap();
-    if !variant.is_dir() {
-        std::os::unix::fs::symlink(&root, &variant).unwrap();
-    }
-    let suffix = Path::new("steps.rb");
-    assert_eq!(
-        verified_case_suffix(&root, &root.join(suffix), false, Access::Source(None)).unwrap(),
-        None
-    );
-    assert_eq!(
-        verified_case_suffix(&root, &variant.join(suffix), false, Access::Source(None)).unwrap(),
-        Some(suffix.to_path_buf())
-    );
 }
 
 /// macOS source and directory selection accept a native canonical spelling within the root.

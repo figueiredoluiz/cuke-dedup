@@ -16,7 +16,9 @@ mod platform;
 #[path = "input/windows.rs"]
 mod platform;
 
+mod alias;
 mod walk;
+use alias::{relative_to_root, LinkLimitExceeded};
 
 const OUTSIDE: &str = "selects a path outside the checkout";
 const NOT_REGULAR: &str = "must select a regular file of at most 1 MiB";
@@ -219,37 +221,59 @@ impl<'a> InputRoots<'a> {
     /// Selects a root without opening the candidate or resolving an unknown prefix, and reports
     /// the symlink hops the kernel spends on a verified alias prefix so the lookup limit sees them.
     fn relative(self, path: &Path, access: Access) -> Result<RootMatch<'a>> {
+        self.relative_with_alias_budget(path, access, None)
+    }
+
+    /// Reuses the root order while limiting Unix alias proof to the remaining walk allowance.
+    fn relative_with_alias_budget(
+        self,
+        path: &Path,
+        access: Access,
+        rebase_budget: Option<usize>,
+    ) -> Result<RootMatch<'a>> {
         // One platform normalization serves every root check and the native spelling fallback.
         let normalized = crate::config::normalize_platform_path(path.to_owned());
-        if let Some(found) = self.library_relative(&normalized, access)? {
+        if let Some(found) = self.library_relative(&normalized, access, rebase_budget)? {
             return Ok(found);
         }
-        if let Some(found) = relative_to_root(self.project, self.alias, &normalized, access)? {
+        if let Some(found) =
+            relative_to_root(self.project, self.alias, &normalized, access, rebase_budget)?
+        {
             return Ok(found);
         }
         #[cfg(not(target_os = "linux"))]
         if access != Access::Git {
-            return self.native_spelling_relative(&normalized, access);
+            return self.native_spelling_relative(&normalized, access, rebase_budget);
         }
         Err(OutsideRoots.into())
     }
 
     /// Looks for a spelling variant only among the already authorized roots.
     #[cfg(not(target_os = "linux"))]
-    fn native_spelling_relative(self, normalized: &Path, access: Access) -> Result<RootMatch<'a>> {
+    fn native_spelling_relative(
+        self,
+        normalized: &Path,
+        access: Access,
+        rebase_budget: Option<usize>,
+    ) -> Result<RootMatch<'a>> {
         let roots =
             std::iter::once(self.project).chain(self.libraries.iter().map(PathBuf::as_path));
         select_spelling_root(roots, cfg!(target_os = "macos"), |root, normalize| {
-            verified_case_suffix(root, normalized, normalize, access)
+            verified_case_suffix(root, normalized, normalize, access, rebase_budget)
         })?
         .ok_or_else(|| OutsideRoots.into())
     }
 
     /// Prefers a configured load root and its verified alias before the project prefix.
-    fn library_relative(self, normalized: &Path, access: Access) -> Result<Option<RootMatch<'a>>> {
+    fn library_relative(
+        self,
+        normalized: &Path,
+        access: Access,
+        rebase_budget: Option<usize>,
+    ) -> Result<Option<RootMatch<'a>>> {
         for (index, root) in self.libraries.iter().enumerate() {
             let alias = self.library_aliases.get(index).and_then(Option::as_deref);
-            if let Some(found) = relative_to_root(root, alias, normalized, access)? {
+            if let Some(found) = relative_to_root(root, alias, normalized, access, rebase_budget)? {
                 return Ok(Some(found));
             }
         }
@@ -306,41 +330,20 @@ impl<'a> InputRoots<'a> {
 
 type RootMatch<'a> = (&'a Path, PathBuf, usize);
 
-/// Uses a matching canonical root or charges the hops of its verified operator alias.
-fn relative_to_root<'a>(
-    root: &'a Path,
-    alias: Option<&Path>,
-    normalized: &Path,
-    access: Access,
-) -> Result<Option<RootMatch<'a>>> {
-    // Canonical matches and fixed macOS mount spellings incur no symlink charge.
-    if let Some(relative) = normalized_checkout_prefixes(root, None, normalized) {
-        return Ok(Some((root, relative, 0)));
-    }
-    let Some(alias) = alias else {
-        return Ok(None);
-    };
-    let Some(relative) = normalized_checkout_prefixes(root, Some(alias), normalized) else {
-        return Ok(None);
-    };
-    let hops = platform::alias_hops(alias, access.link_limit()).ok_or(OutsideRoots)?;
-    Ok(Some((root, relative, hops)))
-}
-
 /// Exhausts the existing root order before considering any new spelling.
 #[cfg(any(not(target_os = "linux"), test))]
 fn select_spelling_root<'a>(
     roots: impl IntoIterator<Item = &'a Path> + Clone,
     allow_normalization: bool,
-    mut verify: impl FnMut(&'a Path, bool) -> Result<Option<PathBuf>>,
+    mut verify: impl FnMut(&'a Path, bool) -> Result<Option<(PathBuf, usize)>>,
 ) -> Result<Option<RootMatch<'a>>> {
     for normalize in [false, true] {
         if normalize && !allow_normalization {
             break;
         }
         for root in roots.clone() {
-            if let Some(relative) = verify(root, normalize)? {
-                return Ok(Some((root, relative, 0)));
+            if let Some((relative, hops)) = verify(root, normalize)? {
+                return Ok(Some((root, relative, hops)));
             }
         }
     }
@@ -354,15 +357,51 @@ fn verified_case_suffix(
     spelling: &Path,
     normalize: bool,
     access: Access,
-) -> Result<Option<PathBuf>> {
+    rebase_budget: Option<usize>,
+) -> Result<Option<(PathBuf, usize)>> {
     let Some((prefix, tail, normalized)) = spelling_candidate(root, spelling, normalize, access)
     else {
         return Ok(None);
     };
-    if normalized != normalize || !verified_root_spelling(root, &prefix, normalized, access)? {
+    if normalized != normalize {
         return Ok(None);
     }
-    Ok(Some(tail))
+    Ok(
+        verified_spelling_hops(root, &prefix, normalized, access, rebase_budget)?
+            .map(|hops| (tail, hops)),
+    )
+}
+
+/// Keeps the initial spelling policy and bounds the native Unix proof during rebases.
+#[cfg(any(not(target_os = "linux"), all(test, unix)))]
+fn verified_spelling_hops(
+    root: &Path,
+    prefix: &Path,
+    normalized: bool,
+    access: Access,
+    rebase_budget: Option<usize>,
+) -> Result<Option<usize>> {
+    #[cfg(unix)]
+    if !normalized {
+        if let Some(allowance) = rebase_budget {
+            return bounded_case_hops(root, prefix, allowance);
+        }
+    }
+    let _ = rebase_budget;
+    Ok(verified_root_spelling(root, prefix, normalized, access)?.then_some(0))
+}
+
+/// Makes a distinct case spelling prove the endpoint reached within the remaining budget.
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
+fn bounded_case_hops(root: &Path, prefix: &Path, allowance: usize) -> Result<Option<usize>> {
+    if prefix == root {
+        return Ok(None);
+    }
+    match platform::bounded_same_directory(root, prefix, allowance) {
+        Err(error) if error.is::<LinkLimitExceeded>() => Err(error),
+        Ok(found) => Ok(found),
+        Err(_) => Ok(None), // An inaccessible candidate cannot establish this native spelling.
+    }
 }
 
 /// Splits a spelling candidate without dropping the original request used for final markers.

@@ -1,6 +1,9 @@
 //! Resolves selected roots and links using a stack of verified directory handles.
 
-use super::{platform, prepend_components, Access, Entry, InputRoots, OutsideRoots, NOT_REGULAR};
+use super::{
+    platform, prepend_components, Access, Entry, InputRoots, LinkLimitExceeded, OutsideRoots,
+    RootMatch, NOT_REGULAR,
+};
 use anyhow::{bail, Result};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
@@ -30,8 +33,23 @@ impl InputRoots<'_> {
         #[cfg(not(windows))]
         let verbatim = false;
 
-        Walk::new(self, source, access, verbatim)?.run()
+        classify_rebase_budget(Walk::new(self, source, access, verbatim)?.run(), access)
     }
+}
+
+/// A spent Unix rebase allowance has Ruby's known unavailable-candidate outcome.
+fn classify_rebase_budget(
+    result: Result<Option<(File, PathBuf)>>,
+    access: Access,
+) -> Result<Option<(File, PathBuf)>> {
+    if access != Access::Git
+        && result
+            .as_ref()
+            .is_err_and(|error| error.is::<LinkLimitExceeded>())
+    {
+        return Ok(None);
+    }
+    result
 }
 
 /// Keeps source-specific native address limits before the first component is inspected.
@@ -139,7 +157,7 @@ impl<'a> Walk<'a> {
         for part in self.remaining.drain(..) {
             spelling.push(part);
         }
-        let (root, tail, hops) = self.roots.relative(&spelling, self.access)?;
+        let (root, tail, hops) = self.rebase_root(&spelling)?;
         self.links += hops;
         self.parents = vec![platform::open_root(root, self.access)?];
         self.root = root;
@@ -210,7 +228,7 @@ impl<'a> Walk<'a> {
             return Ok(true);
         }
         if self.access == Access::Git {
-            bail!("too many links in the configured Git input path");
+            return Err(LinkLimitExceeded.into());
         }
         // Ruby's own source probe fails with ELOOP, so later candidates stay eligible.
         Ok(false)
@@ -223,7 +241,7 @@ impl<'a> Walk<'a> {
         for part in &rest {
             spelling.push(part);
         }
-        let (root, relative, hops) = self.roots.relative(&spelling, self.access)?;
+        let (root, relative, hops) = self.rebase_root(&spelling)?;
         self.links += hops;
         if root == self.root {
             self.parents.truncate(1);
@@ -238,6 +256,16 @@ impl<'a> Walk<'a> {
             self.remaining.insert(boundary, OsString::from("."));
         }
         Ok(())
+    }
+
+    /// Carries the remaining Unix hop allowance into either root rebase.
+    fn rebase_root(&self, spelling: &Path) -> Result<RootMatch<'a>> {
+        #[cfg(unix)]
+        let allowance = Some(self.access.link_limit() - self.links);
+        #[cfg(windows)]
+        let allowance = None;
+        self.roots
+            .relative_with_alias_budget(spelling, self.access, allowance)
     }
 }
 
