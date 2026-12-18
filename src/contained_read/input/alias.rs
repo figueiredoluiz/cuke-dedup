@@ -9,6 +9,7 @@ use std::path::Path;
 pub(super) struct LinkLimitExceeded;
 
 impl std::fmt::Display for LinkLimitExceeded {
+    /// Reports the existing Git path diagnostic for a spent alias allowance.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("too many links in the configured Git input path")
     }
