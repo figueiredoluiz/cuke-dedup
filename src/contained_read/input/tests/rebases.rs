@@ -93,7 +93,7 @@ fn git_rebase_alias_keeps_valid_limit_outcomes() {
     let temp = tempfile::tempdir().unwrap();
     let base = crate::contained_read::canonical_platform_path(temp.path()).unwrap();
     let root = base.join("checkout");
-    let alias = base.join("CHECKOUT");
+    let alias = base.join("linked-checkout");
     std::fs::create_dir(&root).unwrap();
     std::os::unix::fs::symlink(&root, &alias).unwrap();
     std::fs::write(root.join("config"), "selected git input").unwrap();

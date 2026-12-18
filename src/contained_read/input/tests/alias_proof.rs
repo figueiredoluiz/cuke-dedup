@@ -55,6 +55,24 @@ fn native_root_spelling_keeps_the_existing_case_match() {
     }
 }
 
+/// An exact root remains outside native-alias fallback even with a rebase allowance.
+#[cfg(unix)]
+#[test]
+fn exact_root_spelling_does_not_gain_alias_trust() {
+    let root = Path::new("/project");
+    assert_eq!(
+        verified_case_suffix(
+            root,
+            &root.join("steps.rb"),
+            false,
+            Access::Source(None),
+            Some(0)
+        )
+        .unwrap(),
+        None
+    );
+}
+
 /// Bounded native proof checks the reached directory without searching its final component.
 #[cfg(unix)]
 #[test]
@@ -65,7 +83,7 @@ fn native_alias_proof_charges_links_and_keeps_terminal_metadata_access() {
     let parent = temp.path().canonicalize().unwrap();
     let root = parent.join("root");
     let other = parent.join("other");
-    let alias = parent.join("ROOT");
+    let alias = parent.join("linked-root");
     std::fs::create_dir(&root).unwrap();
     std::fs::create_dir(&other).unwrap();
     std::os::unix::fs::symlink(&root, &alias).unwrap();
@@ -91,6 +109,7 @@ fn native_alias_proof_charges_links_and_keeps_terminal_metadata_access() {
             .map(std::io::Error::kind),
         Some(std::io::ErrorKind::NotADirectory)
     );
+    assert_eq!(bounded_case_hops(&root, &alias, 1).unwrap(), None);
     std::fs::remove_file(&alias).unwrap();
     std::os::unix::fs::symlink(&root, &alias).unwrap();
     let original = std::fs::metadata(&root).unwrap().permissions();
