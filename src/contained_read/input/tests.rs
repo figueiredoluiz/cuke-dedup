@@ -146,6 +146,61 @@ fn alias_hops_counts_symlinks_and_refuses_over_limit() {
     assert_eq!(super::platform::alias_hops(&link, 50), Some(41));
 }
 
+/// Creates a relative link chain followed by the supplied final redirect.
+#[cfg(unix)]
+fn redirect_chain(root: &Path, prefix: &str, hops: usize, destination: &Path) -> PathBuf {
+    let mut next = destination.to_owned();
+    for index in 1..=hops {
+        let name = PathBuf::from(format!("{prefix}-{index}"));
+        std::os::unix::fs::symlink(&next, root.join(&name)).unwrap();
+        next = name;
+    }
+    root.join(next)
+}
+
+/// Keeps the caller's hop-limit outcome ahead of resolving an excess absolute redirect.
+#[cfg(unix)]
+#[test]
+fn exhausted_links_stop_before_absolute_rebase() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = crate::contained_read::canonical_platform_path(temp.path()).unwrap();
+    let root = base.join("checkout");
+    std::fs::create_dir_all(root.join("kept")).unwrap();
+    let source = root.join("kept/helper.rb");
+    std::fs::write(&source, "# helper").unwrap();
+    let outside = base.join("other");
+    std::fs::create_dir(&outside).unwrap();
+    let limit = Access::Source(None).link_limit();
+    let exact = redirect_chain(&root, "exact", limit, &root.join("kept"));
+    let too_long = redirect_chain(&root, "over", limit + 1, &outside);
+    let refused = redirect_chain(&root, "refused", 1, &outside);
+    let roots = InputRoots::new(&root, &[]);
+    assert_eq!(
+        roots.readable_file(&exact.join("helper.rb")).unwrap(),
+        Some(source)
+    );
+    assert_eq!(
+        roots.directory_target(&exact).unwrap(),
+        Some(root.join("kept"))
+    );
+    assert_eq!(
+        roots.readable_file(&too_long.join("helper.rb")).unwrap(),
+        None
+    );
+    assert_eq!(roots.directory_target(&too_long).unwrap(), None);
+    assert!(roots
+        .directory_target(&refused)
+        .unwrap_err()
+        .is::<OutsideRoots>());
+
+    let git_over = redirect_chain(&root, "git", Access::Git.link_limit() + 1, &outside);
+    let error = open_repository_input(&root, None, &git_over).unwrap_err();
+    assert!(error.to_string().contains("too many links"));
+    assert!(open_repository_input(&root, None, &refused)
+        .unwrap_err()
+        .is::<OutsideRoots>());
+}
+
 /// Accepts only opened regular leaf handles, preserving independent hard-link spellings.
 #[cfg(unix)]
 #[test]
