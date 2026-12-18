@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(unix)]
+mod alias_proof;
+#[cfg(unix)]
+mod rebases;
 mod spelling;
 #[cfg(windows)]
 mod windows_spelling;

@@ -9229,13 +9229,6 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
-          "name": "native_root_spelling_keeps_the_existing_case_match",
-          "requiredStatus": "engine-invariant",
-          "stage": "bounded-io",
-          "rationale": "Contained source lookup handles exact roots in the primary route and retains the native identity check for legacy case variants.",
-          "behaviorClass": "shared-engine-invariant"
-        },
-        {
           "name": "macos_normalized_source_root_is_selected_for_ruby_inputs",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
@@ -9437,6 +9430,56 @@
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
           "rationale": "Adapter-independent containment distinguishes a failure to inspect an opened Unix handle from a missing source, preserving its operating system error.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "src/contained_read/input/tests/rebases.rs": {
+      "tests": [
+        {
+          "name": "root_rebases_charge_the_selected_alias_hops",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Absolute and parent rebases count operator alias hops and preserve the exact-limit source and directory outcomes.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "exhausted_rebases_skip_broken_alias_targets",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A rebased reader preserves an alias lookup failure within the hop limit and stops before a broken target beyond it.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "native_case_alias_rebases_share_the_link_limit",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A native case spelling uses the walk allowance and preserves exact-limit lookup with or without an alias hop.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "git_rebase_alias_keeps_valid_limit_outcomes",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A valid configured Git alias opens at the cumulative redirect limit and reports the established error one hop beyond it.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "src/contained_read/input/tests/alias_proof.rs": {
+      "tests": [
+        {
+          "name": "native_root_spelling_keeps_the_existing_case_match",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Contained source lookup handles exact roots in the primary route and retains the native identity check for legacy case variants.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "native_alias_proof_charges_links_and_keeps_terminal_metadata_access",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Native Unix alias proof counts links, checks reached directory identity and preserves metadata access at the terminal component.",
           "behaviorClass": "shared-engine-invariant"
         }
       ]
