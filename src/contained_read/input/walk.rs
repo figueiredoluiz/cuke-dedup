@@ -189,14 +189,23 @@ impl<'a> Walk<'a> {
         Ok(None)
     }
 
-    /// Expands a link while preserving the existing Git and native source hop-limit outcomes.
+    /// Rejects a redirect beyond the hop limit before interpreting its target.
     fn follow_link(&mut self, target: &Path) -> Result<bool> {
         self.links += 1;
+        if !self.link_within_limit()? {
+            return Ok(false);
+        }
         if target.is_absolute() {
             self.rebase_absolute_link(target)?;
-        } else {
-            prepend_components(target, &mut self.remaining)?;
+            // An absolute target can add hops while selecting a root alias.
+            return self.link_within_limit();
         }
+        prepend_components(target, &mut self.remaining)?;
+        Ok(true)
+    }
+
+    /// Classifies exhausted walks according to the requesting reader.
+    fn link_within_limit(&self) -> Result<bool> {
         if self.links <= self.access.link_limit() {
             return Ok(true);
         }

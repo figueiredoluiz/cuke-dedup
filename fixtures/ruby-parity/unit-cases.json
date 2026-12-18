@@ -9419,6 +9419,13 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "exhausted_links_stop_before_absolute_rebase",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The contained reader stops before rebasing an excess redirect and preserves its distinct Git and Ruby outcomes.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "unix_input_checks_opened_leaf_type",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
