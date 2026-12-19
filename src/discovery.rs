@@ -1,17 +1,16 @@
 //! Gitignore-aware repository discovery.
 
-use crate::config::{Config, MixedFeatureSelection};
-use crate::display_text::DiagnosticDetails;
+use crate::config::Config;
 use crate::gherkin::FeatureFormat;
 use crate::resource_limits::{
     MAX_DISCOVERY_GLOB_EVALUATIONS, MAX_DISCOVERY_SELECTED_FILES, MAX_DISCOVERY_SOURCE_BYTES,
     MAX_DISCOVERY_WALK_ENTRIES, MAX_PROJECT_INPUT_BYTES,
 };
 use crate::source_adapter;
+use crate::source_adapter::SourceAdapterRegistration;
 pub use crate::source_adapter::{SourceFile, SourceLanguage};
 use anyhow::{bail, Context, Result};
 use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
-use ignore::WalkBuilder;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -19,7 +18,7 @@ use std::sync::Arc;
 mod feature_links;
 mod ignore_rules;
 mod mixed;
-use ignore_rules::IgnoreRules;
+mod scan;
 pub(crate) use mixed::{FeatureOwner, MixedSuite};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,241 +195,7 @@ fn discover_within_case_policy(
     check_case_aliases: bool,
     include_feature_links: bool,
 ) -> Result<DiscoveredFiles> {
-    let feature_globs = compile_pattern_matchers(&config.features, "feature", false)?;
-    let definition_globs = if config.definitions.is_empty() {
-        None
-    } else {
-        Some(compile_pattern_matchers(
-            &config.definitions,
-            "definition",
-            false,
-        )?)
-    };
-    let excludes = ExcludeSet(compile_globs(&config.exclude, "exclude")?);
-    let mut files = DiscoveredFiles::default();
-    files.feature_links.changed_since = config.index_links.is_some();
-    let mut conventional = mixed::ConventionalCandidate::new(config);
-    let mut case_alias_globs = if check_case_aliases
-        && conventional.is_some()
-        && config.mixed_feature_selection == MixedFeatureSelection::Framework
-    {
-        compile_pattern_matchers(&config.features, "feature", true)?
-    } else {
-        Vec::new()
-    };
-    let mut errors = DiagnosticDetails::default();
-
-    let root = config.root.clone();
-    let walk_excludes = excludes.clone();
-    let walk_budget = DiscoveryBudget(Arc::clone(&budget.0));
-    let (rules, ancestor_error) = IgnoreRules::new(&config.root, !config.include_hidden)?;
-    let rules = Arc::new(rules);
-    let walk_rules = Arc::clone(&rules);
-    if ancestor_error {
-        budget.spend(ENTRIES, 1)?;
-        errors.push(format!(
-            "failed while walking target directory {}: an ignore file above it has invalid entries",
-            config.root.display()
-        ));
-    }
-    let mut builder = WalkBuilder::new(&config.root);
-    // Ignore files and the hidden filter are applied by `IgnoreRules`, which reads ignore files
-    // under the root only when they resolve inside it; the walker only traverses.
-    builder
-        .standard_filters(false)
-        .follow_links(false)
-        .filter_entry(move |entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            // Ignored and hidden entries are dropped before any charge, as the walker dropped them.
-            if !walk_rules.admits(entry) {
-                return false;
-            }
-            // Past a limit, admit the entry unexamined so the loop below stops at it instead of
-            // the walker filtering the rest of the tree.
-            if !walk_budget.charge(ENTRIES, 1) || !walk_budget.charge(GLOBS, 2) {
-                return true;
-            }
-            let relative = entry.path().strip_prefix(&root).unwrap_or(entry.path());
-            let directory_form = format!("{}/", relative.to_string_lossy().replace('\\', "/"));
-            !walk_excludes.is_match(relative) && !walk_excludes.is_match(directory_form)
-        });
-    let walker = builder.build();
-
-    for entry in walker {
-        budget.check()?;
-        rules.check()?;
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                budget.spend(ENTRIES, 1)?;
-                errors.push(format!(
-                    "failed while walking target directory {}: {error}",
-                    config.root.display()
-                ));
-                continue;
-            }
-        };
-        match entry.file_type() {
-            Some(file_type)
-                if file_type.is_file() || (include_feature_links && file_type.is_symlink()) => {}
-            Some(file_type) if file_type.is_dir() && entry.depth() == 1 => {
-                if let Some(candidate) = &mut conventional {
-                    candidate.observe_directory(entry.path());
-                }
-                continue;
-            }
-            _ => continue,
-        }
-        let relative = entry
-            .path()
-            .strip_prefix(&config.root)
-            .unwrap_or(entry.path());
-        budget.spend(GLOBS, 1)?;
-        if excludes.is_match(relative) {
-            continue;
-        }
-
-        let mut feature_pattern = None;
-        for (matcher, pattern) in &feature_globs {
-            if budget.matches(matcher, relative)? {
-                feature_pattern = Some(pattern);
-                break;
-            }
-        }
-        let symlink = entry.path_is_symlink();
-        if let Some(pattern) = feature_pattern {
-            let symlink = symlink || config.is_placeholder(entry.path())?;
-            let format = FeatureFormat::from_path(relative);
-            admit_selected(budget, &entry, !symlink)?;
-            files.features.push(FeatureFile {
-                format,
-                path: entry.into_path(),
-                pattern: pattern.clone(),
-                owner: FeatureOwner::Framework,
-                symlink,
-            });
-            continue;
-        }
-
-        if let Some(candidate) = &mut conventional {
-            let mut case_alias = false;
-            for (matcher, _) in &case_alias_globs {
-                if budget.matches(matcher, relative)? {
-                    case_alias = true;
-                    break;
-                }
-            }
-            // An indexed link can be a live replacement. Defer its ownership decision
-            // until conventional selection permits comparing the file with Git.
-            if case_alias
-                && !symlink
-                && config
-                    .index_links
-                    .as_ref()
-                    .is_some_and(|links| links.contains(entry.path()))
-                && candidate.observe_feature(entry.path(), true)
-            {
-                continue;
-            }
-            if case_alias
-                && (!symlink || files.feature_links.usable_case_alias(config, entry.path()))
-            {
-                candidate.withhold_framework_ownership();
-                case_alias_globs.clear();
-            }
-            if symlink {
-                candidate.observe_link(config, entry.path(), &mut files.feature_links)?;
-                continue;
-            }
-            if candidate.observe_feature(entry.path(), false) {
-                continue;
-            }
-        }
-
-        if symlink {
-            continue;
-        }
-        if let Some(adapter) = config.adapters().adapter_for_path(relative) {
-            let language = adapter.language();
-            let opt_in = !adapter.discover_by_default();
-            let selection = match &definition_globs {
-                None => Some(!opt_in),
-                Some(globs) => {
-                    // Stops as soon as selection is settled: the first matching glob selects a
-                    // default language; an opt-in one needs a matching glob that names its suffix.
-                    let mut selection = None;
-                    for (matcher, _) in globs {
-                        if !budget.matches(matcher, relative)? {
-                            continue;
-                        }
-                        if !opt_in {
-                            selection = Some(true);
-                            break;
-                        }
-                        budget.spend(GLOBS, 1)?;
-                        if names_suffix(matcher, relative) {
-                            selection = Some(true);
-                            break;
-                        }
-                        selection = Some(false);
-                    }
-                    selection
-                }
-            };
-            if let Some(selected) = selection {
-                if selected && config.is_placeholder(entry.path())? {
-                    continue;
-                }
-                admit_selected(budget, &entry, selected)?;
-                let file = SourceFile {
-                    path: entry.into_path(),
-                    language,
-                };
-                if selected {
-                    files.definitions.push(file);
-                } else {
-                    files.skipped_definitions.push(file);
-                }
-            }
-        }
-    }
-    budget.check()?;
-    // A refusal recorded at an entry the excludes then dropped surfaces here.
-    rules.check()?;
-
-    files.unmatched_feature_patterns = unmatched_patterns(
-        budget,
-        &feature_globs,
-        &config.root,
-        files.features.iter().map(|file| &file.path),
-    )?;
-    select_feature_suites(config, budget, &mut files, conventional)?;
-    files
-        .features
-        .sort_by(|left, right| left.path.cmp(&right.path));
-    files
-        .definitions
-        .sort_by(|left, right| left.path.cmp(&right.path));
-    files.unmatched_definition_patterns = match &definition_globs {
-        None => Vec::new(),
-        Some(globs) => unmatched_patterns(
-            budget,
-            globs,
-            &config.root,
-            files
-                .definitions
-                .iter()
-                .chain(&files.skipped_definitions)
-                .map(|file| &file.path),
-        )?,
-    };
-    files.errors = errors.into_lines();
-    config
-        .adapters()
-        .discover_dependencies(config, &excludes, &mut files);
-    Ok(files)
+    scan::discover_within_case_policy(config, budget, check_case_aliases, include_feature_links)
 }
 
 /// Resolves link admission and suite ownership after the discovery walk.
@@ -491,6 +256,18 @@ fn select_conventional_suite(
     {
         return Ok(());
     }
+    let Some((language, root)) = conventional_scope(config, files, omitted) else {
+        return Ok(());
+    };
+    promote_definitions(config, budget, files, language, &root)
+}
+
+/// Requires every registered conventional adapter to agree on one admitted suite.
+fn conventional_scope(
+    config: &Config,
+    files: &DiscoveredFiles,
+    omitted: &[PathBuf],
+) -> Option<(SourceLanguage, PathBuf)> {
     // When a feature survives, only the admitted set can establish conventional ownership.
     let omitted_evidence = if files.features.is_empty() {
         omitted
@@ -501,38 +278,42 @@ fn select_conventional_suite(
         .adapters()
         .registrations()
         .iter()
-        .filter_map(|entry| {
-            let root = conventional_directory(
-                &config.root,
-                entry.adapter.conventional_suite_root(&config.root)?,
-                files
-                    .features
-                    .iter()
-                    .take(1)
-                    .map(|feature| feature.path.as_path())
-                    .chain(
-                        omitted_evidence
-                            .iter()
-                            .filter(|path| path.extension().is_some_and(|ext| ext == "feature"))
-                            .map(PathBuf::as_path),
-                    ),
-            )?;
-            files
-                .features
-                .iter()
-                .all(|feature| {
-                    feature.path.starts_with(&root)
-                        && feature.path.extension().is_some_and(|ext| ext == "feature")
-                })
-                .then_some((entry.adapter.language(), root))
-        });
-    let scope = scopes
+        .filter_map(|entry| scope_for_registration(entry, config, files, omitted_evidence));
+    scopes
         .next()
-        .filter(|scope| scopes.all(|other| &other == scope));
-    let Some((language, root)) = scope else {
-        return Ok(());
-    };
-    promote_definitions(config, budget, files, language, &root)
+        .filter(|scope| scopes.all(|other| &other == scope))
+}
+
+/// Binds one adapter to a walked conventional root and its admitted feature set.
+fn scope_for_registration(
+    entry: &SourceAdapterRegistration,
+    config: &Config,
+    files: &DiscoveredFiles,
+    omitted_evidence: &[PathBuf],
+) -> Option<(SourceLanguage, PathBuf)> {
+    let root = conventional_directory(
+        &config.root,
+        entry.adapter.conventional_suite_root(&config.root)?,
+        files
+            .features
+            .iter()
+            .take(1)
+            .map(|feature| feature.path.as_path())
+            .chain(
+                omitted_evidence
+                    .iter()
+                    .filter(|path| path.extension().is_some_and(|ext| ext == "feature"))
+                    .map(PathBuf::as_path),
+            ),
+    )?;
+    files
+        .features
+        .iter()
+        .all(|feature| {
+            feature.path.starts_with(&root)
+                && feature.path.extension().is_some_and(|ext| ext == "feature")
+        })
+        .then_some((entry.adapter.language(), root))
 }
 
 /// Checks opt-in sources only once their conventional suite has been selected.
