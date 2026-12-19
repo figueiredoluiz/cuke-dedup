@@ -63,6 +63,14 @@ impl std::fmt::Display for ObserverFailure {
 
 impl std::error::Error for ObserverFailure {}
 
+/// A marked callback failure keeps its diagnostic if it is formatted before classification.
+#[cfg(test)]
+#[test]
+fn observer_failure_display_preserves_context() {
+    let error = anyhow::anyhow!("inner failure").context("observer stopped");
+    assert_eq!(ObserverFailure(error).to_string(), "observer stopped");
+}
+
 /// A spent Unix rebase allowance has Ruby's known unavailable-candidate outcome.
 fn classify_rebase_budget(
     result: Result<Option<(File, PathBuf)>>,

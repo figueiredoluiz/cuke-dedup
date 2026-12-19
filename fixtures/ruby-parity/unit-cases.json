@@ -9237,6 +9237,17 @@
         }
       ]
     },
+    "src/contained_read/input/walk.rs": {
+      "tests": [
+        {
+          "name": "observer_failure_display_preserves_context",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Formatting an observer failure marker retains its callback diagnostic before lookup classification.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/contained_read/input/tests/spelling.rs": {
       "tests": [
         {
