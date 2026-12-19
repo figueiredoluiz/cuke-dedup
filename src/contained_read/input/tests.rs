@@ -4,6 +4,8 @@ use super::*;
 
 #[cfg(unix)]
 mod alias_proof;
+#[cfg(target_os = "linux")]
+mod observation;
 #[cfg(unix)]
 mod rebases;
 mod spelling;
