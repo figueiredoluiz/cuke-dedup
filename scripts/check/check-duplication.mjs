@@ -43,10 +43,13 @@
 // Test-only helpers declared directly in a production file (`#[cfg(test)] fn …`, `use`, `const`)
 // still count as production, so that figure is an upper bound.
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import console from "node:console";
 import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import process from "node:process";
 import { spawnSync } from "node:child_process";
 import { filterExisting, parseGitSources } from "./lib/rust-sources.mjs";
 import { misplacedTestModules } from "./lib/rust-scopes.mjs";
@@ -128,7 +131,7 @@ const SCOPES = [
     files: () => ALL_RUST_SOURCES.filter(
       (path) => isTestPath(path) || path.startsWith("fuzz/"),
     ),
-    maximumPercentage: 1.94,
+    maximumPercentage: 1.88,
     maximumDuplicatedLines: 1505,
     minimumFiles: 12,
     minimumLines: 15_000,
@@ -154,6 +157,8 @@ assert.deepEqual(
 const productionFiles = SCOPES.find((scope) => scope.name === "production").files();
 const misplaced = productionFiles.flatMap((path) => {
   try {
+    // Git supplies repository Rust paths; this file-level partition check must read each one.
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Git-listed source input.
     return misplacedTestModules(readFileSync(path, "utf8")).map(({ line, problem }) => `${path}:${line}: ${problem}`);
   } catch (error) {
     throw new Error(`${path}: ${error.message}`);
@@ -183,6 +188,7 @@ try {
     );
     const staged = join(temporary, scope.name);
     for (const file of files) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- staging stays beneath a fresh temporary directory.
       await mkdir(join(staged, dirname(file)), { recursive: true });
       await cp(file, join(staged, file));
     }
@@ -205,6 +211,7 @@ try {
       `${scope.name}: jscpd exited ${result.status}: ${result.stderr || result.stdout}`,
     );
 
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed report name beneath the fresh temporary directory.
     const report = JSON.parse(await readFile(join(output, "jscpd-report.json"), "utf8"));
     const total = report.statistics.total;
     const analysedPaths = new Set(
@@ -221,6 +228,7 @@ try {
     const unanalysed = [];
     for (const file of files) {
       if (analysedPaths.has(file)) continue;
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- Git-listed source input is checked against the report.
       const contents = await readFile(file, "utf8");
       const lines = contents.split("\n").length;
       const bytes = Buffer.byteLength(contents);
