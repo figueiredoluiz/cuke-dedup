@@ -16,6 +16,16 @@ use std::path::{Path, PathBuf};
 impl InputRoots<'_> {
     /// Opens one selected input through directory handles and returns its resolved spelling.
     pub(super) fn walk(self, source: &Path, access: Access) -> Result<Option<(File, PathBuf)>> {
+        self.walk_observing(source, access, |_, _, _| Ok(()))
+    }
+
+    /// Reports each opened entry to a caller that needs the actual link chain.
+    pub(super) fn walk_observing(
+        self,
+        source: &Path,
+        access: Access,
+        mut observe: impl FnMut(&Path, &OsStr, bool) -> Result<()>,
+    ) -> Result<Option<(File, PathBuf)>> {
         if !supported_request(source, access) {
             return Ok(None);
         }
@@ -33,7 +43,10 @@ impl InputRoots<'_> {
         #[cfg(not(windows))]
         let verbatim = false;
 
-        classify_rebase_budget(Walk::new(self, source, access, verbatim)?.run(), access)
+        classify_rebase_budget(
+            Walk::new(self, source, access, verbatim)?.run(&mut observe),
+            access,
+        )
     }
 }
 
@@ -95,8 +108,11 @@ impl<'a> Walk<'a> {
     }
 
     /// Advances until a verified terminal handle, a refusal or a known miss.
-    fn run(mut self) -> Result<Option<(File, PathBuf)>> {
-        while let Some((name, entry)) = self.next_entry()? {
+    fn run(
+        mut self,
+        observe: &mut impl FnMut(&Path, &OsStr, bool) -> Result<()>,
+    ) -> Result<Option<(File, PathBuf)>> {
+        while let Some((name, entry)) = self.next_entry(observe)? {
             match entry {
                 Some(Entry::Directory(directory)) => {
                     self.parents.push(directory);
@@ -110,11 +126,28 @@ impl<'a> Walk<'a> {
         self.finish_directory()
     }
 
+    /// Invokes the observer only for entries the platform opener actually inspected.
+    fn observe_entry(
+        &self,
+        name: &OsStr,
+        entry: Option<&Entry>,
+        observe: &mut impl FnMut(&Path, &OsStr, bool) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(entry) = entry {
+            observe(&self.resolved, name, matches!(entry, Entry::Directory(_)))?;
+        }
+        Ok(())
+    }
+
     /// Advances past directory markers, keeping an absent component distinct from an empty queue.
-    fn next_entry(&mut self) -> Result<Option<(OsString, Option<Entry>)>> {
+    fn next_entry(
+        &mut self,
+        observe: &mut impl FnMut(&Path, &OsStr, bool) -> Result<()>,
+    ) -> Result<Option<(OsString, Option<Entry>)>> {
         while let Some(name) = self.remaining.pop_front() {
             if !self.advance_directory_marker(&name)? {
                 let entry = self.open_component(&name)?;
+                self.observe_entry(&name, entry.as_ref(), observe)?;
                 return Ok(Some((name, entry)));
             }
         }

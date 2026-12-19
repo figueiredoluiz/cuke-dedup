@@ -9205,6 +9205,31 @@
         }
       ]
     },
+    "src/contained_read/input/tests/observation.rs": {
+      "tests": [
+        {
+          "name": "observer_records_direct_and_linked_files_in_open_order",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The contained Git reader reports entries actually opened in a direct or linked chain and returns the same file bytes.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "observer_keeps_missing_and_outside_targets_unavailable",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A broken target remains a miss and an outside redirect remains refused after link observation.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "observer_failure_stops_before_returning_a_file",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An observer error stops the contained walk before returning a trusted file handle.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/contained_read/input/tests/spelling.rs": {
       "tests": [
         {
