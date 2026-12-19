@@ -9227,6 +9227,13 @@
           "stage": "bounded-io",
           "rationale": "An observer error stops the contained walk before returning a trusted file handle.",
           "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "observer_link_limit_errors_never_become_missing_inputs",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Observer link-limit errors retain their diagnostic and type across Git, source and directory selection instead of becoming missing inputs.",
+          "behaviorClass": "shared-engine-invariant"
         }
       ]
     },

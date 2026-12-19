@@ -50,19 +50,32 @@ impl InputRoots<'_> {
     }
 }
 
+/// Keeps callback failures distinct from link allowances spent by the walker.
+#[derive(Debug)]
+struct ObserverFailure(anyhow::Error);
+
+impl std::fmt::Display for ObserverFailure {
+    /// Retains the callback's diagnostic until its original error is returned.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
+impl std::error::Error for ObserverFailure {}
+
 /// A spent Unix rebase allowance has Ruby's known unavailable-candidate outcome.
 fn classify_rebase_budget(
     result: Result<Option<(File, PathBuf)>>,
     access: Access,
 ) -> Result<Option<(File, PathBuf)>> {
-    if access != Access::Git
-        && result
-            .as_ref()
-            .is_err_and(|error| error.is::<LinkLimitExceeded>())
-    {
-        return Ok(None);
+    match result {
+        Err(error) => match error.downcast::<ObserverFailure>() {
+            Ok(ObserverFailure(error)) => Err(error),
+            Err(error) if access != Access::Git && error.is::<LinkLimitExceeded>() => Ok(None),
+            Err(error) => Err(error),
+        },
+        result => result,
     }
-    result
 }
 
 /// Keeps source-specific native address limits before the first component is inspected.
@@ -134,7 +147,8 @@ impl<'a> Walk<'a> {
         observe: &mut impl FnMut(&Path, &OsStr, bool) -> Result<()>,
     ) -> Result<()> {
         if let Some(entry) = entry {
-            observe(&self.resolved, name, matches!(entry, Entry::Directory(_)))?;
+            observe(&self.resolved, name, matches!(entry, Entry::Directory(_)))
+                .map_err(ObserverFailure)?;
         }
         Ok(())
     }

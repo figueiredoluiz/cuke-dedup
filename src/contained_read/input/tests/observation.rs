@@ -108,3 +108,42 @@ fn observer_failure_stops_before_returning_a_file() {
         Some("selected".into())
     );
 }
+
+/// Observer failures retain their type and message across every lookup policy.
+#[test]
+fn observer_link_limit_errors_never_become_missing_inputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = crate::contained_read::canonical_platform_path(temp.path()).unwrap();
+    std::fs::write(root.join("target.rb"), "selected").unwrap();
+    std::fs::create_dir(root.join("folder")).unwrap();
+    let roots = InputRoots::new(&root, &[]);
+
+    for (access, path) in [
+        (Access::Source(None), root.join("target.rb")),
+        (Access::Directory { list: false }, root.join("folder")),
+        (Access::Git, root.join("target.rb")),
+    ] {
+        assert!(roots.walk(&path, access).unwrap().is_some());
+        for wrapped in [false, true] {
+            let error = roots
+                .walk_observing(&path, access, |_, _, _| {
+                    let failure: anyhow::Error = LinkLimitExceeded.into();
+                    Err(if wrapped {
+                        failure.context("observer limit")
+                    } else {
+                        failure
+                    })
+                })
+                .expect_err("an observer failure must stop the lookup");
+            assert!(error.is::<LinkLimitExceeded>());
+            assert_eq!(
+                error.to_string(),
+                if wrapped {
+                    "observer limit"
+                } else {
+                    "too many links in the configured Git input path"
+                }
+            );
+        }
+    }
+}
