@@ -8892,6 +8892,20 @@
         }
       ]
     },
+    "tests/discovery_selection.rs": {
+      "tests": [
+        {
+          "name": "conventional_selection_preserves_cli_findings",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/discovery_selection.rs",
+            "name": "conventional_selection_preserves_cli_findings"
+          },
+          "rationale": "The real CLI retains the unused Ruby definition finding with automatic and explicit matching source selection; a conflicting explicit source pattern keeps the feature step but excludes the definitions and finding.",
+          "behaviorClass": "ruby-behavior"
+        }
+      ]
+    },
     "tests/feature_bom.rs": {
       "tests": [
         {

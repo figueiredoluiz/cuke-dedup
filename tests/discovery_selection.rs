@@ -73,11 +73,17 @@ fn assert_selection(
         summary["summary"]["definitionsAnalyzed"], expected_definitions,
         "{name}"
     );
+    let unused: Vec<_> = records
+        .iter()
+        .filter(|record| record["rule"] == "unused-definition")
+        .collect();
     assert_eq!(
-        records
-            .iter()
-            .any(|record| record["rule"] == "unused-definition"),
-        expected_unused,
+        unused.len(),
+        usize::from(expected_unused),
         "{name}: {records:?}"
     );
+    if expected_unused {
+        assert_eq!(unused[0]["primary"]["path"], "features/steps.rb", "{name}");
+        assert_eq!(unused[0]["primary"]["line"], 2, "{name}");
+    }
 }
