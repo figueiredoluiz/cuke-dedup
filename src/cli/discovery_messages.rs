@@ -1,4 +1,4 @@
-use super::*;
+use super::{discovery, source_adapter, BTreeSet, CheckOptions, Config, Diagnostics, PathBuf};
 
 /// Seeds diagnostics with config warnings and discovery errors, then warns on unmatched patterns,
 /// skipped opt-in sources (when definition globs are set or nothing else was found), automatic

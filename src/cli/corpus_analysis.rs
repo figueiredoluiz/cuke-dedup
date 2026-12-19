@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    analysis, bail, discovery, source_adapter, AnalyzedCorpus, Config, Diagnostics,
+    ExtractedCorpus, PairRecords, Result, Rule, Severity,
+};
 
 /// Merges parameter-type declarations with configured patterns (their diagnostics mark the corpus
 /// incomplete), analyzes the corpus and warns on unmatched suppressions. Under

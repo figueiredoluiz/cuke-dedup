@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::ConfigOverrides;
 
 /// Absolute baseline destinations stay absolute while relative ones use the analysis root.
 #[test]

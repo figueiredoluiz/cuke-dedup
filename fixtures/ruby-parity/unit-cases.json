@@ -1860,6 +1860,42 @@
         }
       ]
     },
+    "src/cli/baseline/tests.rs": {
+      "tests": [
+        {
+          "name": "baseline_destination_spelling_preserves_absolute_and_relative_paths",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Shared baseline path routing preserves an absolute destination and joins a relative destination beneath the analysis root.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "src/cli/extraction/tests.rs": {
+      "tests": [
+        {
+          "name": "preparation_failure_stops_extraction_and_keeps_corpus_incomplete",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "src/cli/extraction/tests.rs",
+            "name": "preparation_failure_stops_extraction_and_keeps_corpus_incomplete"
+          },
+          "rationale": "The same duplicate-capable Ruby source has no findings after synthetic preparation failure and a duplicate-matcher finding after built-in Ruby preparation succeeds.",
+          "behaviorClass": "ruby-behavior"
+        }
+      ]
+    },
+    "src/cli/output/tests.rs": {
+      "tests": [
+        {
+          "name": "staged_emission_rejects_replaced_destination_with_context",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The shared staged-output writer refuses a replaced destination without overwriting it; this race control runs on Unix.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/cli/tests.rs": {
       "tests": [
         {

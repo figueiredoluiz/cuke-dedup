@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    bail, diagnostic_safe, discovery, io, modes, reporters, AnalyzedCorpus, CheckOptions, Config,
+    Context, DiagnosticDetails, Diagnostics, DuplicationThreshold, Instant, IsTerminal, OutputFile,
+    Path, PathBuf, PhaseTimings, Result, Severity, Staged, Write,
+};
 
 #[cfg(test)]
 mod tests;

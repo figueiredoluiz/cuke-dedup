@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    discovery, gherkin, join_names, source_adapter, BTreeSet, Config, Context, Diagnostics,
+    ExtractedCorpus, ExtractionDiagnosticLevel, PathBuf, Result,
+};
 
 #[cfg(test)]
 mod tests;

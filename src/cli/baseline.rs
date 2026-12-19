@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    analysis, analyze_selected_corpora, bail, discovery, discovery_diagnostics,
+    extract_selected_corpora, gherkin, modes, reference_skips_current_suite,
+    validate_mixed_reference_scopes, AnalyzedCorpus, CheckOptions, Config, Diagnostics, Path,
+    PathBuf, Result,
+};
 
 /// Historical inputs and their analysis under the current run's selection policy.
 struct ReferenceRun {

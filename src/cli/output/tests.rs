@@ -1,5 +1,7 @@
 #[cfg(unix)]
 use super::*;
+#[cfg(unix)]
+use crate::config::ConfigOverrides;
 
 /// A replaced output entry must not receive staged bytes after validation.
 #[cfg(unix)]

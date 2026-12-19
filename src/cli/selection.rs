@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    analysis, analyze_corpus, discovery, extract_corpus, gherkin, report_unmatched_suppressions,
+    AnalyzedCorpus, BTreeSet, Config, Context, Diagnostics, ExtractedCorpus, PairRecords, Path,
+    PathBuf, Result,
+};
 
 /// Splits proven scopes before extraction so session state cannot cross suite boundaries.
 pub(super) fn extract_selected_corpora(

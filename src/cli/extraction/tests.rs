@@ -1,4 +1,9 @@
 use super::*;
+use crate::analysis;
+use crate::cli::analyze_selected_corpora;
+use crate::config::ConfigOverrides;
+use crate::model::Rule;
+use anyhow::bail;
 
 /// An adapter that refuses preparation; extraction must never ask it for definitions.
 struct Unprepared;
@@ -46,8 +51,8 @@ static UNPREPARED: Unprepared = Unprepared;
 fn preparation_failure_stops_extraction_and_keeps_corpus_incomplete() {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(
-        project.path().join("steps.probe"),
-        "Given('known') { work }",
+        project.path().join("steps.rb"),
+        "Given('known') { first() }\nGiven('known') { second() }\n",
     )
     .unwrap();
     std::fs::write(
@@ -55,26 +60,31 @@ fn preparation_failure_stops_extraction_and_keeps_corpus_incomplete() {
         "Feature: Known\n  Scenario: Known\n    Given known\n",
     )
     .unwrap();
+    failed_preparation_keeps_corpus_incomplete(project.path());
+    successful_preparation_reports_duplicate_matcher(project.path());
+}
+
+/// Selects the same Ruby source for both preparation outcomes.
+fn selected_ruby_source() -> ConfigOverrides {
+    ConfigOverrides {
+        definitions: Some(vec!["steps.rb".to_owned()]),
+        ..ConfigOverrides::default()
+    }
+}
+
+/// A refused preparation stops before extraction or finding analysis.
+fn failed_preparation_keeps_corpus_incomplete(root: &std::path::Path) {
     let registry =
         source_adapter::AdapterRegistry::new([source_adapter::SourceAdapterRegistration::new(
-            ".probe",
+            ".rb",
             &UNPREPARED,
         )])
         .unwrap();
-    let config =
-        Config::load_with_adapters(project.path(), ConfigOverrides::default(), registry).unwrap();
+    let config = Config::load_with_adapters(root, selected_ruby_source(), registry).unwrap();
     let files = discovery::discover(&config).unwrap();
     assert_eq!(files.definitions.len(), 1);
 
-    let mut diagnostics = Diagnostics::default();
-    let mut feature_budget = gherkin::FeatureStepBudget::default();
-    let corpus = extract_corpus(
-        &config,
-        &files,
-        &None,
-        &mut diagnostics,
-        &mut feature_budget,
-    );
+    let (corpus, mut diagnostics) = extracted_test_corpus(&config, &files);
     assert!(corpus.incomplete);
     assert!(corpus.definitions.is_empty());
     assert!(diagnostics
@@ -92,4 +102,38 @@ fn preparation_failure_stops_extraction_and_keeps_corpus_incomplete() {
     .unwrap();
     assert!(analyzed.run_incomplete);
     assert!(analyzed.result.findings.is_empty());
+}
+
+/// Successful built-in Ruby preparation exposes the duplicate matcher in that same source.
+fn successful_preparation_reports_duplicate_matcher(root: &std::path::Path) {
+    let config = Config::load(root, selected_ruby_source()).unwrap();
+    let files = discovery::discover(&config).unwrap();
+    let (corpus, mut diagnostics) = extracted_test_corpus(&config, &files);
+    assert!(!corpus.incomplete);
+    assert_eq!(corpus.definitions.len(), 2);
+    let analyzed = analyze_selected_corpora(
+        &config,
+        vec![corpus],
+        &mut diagnostics,
+        None,
+        analysis::UNUSED_FINDING_LIMITS,
+    )
+    .unwrap();
+    assert!(!analyzed.run_incomplete);
+    assert!(analyzed
+        .result
+        .findings
+        .iter()
+        .any(|finding| finding.rule == Rule::DuplicateMatcher));
+}
+
+/// Runs the same extraction path for the failing and successful preparation controls.
+fn extracted_test_corpus(
+    config: &Config,
+    files: &discovery::DiscoveredFiles,
+) -> (ExtractedCorpus, Diagnostics) {
+    let mut diagnostics = Diagnostics::default();
+    let mut feature_budget = gherkin::FeatureStepBudget::default();
+    let corpus = extract_corpus(config, files, &None, &mut diagnostics, &mut feature_budget);
+    (corpus, diagnostics)
 }
