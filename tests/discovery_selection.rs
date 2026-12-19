@@ -62,10 +62,10 @@ fn assert_selection(
         "{name}: {stderr}; {}",
         String::from_utf8_lossy(&output.stdout)
     );
-    let records: Vec<Value> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let records: Vec<Value> = serde_json::Deserializer::from_slice(&output.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
     let summary = records.last().unwrap();
     assert_eq!(summary["type"], "summary", "{name}: {records:?}");
     assert_eq!(summary["summary"]["featureStepsAnalyzed"], 1, "{name}");
