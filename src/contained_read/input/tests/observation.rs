@@ -6,6 +6,7 @@ use std::io::Read;
 type ObservedEntry = (PathBuf, bool);
 type OpenedResult = (Option<String>, Vec<ObservedEntry>);
 
+/// Reads a selected file and records each entry opened along its route.
 fn opened(roots: InputRoots<'_>, path: &Path) -> Result<OpenedResult> {
     let mut observed = Vec::new();
     let file = roots.walk_observing(path, Access::Git, |parent, name, directory| {
@@ -20,6 +21,7 @@ fn opened(roots: InputRoots<'_>, path: &Path) -> Result<OpenedResult> {
     Ok((contents, observed))
 }
 
+/// Direct and linked routes return the same bytes and record their native entries in order.
 #[test]
 fn observer_records_direct_and_linked_files_in_open_order() {
     let temp = tempfile::tempdir().unwrap();
@@ -61,6 +63,7 @@ fn observer_records_direct_and_linked_files_in_open_order() {
     );
 }
 
+/// A broken target stays unavailable and an outside redirect stays refused.
 #[test]
 fn observer_keeps_missing_and_outside_targets_unavailable() {
     let temp = tempfile::tempdir().unwrap();
@@ -87,6 +90,7 @@ fn observer_keeps_missing_and_outside_targets_unavailable() {
     assert_eq!(observed, vec![root.join("outside")]);
 }
 
+/// An observer error stops the walk before a file handle reaches the caller.
 #[test]
 fn observer_failure_stops_before_returning_a_file() {
     let temp = tempfile::tempdir().unwrap();
