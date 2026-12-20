@@ -5,11 +5,135 @@ use crate::discovery::{DiscoveryBudget, FeatureFile, FeatureOwner};
 use crate::gherkin::FeatureFormat;
 use crate::modes::{ChangedGit, IndexLinks};
 use crate::resource_limits::MAX_CHANGED_PATH_BYTES;
+use crate::tests::fixture_git;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{symlink, MetadataExt};
-use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+/// Owns one complete Git fixture while a projection/read sequence runs.
+struct ProjectionFixture {
+    _directory: tempfile::TempDir,
+    root: std::path::PathBuf,
+    target: std::path::PathBuf,
+    alias: std::path::PathBuf,
+    git: ChangedGit,
+    oid: String,
+    links: FeatureLinks,
+}
+
+/// Creates a linked feature committed at its original content.
+fn projection_fixture() -> ProjectionFixture {
+    let directory = tempfile::tempdir().unwrap();
+    let root = canonical_platform_path(directory.path()).unwrap();
+    let target = root.join("target.data");
+    let alias = root.join("alias.feature");
+    fs::write(&target, "Feature: Before\n").unwrap();
+    symlink("target.data", &alias).unwrap();
+    let config = comparison_config(&root);
+    fixture_git::commit_all(&root);
+    let git = ChangedGit::new(&root).unwrap();
+    let oid = git.comparison_base(&root, "HEAD").unwrap();
+    let feature = FeatureFile {
+        path: alias.clone(),
+        format: FeatureFormat::Gherkin,
+        pattern: "*.feature".to_owned(),
+        owner: FeatureOwner::Conventional,
+        symlink: true,
+    };
+    let mut links = FeatureLinks::default();
+    assert!(links
+        .admit_comparison(&config, &DiscoveryBudget::default(), &feature)
+        .unwrap());
+    ProjectionFixture {
+        _directory: directory,
+        root,
+        target,
+        alias,
+        git,
+        oid,
+        links,
+    }
+}
+
+/// An in-place target edit after Git projection must not silently replace extracted source.
+#[test]
+fn comparison_projection_and_source_observe_the_same_bytes() {
+    for sequence in ["unchanged", "before-projection", "after-projection"] {
+        let fixture = projection_fixture();
+        let identity = fs::metadata(&fixture.target).unwrap();
+        if sequence == "before-projection" {
+            fs::write(&fixture.target, "Feature: After\n").unwrap();
+        }
+        let mut changed = Default::default();
+        fixture
+            .links
+            .project_changed(&fixture.git, &fixture.oid, &mut changed)
+            .unwrap();
+        if sequence == "unchanged" {
+            fixture
+                .links
+                .project_changed(&fixture.git, &fixture.oid, &mut changed)
+                .unwrap();
+        }
+        if sequence == "after-projection" {
+            fs::write(&fixture.target, "Feature: After\n").unwrap();
+        }
+        let after = fs::metadata(&fixture.target).unwrap();
+        assert_eq!((identity.dev(), identity.ino()), (after.dev(), after.ino()));
+        let extracted = fixture
+            .links
+            .read_comparison_source(&fixture.root, &fixture.alias);
+        match sequence {
+            "unchanged" => {
+                assert!(changed.is_empty());
+                assert_eq!(extracted.unwrap().as_deref(), Some("Feature: Before\n"));
+            }
+            "before-projection" => {
+                assert!(changed.contains(&fixture.alias));
+                assert_eq!(extracted.unwrap().as_deref(), Some("Feature: After\n"));
+            }
+            "after-projection" => {
+                assert!(changed.is_empty());
+                assert!(fixture
+                    .links
+                    .project_changed(&fixture.git, &fixture.oid, &mut changed)
+                    .is_err());
+                assert!(extracted
+                    .unwrap_err()
+                    .to_string()
+                    .contains("changed after projection"));
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// Retained snapshots cannot grow beyond the admitted source allowance.
+#[test]
+fn comparison_source_snapshots_obey_aggregate_limit() {
+    let fixture = projection_fixture();
+    let source_len = "Feature: Before\n".len();
+    let error = fixture
+        .links
+        .snapshot_sources(&fixture.root, source_len - 1)
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("snapshots exceed the byte limit"));
+    fixture
+        .links
+        .snapshot_sources(&fixture.root, source_len)
+        .unwrap();
+    assert_eq!(
+        fixture
+            .links
+            .read_comparison_source(&fixture.root, &fixture.alias)
+            .unwrap()
+            .as_deref(),
+        Some("Feature: Before\n")
+    );
+}
 
 /// Reopening must reject a changed route even when the replacement has valid feature text.
 #[test]
@@ -23,6 +147,8 @@ fn comparison_read_requires_the_discovered_chain() {
     fs::write(&second, "Feature: Second\n").unwrap();
     symlink("first.feature", &alias).unwrap();
     let metadata = fs::metadata(&first).unwrap();
+    let snapshot = Arc::new(OnceLock::new());
+    snapshot.set("Feature: First\n".to_owned()).unwrap();
     let trace = FeatureTrace {
         inputs: vec![
             ComparedInput {
@@ -36,6 +162,7 @@ fn comparison_read_requires_the_discovered_chain() {
         ],
         identity: (metadata.dev(), metadata.ino()),
         _pin: Arc::new(fs::File::open(&first).unwrap()),
+        snapshot,
     };
     let mut links = FeatureLinks {
         repository: Some(root.to_owned()),
@@ -113,18 +240,7 @@ fn comparison_chain_bytes_are_charged_before_admission() {
 
 /// Opens private Git evidence for the native comparison fixture.
 fn comparison_config(root: &std::path::Path) -> Config {
-    let init = Command::new("git")
-        .current_dir(root)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["init", "--quiet"])
-        .output()
-        .unwrap();
-    assert!(
-        init.status.success(),
-        "{}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    fixture_git::run(root, &["init", "--quiet", "--template="]);
     let git = ChangedGit::new(root).unwrap();
     let mut config = Config::load(root, ConfigOverrides::default()).unwrap();
     config.index_links = Some(Arc::new(IndexLinks::new(&git).unwrap()));

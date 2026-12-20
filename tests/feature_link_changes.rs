@@ -142,6 +142,16 @@ fn compare(kind: &str) -> Outcome {
     outcome(output)
 }
 
+/// A privileged runner may open mode-000 files, so that row cannot prove denial there.
+fn denied_open_is_blocked() -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("denied.feature");
+    fs::write(&path, FEATURE).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::File::open(&path).is_err()
+}
+
 /// Reads the report's finding locations and completeness, including a contrary result.
 fn outcome(output: std::process::Output) -> Outcome {
     let records: Vec<Value> = String::from_utf8_lossy(&output.stdout)
@@ -168,9 +178,8 @@ fn outcome(output: std::process::Output) -> Outcome {
 }
 
 /// Changed chain entries select alias findings; unchanged and unrelated edits do not.
-#[test]
-fn changed_feature_link_chain_projects_only_related_findings() {
-    let actual: Vec<_> = [
+fn actual_chain_outcomes(denied_is_testable: bool) -> Vec<(&'static str, Outcome)> {
+    [
         "target",
         "staged-target",
         "middle",
@@ -184,8 +193,19 @@ fn changed_feature_link_chain_projects_only_related_findings() {
         "unchanged",
     ]
     .into_iter()
+    .filter(|kind| *kind != "denied" || denied_is_testable)
     .map(|kind| (kind, compare(kind)))
-    .collect();
+    .collect()
+}
+
+/// Changed chain entries select alias findings; unchanged and unrelated edits do not.
+#[test]
+fn changed_feature_link_chain_projects_only_related_findings() {
+    let denied_is_testable = denied_open_is_blocked();
+    if !denied_is_testable {
+        eprintln!("skipping only the denied-input row: this runner can open mode-000 files");
+    }
+    let actual = actual_chain_outcomes(denied_is_testable);
     let expected: Vec<_> = [
         ("target", true),
         ("staged-target", true),
@@ -200,6 +220,7 @@ fn changed_feature_link_chain_projects_only_related_findings() {
         ("unchanged", false),
     ]
     .into_iter()
+    .filter(|(kind, _)| *kind != "denied" || denied_is_testable)
     .map(|(kind, selected)| {
         (
             kind,

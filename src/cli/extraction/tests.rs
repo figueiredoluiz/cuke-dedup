@@ -143,10 +143,15 @@ fn extracted_test_corpus(
 #[test]
 fn changed_comparison_chain_stops_before_partial_extraction() {
     use std::os::unix::fs::symlink;
-    let (directory, _git, config, files) = comparison_fixture();
+    let (directory, git, config, files) = comparison_fixture();
     let root = directory.path();
     let alias = root.join("alias.feature");
     assert!(files.features.iter().any(|file| file.path == alias));
+    let oid = git.comparison_base(root, "HEAD").unwrap();
+    files
+        .feature_links
+        .project_changed(&git, &oid, &mut Default::default())
+        .unwrap();
     assert!(files
         .feature_links
         .read_comparison_source(root, &alias)
@@ -201,7 +206,6 @@ fn comparison_fixture() -> (
 ) {
     use crate::modes::{ChangedGit, IndexLinks};
     use std::os::unix::fs::symlink;
-    use std::process::Command;
 
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -216,19 +220,8 @@ fn comparison_fixture() -> (
     )
     .unwrap();
     symlink("first.data", root.join("alias.feature")).unwrap();
-    let output = Command::new("git")
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").expect("test PATH"))
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["init", "-q"])
-        .current_dir(root)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::tests::fixture_git::run(root, &["init", "-q", "--template="]);
+    crate::tests::fixture_git::commit_all(root);
     let mut config = Config::load(root, ConfigOverrides::default()).unwrap();
     let git = ChangedGit::new(root).unwrap();
     config.index_links = Some(std::sync::Arc::new(IndexLinks::new(&git).unwrap()));

@@ -5,7 +5,9 @@ use crate::config::Config;
 use crate::contained_read::input::{InputRoots, OutsideRoots};
 use crate::discovery::{admit_source_bytes, DiscoveryBudget, FeatureFile, ENTRIES};
 use crate::modes::{ChangedGit, IndexLinks};
-use crate::resource_limits::{read_file_utf8, MAX_CHANGED_PATH_BYTES, MAX_PROJECT_INPUT_BYTES};
+use crate::resource_limits::{
+    read_file_utf8, MAX_CHANGED_PATH_BYTES, MAX_DISCOVERY_SOURCE_BYTES, MAX_PROJECT_INPUT_BYTES,
+};
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -13,7 +15,7 @@ use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(test)]
 mod tests;
@@ -31,6 +33,7 @@ pub(super) struct FeatureTrace {
     inputs: Vec<ComparedInput>,
     identity: (u64, u64),
     _pin: Arc<File>,
+    snapshot: Arc<OnceLock<String>>,
 }
 
 impl PartialEq for FeatureTrace {
@@ -93,6 +96,11 @@ impl FeatureLinks {
         if self.comparisons.is_empty() {
             return Ok(());
         }
+        let root = self
+            .repository
+            .as_deref()
+            .context("feature comparison has no repository root")?;
+        self.snapshot_sources(root, MAX_DISCOVERY_SOURCE_BYTES)?;
         let inputs = self
             .comparisons
             .values()
@@ -119,6 +127,26 @@ impl FeatureLinks {
         Ok(())
     }
 
+    /// Captures exact bytes before querying Git, under the existing aggregate source allowance.
+    fn snapshot_sources(&self, root: &Path, limit: usize) -> Result<()> {
+        let mut bytes = 0usize;
+        for (path, trace) in &self.comparisons {
+            let source = self.open_comparison_source(root, path, trace)?;
+            bytes = bytes.saturating_add(source.len());
+            ensure!(
+                bytes <= limit,
+                "selected feature source snapshots exceed the byte limit"
+            );
+            let snapshot = trace.snapshot.get_or_init(|| source.clone());
+            ensure!(
+                source == *snapshot,
+                "feature symlink {} changed after projection",
+                path.display()
+            );
+        }
+        Ok(())
+    }
+
     /// Reopens the same entry chain and terminal identity before reading feature bytes.
     pub(crate) fn read_comparison_source(
         &self,
@@ -128,6 +156,26 @@ impl FeatureLinks {
         let Some(trace) = self.comparisons.get(path) else {
             return Ok(None);
         };
+        let snapshot = trace
+            .snapshot
+            .get()
+            .context("feature source was not captured before Git projection")?;
+        let source = self.open_comparison_source(root, path, trace)?;
+        ensure!(
+            source == *snapshot,
+            "feature symlink {} changed after projection",
+            path.display()
+        );
+        Ok(Some(source))
+    }
+
+    /// Reads the current bytes through the original contained route and terminal identity.
+    fn open_comparison_source(
+        &self,
+        root: &Path,
+        path: &Path,
+        trace: &FeatureTrace,
+    ) -> Result<String> {
         let mut expected = trace.inputs.iter();
         let changed = || format!("feature symlink {} changed after discovery", path.display());
         let file = InputRoots::new(self.read_root(root), &[])
@@ -150,7 +198,7 @@ impl FeatureLinks {
             "{}",
             changed()
         );
-        read_file_utf8(file, path, "feature file", MAX_PROJECT_INPUT_BYTES).map(Some)
+        read_file_utf8(file, path, "feature file", MAX_PROJECT_INPUT_BYTES)
     }
 }
 
@@ -200,6 +248,7 @@ fn trace_target(
             inputs,
             identity: (metadata.dev(), metadata.ino()),
             _pin: Arc::new(file),
+            snapshot: Arc::new(OnceLock::new()),
         },
         metadata,
         path_bytes,

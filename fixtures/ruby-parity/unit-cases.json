@@ -1807,6 +1807,13 @@
     "src/discovery/feature_links/comparison/tests.rs": {
       "tests": [
         {
+          "name": "comparison_projection_and_source_observe_the_same_bytes",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A linked feature changed before projection is selected, while an in-place edit after projection aborts extraction even with the same file identity.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "comparison_read_requires_the_discovered_chain",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
@@ -1818,6 +1825,13 @@
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
           "rationale": "Native feature-link route bytes are bounded per chain and across admitted aliases before extraction.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "comparison_source_snapshots_obey_aggregate_limit",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Exact linked-feature snapshots reject aggregate byte-limit overflow and permit an in-limit source read.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
