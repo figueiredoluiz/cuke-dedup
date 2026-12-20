@@ -8875,9 +8875,12 @@
       "tests": [
         {
           "name": "sarif_cli_metadata_preserves_censuses_and_results",
-          "requiredStatus": "engine-invariant",
-          "stage": "bounded-io",
-          "rationale": "Adapter-independent SARIF CLI metadata preserves corpus and analysis censuses, execution status and selected results.",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/ruby.rs",
+            "name": "ruby_machine_reports_follow_metrics_and_stream_contracts"
+          },
+          "rationale": "Ruby CLI machine reports assert corpus and analysis metadata, invocation status, and retained findings from Ruby source. The CLI always supplies metadata, so the direct reporter test covers the caller-only absent-metadata path.",
           "behaviorClass": "shared-engine-invariant"
         },
         {

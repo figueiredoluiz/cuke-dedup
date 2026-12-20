@@ -14981,6 +14981,14 @@ fn ruby_machine_reports_follow_metrics_and_stream_contracts() {
             ("/executionSuccessful", true.into()),
         ],
     );
+    let invocation = &sarif["runs"][0]["invocations"][0];
+    assert_eq!(invocation["properties"]["corpus"], report["corpus"]);
+    assert_eq!(invocation["properties"]["analysis"], report["analysis"]);
+    let results = sarif["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), report["findings"].as_array().unwrap().len());
+    assert!(results
+        .iter()
+        .any(|result| result["ruleId"] == "duplicate-matcher"));
 
     // JSONL streams finding records then one summary, with nothing else on stdout.
     let streaming = ruby_cli(root, "**/*.rb")
