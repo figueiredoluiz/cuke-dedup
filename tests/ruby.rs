@@ -14981,6 +14981,26 @@ fn ruby_machine_reports_follow_metrics_and_stream_contracts() {
             ("/executionSuccessful", true.into()),
         ],
     );
+    let invocation = &sarif["runs"][0]["invocations"][0];
+    assert_eq!(invocation["properties"]["corpus"], report["corpus"]);
+    assert_eq!(report["analysis"]["truncated"], false);
+    assert_eq!(invocation["properties"]["analysis"], report["analysis"]);
+    let results = sarif["runs"][0]["results"].as_array().unwrap();
+    let mut json_rules: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["severity"] != "off" && finding["suppression"].is_null())
+        .map(|finding| finding["rule"].as_str().unwrap())
+        .collect();
+    json_rules.sort_unstable();
+    assert_eq!(json_rules, ["ambiguous-step", "duplicate-matcher"]);
+    let mut sarif_rules: Vec<_> = results
+        .iter()
+        .map(|result| result["ruleId"].as_str().unwrap())
+        .collect();
+    sarif_rules.sort_unstable();
+    assert_eq!(sarif_rules, json_rules);
 
     // JSONL streams finding records then one summary, with nothing else on stdout.
     let streaming = ruby_cli(root, "**/*.rb")
@@ -15003,6 +15023,29 @@ fn ruby_machine_reports_follow_metrics_and_stream_contracts() {
         ],
     );
     assert!(!stdout.contains("Reports written to:"));
+
+    ruby_write(
+        root,
+        ".cuke-dedup.json",
+        r#"{"suppressions":[{"rule":"ambiguous-step","matcher":"the receipt is visible","reason":"intentional test control"}]}"#,
+    );
+    ruby_cli(root, "**/*.rb")
+        .args(["--reporters", "json,sarif", "--output", "artifacts"])
+        .assert()
+        .code(1);
+    let suppressed = ruby_report(&root.join("artifacts/cuke-dedup.json"));
+    assert!(suppressed["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| {
+            finding["rule"] == "ambiguous-step"
+                && finding["suppression"]["reason"] == "intentional test control"
+        }));
+    let suppressed_sarif = ruby_report(&root.join("artifacts/cuke-dedup.sarif"));
+    let active = suppressed_sarif["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["ruleId"], "duplicate-matcher");
 
     let single = tempfile::tempdir().unwrap();
     let root = single.path();

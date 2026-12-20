@@ -3,7 +3,7 @@ use super::{
     CliReportMetadata, CorpusCensus, ExecutionMetrics, ReportContext, Summary, JSONL_SCHEMA_VERSION,
 };
 use crate::analysis::AnalysisCensus;
-use crate::model::{Finding, Rule, Severity};
+use crate::model::{Finding, MatcherDiff, Rule, Severity};
 use crate::resource_limits::{LimitedWriter, MAX_BUFFERED_REPORT_BYTES};
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -153,6 +153,24 @@ pub(super) fn write_jsonl_with_limits(
         inner: BufWriter::new(writer),
         remaining: max_bytes,
     };
+    let emitted = write_jsonl_findings(context, &mut writer, max_findings, reserved)?;
+    summary.record_count = emitted + 1;
+    summary.findings_truncated = total - emitted;
+    summary.truncated = emitted < total;
+    writer.write_all(
+        &jsonl_record(&summary, reserved).context("failed to serialize JSONL summary")?,
+    )?;
+    writer.flush()?;
+    Ok(())
+}
+
+/// Writes only complete finding records that fit after reserving the summary.
+fn write_jsonl_findings(
+    context: &ReportContext<'_>,
+    writer: &mut LimitedWriter<impl Write>,
+    max_findings: usize,
+    reserved: usize,
+) -> Result<usize> {
     let mut emitted = 0;
     for finding in &context.result.findings {
         if emitted == max_findings {
@@ -169,14 +187,7 @@ pub(super) fn write_jsonl_with_limits(
         writer.write_all(&bytes)?;
         emitted += 1;
     }
-    summary.record_count = emitted + 1;
-    summary.findings_truncated = total - emitted;
-    summary.truncated = emitted < total;
-    writer.write_all(
-        &jsonl_record(&summary, reserved).context("failed to serialize JSONL summary")?,
-    )?;
-    writer.flush()?;
-    Ok(())
+    Ok(emitted)
 }
 
 /// Omits only capacity failures from the owned record buffer, preserving serialization errors.
@@ -210,82 +221,7 @@ fn jsonl_record(record: &impl Serialize, budget: usize) -> serde_json::Result<Ve
 fn jsonl_finding(finding: &Finding, context: &ReportContext<'_>) -> JsonlFinding {
     let mut truncated_fields = Vec::new();
     let message = bounded_jsonl_text(&finding.message, "message", &mut truncated_fields);
-    let matcher_difference = bounded_jsonl_text(
-        &finding.evidence.matcher_difference,
-        "evidence.matcherDifference",
-        &mut truncated_fields,
-    );
-    let handler_evidence = bounded_jsonl_text(
-        &finding.evidence.handler_evidence,
-        "evidence.handlerEvidence",
-        &mut truncated_fields,
-    );
-    let comparison = finding
-        .evidence
-        .comparison
-        .as_ref()
-        .map(|comparison| JsonlComparison {
-            left_fingerprint: report_safe(&comparison.left_fingerprint),
-            right_fingerprint: report_safe(&comparison.right_fingerprint),
-            left_matcher: bounded_jsonl_text(
-                &comparison.left_matcher,
-                "evidence.comparison.leftMatcher",
-                &mut truncated_fields,
-            ),
-            right_matcher: bounded_jsonl_text(
-                &comparison.right_matcher,
-                "evidence.comparison.rightMatcher",
-                &mut truncated_fields,
-            ),
-            left_handler: bounded_jsonl_text(
-                &comparison.left_handler,
-                "evidence.comparison.leftHandler",
-                &mut truncated_fields,
-            ),
-            right_handler: bounded_jsonl_text(
-                &comparison.right_handler,
-                "evidence.comparison.rightHandler",
-                &mut truncated_fields,
-            ),
-            matcher_diff: JsonlMatcherDiff {
-                prefix: bounded_jsonl_text(
-                    &comparison.matcher_diff.prefix,
-                    "evidence.comparison.matcherDiff.prefix",
-                    &mut truncated_fields,
-                ),
-                left_change: bounded_jsonl_text(
-                    &comparison.matcher_diff.left_change,
-                    "evidence.comparison.matcherDiff.leftChange",
-                    &mut truncated_fields,
-                ),
-                right_change: bounded_jsonl_text(
-                    &comparison.matcher_diff.right_change,
-                    "evidence.comparison.matcherDiff.rightChange",
-                    &mut truncated_fields,
-                ),
-                suffix: bounded_jsonl_text(
-                    &comparison.matcher_diff.suffix,
-                    "evidence.comparison.matcherDiff.suffix",
-                    &mut truncated_fields,
-                ),
-            },
-        });
-    let cluster = finding
-        .evidence
-        .cluster
-        .as_ref()
-        .map(|cluster| JsonlCluster {
-            member_count: cluster.member_count,
-            definition_fingerprints: cluster
-                .definition_fingerprints
-                .iter()
-                .take(MAX_REPORTED_CLUSTER_MEMBERS)
-                .map(|fingerprint| report_safe(fingerprint))
-                .collect(),
-            pair_findings_collapsed: cluster.pair_findings_collapsed,
-            members_truncated: cluster.members_truncated
-                || cluster.definition_fingerprints.len() > MAX_REPORTED_CLUSTER_MEMBERS,
-        });
+    let evidence = jsonl_evidence(finding, &mut truncated_fields);
     let retained_related = MAX_REPORTED_CLUSTER_MEMBERS.saturating_sub(1);
     let suggested_action = bounded_jsonl_text(
         &finding.suggested_action,
@@ -322,18 +258,118 @@ fn jsonl_finding(finding: &Finding, context: &ReportContext<'_>) -> JsonlFinding
             .map(|location| convert_location(location, context.root))
             .collect(),
         related_locations_truncated: finding.related.len() > retained_related,
-        evidence: JsonlEvidence {
-            matcher_similarity: finding.evidence.matcher_similarity,
-            handler_similarity: finding.evidence.handler_similarity,
-            matcher_difference,
-            handler_evidence,
-            comparison,
-            cluster,
-        },
+        evidence,
         suggested_action,
         suppression,
         truncated_fields,
     }
+}
+
+/// Builds evidence in the stable truncation-field order used by JSONL records.
+fn jsonl_evidence(finding: &Finding, truncated_fields: &mut Vec<&'static str>) -> JsonlEvidence {
+    let matcher_difference = bounded_jsonl_text(
+        &finding.evidence.matcher_difference,
+        "evidence.matcherDifference",
+        truncated_fields,
+    );
+    let handler_evidence = bounded_jsonl_text(
+        &finding.evidence.handler_evidence,
+        "evidence.handlerEvidence",
+        truncated_fields,
+    );
+    JsonlEvidence {
+        matcher_similarity: finding.evidence.matcher_similarity,
+        handler_similarity: finding.evidence.handler_similarity,
+        matcher_difference,
+        handler_evidence,
+        comparison: jsonl_comparison(finding, truncated_fields),
+        cluster: jsonl_cluster(finding),
+    }
+}
+
+/// Converts optional pair evidence without changing its field order or text bounds.
+fn jsonl_comparison(
+    finding: &Finding,
+    truncated_fields: &mut Vec<&'static str>,
+) -> Option<JsonlComparison> {
+    finding
+        .evidence
+        .comparison
+        .as_ref()
+        .map(|comparison| JsonlComparison {
+            left_fingerprint: report_safe(&comparison.left_fingerprint),
+            right_fingerprint: report_safe(&comparison.right_fingerprint),
+            left_matcher: bounded_jsonl_text(
+                &comparison.left_matcher,
+                "evidence.comparison.leftMatcher",
+                truncated_fields,
+            ),
+            right_matcher: bounded_jsonl_text(
+                &comparison.right_matcher,
+                "evidence.comparison.rightMatcher",
+                truncated_fields,
+            ),
+            left_handler: bounded_jsonl_text(
+                &comparison.left_handler,
+                "evidence.comparison.leftHandler",
+                truncated_fields,
+            ),
+            right_handler: bounded_jsonl_text(
+                &comparison.right_handler,
+                "evidence.comparison.rightHandler",
+                truncated_fields,
+            ),
+            matcher_diff: jsonl_matcher_diff(&comparison.matcher_diff, truncated_fields),
+        })
+}
+
+/// Caps each matcher-diff segment in its serialized field order.
+fn jsonl_matcher_diff(
+    diff: &MatcherDiff,
+    truncated_fields: &mut Vec<&'static str>,
+) -> JsonlMatcherDiff {
+    JsonlMatcherDiff {
+        prefix: bounded_jsonl_text(
+            &diff.prefix,
+            "evidence.comparison.matcherDiff.prefix",
+            truncated_fields,
+        ),
+        left_change: bounded_jsonl_text(
+            &diff.left_change,
+            "evidence.comparison.matcherDiff.leftChange",
+            truncated_fields,
+        ),
+        right_change: bounded_jsonl_text(
+            &diff.right_change,
+            "evidence.comparison.matcherDiff.rightChange",
+            truncated_fields,
+        ),
+        suffix: bounded_jsonl_text(
+            &diff.suffix,
+            "evidence.comparison.matcherDiff.suffix",
+            truncated_fields,
+        ),
+    }
+}
+
+/// Keeps the bounded cluster fingerprint list and its truncation signal together.
+fn jsonl_cluster(finding: &Finding) -> Option<JsonlCluster> {
+    finding
+        .evidence
+        .cluster
+        .as_ref()
+        .map(|cluster| JsonlCluster {
+            member_count: cluster.member_count,
+            definition_fingerprints: cluster
+                .definition_fingerprints
+                .iter()
+                .take(MAX_REPORTED_CLUSTER_MEMBERS)
+                .map(|fingerprint| report_safe(fingerprint))
+                .collect(),
+            pair_findings_collapsed: cluster.pair_findings_collapsed,
+            members_truncated: cluster.members_truncated
+                || cluster.definition_fingerprints.len() > MAX_REPORTED_CLUSTER_MEMBERS,
+        })
 }
 
 /// Sanitizes `value` with `report_safe` and caps it at `JSONL_TEXT_LIMIT_CHARS` characters; a cut
