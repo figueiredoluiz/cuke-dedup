@@ -1,4 +1,7 @@
-use super::{classify_opened_feature, trace_target, ComparedInput, FeatureTrace};
+use super::{
+    capture_links, classify_opened_feature, ensure_link_snapshots_match, insert_snapshot_leaf,
+    trace_target, LinkSnapshot,
+};
 use crate::config::{canonical_platform_path, Config, ConfigOverrides};
 use crate::discovery::feature_links::{FeatureLinks, LinkOmission};
 use crate::discovery::{DiscoveryBudget, FeatureFile, FeatureOwner};
@@ -9,7 +12,8 @@ use crate::tests::fixture_git;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{symlink, MetadataExt};
-use std::sync::{Arc, OnceLock};
+use std::path::Path;
+use std::sync::Arc;
 
 /// Owns one complete Git fixture while a projection/read sequence runs.
 struct ProjectionFixture {
@@ -135,58 +139,106 @@ fn comparison_source_snapshots_obey_aggregate_limit() {
     );
 }
 
+/// A checked Git source probe cannot publish a partial alias set after exhaustion.
+#[test]
+fn comparison_snapshot_probes_fail_at_the_bound() {
+    let fixture = projection_fixture();
+    fixture.links.snapshot_sources(&fixture.root, 1024).unwrap();
+    let unchanged = Default::default();
+    let error = fixture
+        .links
+        .ensure_unchanged_inputs_match_base(&fixture.git, &fixture.oid, &unchanged, 1)
+        .unwrap_err();
+    assert!(error.to_string().contains("Git probe limit"));
+    fixture
+        .links
+        .ensure_unchanged_inputs_match_base(&fixture.git, &fixture.oid, &unchanged, 2)
+        .unwrap();
+}
+
+/// A changed link, route record or shared snapshot must abort before projecting aliases.
+#[test]
+fn comparison_capture_rejects_conflicting_observations() {
+    let fixture = projection_fixture();
+    let trace = fixture.links.comparisons.get(&fixture.alias).unwrap();
+    let before = capture_links(trace).unwrap();
+    assert!(ensure_link_snapshots_match(&before, &before).is_ok());
+    let other = [LinkSnapshot {
+        path: fixture.alias.clone(),
+        bytes: b"other.data".to_vec(),
+    }];
+    assert!(ensure_link_snapshots_match(&before, &other)
+        .unwrap_err()
+        .to_string()
+        .contains("changed while capturing"));
+
+    let mut wrong_route = trace.clone();
+    wrong_route.inputs[0].path = fixture.root.join("other.feature");
+    assert!(fixture
+        .links
+        .open_comparison_source(&fixture.root, &fixture.alias, &wrong_route)
+        .unwrap_err()
+        .to_string()
+        .contains("changed after discovery"));
+    fs::remove_file(&fixture.alias).unwrap();
+    fs::write(&fixture.alias, "target.data").unwrap();
+    assert!(capture_links(trace)
+        .unwrap_err()
+        .to_string()
+        .contains("changed while capturing"));
+}
+
+/// Shared path captures must agree on both bytes and input kind.
+#[test]
+fn comparison_shared_leaf_rejects_conflicting_snapshots() {
+    let mut leaves = Default::default();
+    let path = Path::new("shared.data");
+    let kind = crate::modes::SnapshotKind::File { executable: false };
+    insert_snapshot_leaf(&mut leaves, path, b"same", kind).unwrap();
+    insert_snapshot_leaf(&mut leaves, path, b"same", kind).unwrap();
+    assert!(insert_snapshot_leaf(&mut leaves, path, b"changed", kind)
+        .unwrap_err()
+        .to_string()
+        .contains("shared feature input changed"));
+}
+
 /// Reopening must reject a changed route even when the replacement has valid feature text.
 #[test]
 fn comparison_read_requires_the_discovered_chain() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let first = root.join("first.feature");
-    let second = root.join("second.feature");
-    let alias = root.join("alias.feature");
-    fs::write(&first, "Feature: First\n").unwrap();
+    let fixture = projection_fixture();
+    let first = &fixture.target;
+    let second = fixture.root.join("second.data");
     fs::write(&second, "Feature: Second\n").unwrap();
-    symlink("first.feature", &alias).unwrap();
-    let metadata = fs::metadata(&first).unwrap();
-    let snapshot = Arc::new(OnceLock::new());
-    snapshot.set("Feature: First\n".to_owned()).unwrap();
-    let trace = FeatureTrace {
-        inputs: vec![
-            ComparedInput {
-                path: alias.clone(),
-                directory: false,
-            },
-            ComparedInput {
-                path: first.clone(),
-                directory: false,
-            },
-        ],
-        identity: (metadata.dev(), metadata.ino()),
-        _pin: Arc::new(fs::File::open(&first).unwrap()),
-        snapshot,
-    };
-    let mut links = FeatureLinks {
-        repository: Some(root.to_owned()),
-        ..FeatureLinks::default()
-    };
-    links.comparisons.insert(alias.clone(), trace);
+    let mut changed = Default::default();
+    fixture
+        .links
+        .project_changed(&fixture.git, &fixture.oid, &mut changed)
+        .unwrap();
     assert_eq!(
-        links
-            .read_comparison_source(root, &alias)
+        fixture
+            .links
+            .read_comparison_source(&fixture.root, &fixture.alias)
             .unwrap()
             .as_deref(),
-        Some("Feature: First\n")
+        Some("Feature: Before\n")
     );
 
-    fs::remove_file(&alias).unwrap();
-    symlink("second.feature", &alias).unwrap();
-    let error = links.read_comparison_source(root, &alias).unwrap_err();
-    assert!(error.to_string().contains("changed after discovery"));
+    fs::remove_file(&fixture.alias).unwrap();
+    symlink("second.data", &fixture.alias).unwrap();
+    let error = fixture
+        .links
+        .read_comparison_source(&fixture.root, &fixture.alias)
+        .unwrap_err();
+    assert!(error.to_string().contains("changed after projection"));
 
-    fs::remove_file(&alias).unwrap();
-    symlink("first.feature", &alias).unwrap();
-    fs::remove_file(&first).unwrap();
-    fs::write(&first, "Feature: Replacement\n").unwrap();
-    let error = links.read_comparison_source(root, &alias).unwrap_err();
+    fs::remove_file(&fixture.alias).unwrap();
+    symlink("target.data", &fixture.alias).unwrap();
+    fs::remove_file(first).unwrap();
+    fs::write(first, "Feature: Replacement\n").unwrap();
+    let error = fixture
+        .links
+        .read_comparison_source(&fixture.root, &fixture.alias)
+        .unwrap_err();
     assert!(error.to_string().contains("changed after discovery"));
 }
 

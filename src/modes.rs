@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+mod comparison_snapshot;
 mod git_config;
 mod git_metadata;
 mod git_process;
@@ -16,6 +18,8 @@ mod index_links;
 mod listing;
 mod reference;
 
+#[cfg(target_os = "linux")]
+pub(crate) use comparison_snapshot::SnapshotKind;
 use git_config::read_worktree_configuration;
 use git_process::{path_from_git_bytes, read_git_process};
 pub(crate) use git_view::feature_repository_root;

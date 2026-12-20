@@ -56,6 +56,7 @@ fn fixture() -> tempfile::TempDir {
 fn change(root: &Path, kind: &str) {
     match kind {
         "target" | "staged-target" => change_target(root, kind == "staged-target"),
+        "mode" | "mode-untracked" => change_mode(root, kind == "mode"),
         "middle" | "alias" | "materialized" | "placeholder" | "outside" => {
             change_alias(root, kind);
         }
@@ -69,6 +70,15 @@ fn change(root: &Path, kind: &str) {
         "unchanged" => (),
         _ => panic!("unknown fixture change: {kind}"),
     }
+}
+
+/// Changes the target's executable bit under Git's selected file-mode policy.
+fn change_mode(root: &Path, tracked: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    if !tracked {
+        git(root, &["config", "core.filemode", "false"]);
+    }
+    fs::set_permissions(root.join("target.data"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// Changes the terminal content and optionally stages the same Git record.
@@ -182,6 +192,8 @@ fn actual_chain_outcomes(denied_is_testable: bool) -> Vec<(&'static str, Outcome
     [
         "target",
         "staged-target",
+        "mode",
+        "mode-untracked",
         "middle",
         "alias",
         "materialized",
@@ -209,6 +221,8 @@ fn changed_feature_link_chain_projects_only_related_findings() {
     let expected: Vec<_> = [
         ("target", true),
         ("staged-target", true),
+        ("mode", true),
+        ("mode-untracked", false),
         ("middle", true),
         ("alias", true),
         ("materialized", true),
@@ -238,6 +252,114 @@ fn changed_feature_link_chain_projects_only_related_findings() {
     })
     .collect();
     assert_eq!(actual, expected);
+}
+
+/// Makes Git see the base input and restores the changed input before extraction.
+fn compare_during_reversible_edit(kind: &str) -> std::process::Output {
+    let directory = fixture();
+    let root = directory.path();
+    change(root, kind);
+    let shim = tempfile::tempdir().unwrap();
+    let script = shim.path().join("git");
+    fs::write(
+        &script,
+        "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = diff ]; then\n    if [ \"$FIXTURE_SWAP_KIND\" = target ]; then\n      cp \"$FIXTURE_BASE_FILE\" \"$FIXTURE_TARGET\"\n    elif [ \"$FIXTURE_SWAP_KIND\" = mode ]; then\n      chmod 0644 \"$FIXTURE_TARGET\"\n    else\n      ln -sfn target.data \"$FIXTURE_TARGET\"\n    fi\n    PATH=\"$FIXTURE_GIT_PATH\" git \"$@\"\n    result=$?\n    if [ \"$FIXTURE_SWAP_KIND\" = target ]; then\n      cp \"$FIXTURE_CHANGED_FILE\" \"$FIXTURE_TARGET\"\n    elif [ \"$FIXTURE_SWAP_KIND\" = mode ]; then\n      chmod 0755 \"$FIXTURE_TARGET\"\n    else\n      ln -sfn alternate.data \"$FIXTURE_TARGET\"\n    fi\n    exit \"$result\"\n  fi\ndone\nPATH=\"$FIXTURE_GIT_PATH\" exec git \"$@\"\n",
+    )
+    .unwrap();
+    fs::write(shim.path().join("base"), FEATURE).unwrap();
+    fs::write(shim.path().join("changed"), format!("{FEATURE}# changed\n")).unwrap();
+    git_shim_command(shim.path(), &script, root)
+        .env("FIXTURE_SWAP_KIND", kind)
+        .env(
+            "FIXTURE_TARGET",
+            root.join(if matches!(kind, "target" | "mode") {
+                "target.data"
+            } else {
+                "middle"
+            }),
+        )
+        .env("FIXTURE_BASE_FILE", shim.path().join("base"))
+        .env("FIXTURE_CHANGED_FILE", shim.path().join("changed"))
+        .output()
+        .unwrap()
+}
+
+/// Runs changed-mode CLI controls with an isolated Git shim on the executable path.
+fn git_shim_command(shim: &Path, script: &Path, root: &Path) -> Command {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+    let original_path = std::env::var_os("PATH").unwrap();
+    let mut path = shim.as_os_str().to_os_string();
+    path.push(":");
+    path.push(&original_path);
+    let mut command = Command::cargo_bin("cuke-dedup").unwrap();
+    command
+        .arg(root)
+        .args(["--changed-since", "HEAD", "--reporters", "jsonl"])
+        .env("PATH", path)
+        .env("FIXTURE_GIT_PATH", original_path);
+    command
+}
+
+/// A reversible source or link edit during Git's query cannot yield a complete clean report.
+#[test]
+fn reversible_git_query_edits_cannot_hide_linked_feature_findings() {
+    for kind in ["middle", "target", "mode"] {
+        assert_eq!(compare(kind).aliases, vec!["alias.feature"]);
+        let output = compare_during_reversible_edit(kind);
+        assert!(
+            !output.status.success(),
+            "{kind}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "{kind}: unexpected partial report"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("changed while Git queried"),
+            "{kind}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(compare("unchanged").aliases.is_empty());
+}
+
+/// A force-added ignored target stays changed even if it disappears during Git's live query.
+#[test]
+fn ignored_indexed_target_cannot_hide_a_linked_finding() {
+    let directory = fixture();
+    let root = directory.path();
+    fs::write(root.join(".gitignore"), "ignored.data\n").unwrap();
+    fs::remove_file(root.join("middle")).unwrap();
+    symlink("ignored.data", root.join("middle")).unwrap();
+    git(root, &["add", ".gitignore", "middle"]);
+    git(root, &["commit", "-qm", "base with an unresolved link"]);
+    fs::write(root.join("ignored.data"), FEATURE).unwrap();
+    git(root, &["add", "-f", "ignored.data"]);
+    let mut positive = Command::cargo_bin("cuke-dedup").unwrap();
+    let positive = positive
+        .arg(root)
+        .args(["--changed-since", "HEAD", "--reporters", "jsonl"])
+        .output()
+        .unwrap();
+    assert_eq!(outcome(positive).aliases, vec!["alias.feature"]);
+
+    let shim = tempfile::tempdir().unwrap();
+    let script = shim.path().join("git");
+    fs::write(&script, "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = diff ]; then\n    mv \"$FIXTURE_TARGET\" \"$FIXTURE_HOLD\"\n    PATH=\"$FIXTURE_GIT_PATH\" git \"$@\"\n    result=$?\n    mv \"$FIXTURE_HOLD\" \"$FIXTURE_TARGET\"\n    exit \"$result\"\n  fi\ndone\nPATH=\"$FIXTURE_GIT_PATH\" exec git \"$@\"\n").unwrap();
+    let output = git_shim_command(shim.path(), &script, root)
+        .env("FIXTURE_TARGET", root.join("ignored.data"))
+        .env("FIXTURE_HOLD", shim.path().join("hold"))
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("changed while Git queried"));
 }
 
 /// A chain beyond the Git hop allowance reports the cause and emits no partial findings.

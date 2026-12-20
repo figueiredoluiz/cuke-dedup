@@ -4,12 +4,12 @@ use super::{FeatureLinks, LinkOmission};
 use crate::config::Config;
 use crate::contained_read::input::{InputRoots, OutsideRoots};
 use crate::discovery::{admit_source_bytes, DiscoveryBudget, FeatureFile, ENTRIES};
-use crate::modes::{ChangedGit, IndexLinks};
+use crate::modes::{ChangedGit, IndexLinks, SnapshotKind};
 use crate::resource_limits::{
     read_file_utf8, MAX_CHANGED_PATH_BYTES, MAX_DISCOVERY_SOURCE_BYTES, MAX_PROJECT_INPUT_BYTES,
 };
 use anyhow::{ensure, Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io;
@@ -27,13 +27,34 @@ struct ComparedInput {
     directory: bool,
 }
 
+/// One native link's captured target text, independent of later worktree writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinkSnapshot {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+/// Source state and link bytes used by extraction and checked against the pinned base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FeatureSnapshot {
+    source: SourceSnapshot,
+    links: Vec<LinkSnapshot>,
+}
+
+/// Terminal text and Git-visible executable state captured from the opened file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceSnapshot {
+    text: String,
+    executable: bool,
+}
+
 /// The complete opened route and terminal identity used to read the selected feature.
 #[derive(Debug, Clone)]
 pub(super) struct FeatureTrace {
     inputs: Vec<ComparedInput>,
     identity: (u64, u64),
     _pin: Arc<File>,
-    snapshot: Arc<OnceLock<String>>,
+    snapshot: Arc<OnceLock<FeatureSnapshot>>,
 }
 
 impl PartialEq for FeatureTrace {
@@ -113,6 +134,7 @@ impl FeatureLinks {
             })
             .collect();
         let changed_inputs = git.changed_selected_at(oid, &inputs)?;
+        self.ensure_unchanged_inputs_match_base(git, oid, &changed_inputs, 4096)?;
         let aliases = self
             .comparisons
             .iter()
@@ -127,19 +149,78 @@ impl FeatureLinks {
         Ok(())
     }
 
+    /// Rejects a live Git miss when captured leaf content or mode differs from the pinned base.
+    fn ensure_unchanged_inputs_match_base(
+        &self,
+        git: &ChangedGit,
+        oid: &str,
+        changed_inputs: &BTreeSet<PathBuf>,
+        max_probes: usize,
+    ) -> Result<()> {
+        let mut probes = 0usize;
+        for (path, (bytes, kind)) in self.captured_leaves()? {
+            if changed_inputs.contains(path) {
+                continue;
+            }
+            probes += 1;
+            ensure!(
+                probes <= max_probes,
+                "feature snapshot checks exceed the Git probe limit"
+            );
+            ensure!(
+                !git.snapshot_differs_from_base(oid, path, bytes, kind)?,
+                "feature input {} changed while Git queried",
+                path.display()
+            );
+        }
+        Ok(())
+    }
+
+    /// Coalesces shared route entries and rejects inconsistent captures of one path.
+    fn captured_leaves(&self) -> Result<BTreeMap<&Path, (&[u8], SnapshotKind)>> {
+        let mut leaves = BTreeMap::new();
+        for trace in self.comparisons.values() {
+            let snapshot = trace
+                .snapshot
+                .get()
+                .context("feature source was not captured")?;
+            for link in &snapshot.links {
+                insert_snapshot_leaf(&mut leaves, &link.path, &link.bytes, SnapshotKind::Link)?;
+            }
+            let terminal = &trace
+                .inputs
+                .last()
+                .context("feature route has no terminal")?
+                .path;
+            insert_snapshot_leaf(
+                &mut leaves,
+                terminal,
+                snapshot.source.text.as_bytes(),
+                SnapshotKind::File {
+                    executable: snapshot.source.executable,
+                },
+            )?;
+        }
+        Ok(leaves)
+    }
+
     /// Captures exact bytes before querying Git, under the existing aggregate source allowance.
     fn snapshot_sources(&self, root: &Path, limit: usize) -> Result<()> {
         let mut bytes = 0usize;
         for (path, trace) in &self.comparisons {
+            let links = capture_links(trace)?;
             let source = self.open_comparison_source(root, path, trace)?;
-            bytes = bytes.saturating_add(source.len());
+            let after = capture_links(trace)?;
+            ensure_link_snapshots_match(&links, &after)?;
+            bytes = bytes.saturating_add(source.text.len());
             ensure!(
                 bytes <= limit,
                 "selected feature source snapshots exceed the byte limit"
             );
-            let snapshot = trace.snapshot.get_or_init(|| source.clone());
+            let candidate = FeatureSnapshot { source, links };
+            let snapshot = trace.snapshot.get_or_init(|| candidate.clone());
             ensure!(
-                source == *snapshot,
+                candidate == *snapshot,
                 "feature symlink {} changed after projection",
                 path.display()
             );
@@ -160,22 +241,28 @@ impl FeatureLinks {
             .snapshot
             .get()
             .context("feature source was not captured before Git projection")?;
-        let source = self.open_comparison_source(root, path, trace)?;
+        let links = capture_links(trace).context("feature link changed after projection")?;
         ensure!(
-            source == *snapshot,
+            snapshot.links == links,
+            "feature link changed after projection"
+        );
+        let source = self.open_comparison_source(root, path, trace)?;
+        let links = capture_links(trace).context("feature link changed after projection")?;
+        ensure!(
+            source == snapshot.source && snapshot.links == links,
             "feature symlink {} changed after projection",
             path.display()
         );
-        Ok(Some(source))
+        Ok(Some(source.text))
     }
 
-    /// Reads the current bytes through the original contained route and terminal identity.
+    /// Reads current text and executable state through the original contained route and identity.
     fn open_comparison_source(
         &self,
         root: &Path,
         path: &Path,
         trace: &FeatureTrace,
-    ) -> Result<String> {
+    ) -> Result<SourceSnapshot> {
         let mut expected = trace.inputs.iter();
         let changed = || format!("feature symlink {} changed after discovery", path.display());
         let file = InputRoots::new(self.read_root(root), &[])
@@ -198,8 +285,63 @@ impl FeatureLinks {
             "{}",
             changed()
         );
-        read_file_utf8(file, path, "feature file", MAX_PROJECT_INPUT_BYTES)
+        let executable = metadata.mode() & 0o111 != 0;
+        let text = read_file_utf8(file, path, "feature file", MAX_PROJECT_INPUT_BYTES)?;
+        Ok(SourceSnapshot { text, executable })
     }
+}
+
+/// Requires one link chain to retain the same native target text around a source read.
+fn ensure_link_snapshots_match(before: &[LinkSnapshot], after: &[LinkSnapshot]) -> Result<()> {
+    ensure!(
+        before == after,
+        "feature link changed while capturing source"
+    );
+    Ok(())
+}
+
+/// Keeps one path's captured bytes consistent when several selected aliases share it.
+fn insert_snapshot_leaf<'a>(
+    leaves: &mut BTreeMap<&'a Path, (&'a [u8], SnapshotKind)>,
+    path: &'a Path,
+    bytes: &'a [u8],
+    kind: SnapshotKind,
+) -> Result<()> {
+    if let Some(previous) = leaves.insert(path, (bytes, kind)) {
+        ensure!(
+            previous == (bytes, kind),
+            "shared feature input changed while capturing source"
+        );
+    }
+    Ok(())
+}
+
+/// Captures the target text of each opened link without following that path.
+fn capture_links(trace: &FeatureTrace) -> Result<Vec<LinkSnapshot>> {
+    let mut links = Vec::new();
+    for input in trace
+        .inputs
+        .iter()
+        .take(trace.inputs.len().saturating_sub(1))
+    {
+        if input.directory {
+            continue;
+        }
+        ensure!(
+            input.path.symlink_metadata()?.file_type().is_symlink(),
+            "feature link changed while capturing source"
+        );
+        links.push(LinkSnapshot {
+            path: input.path.clone(),
+            bytes: input
+                .path
+                .read_link()?
+                .as_os_str()
+                .as_encoded_bytes()
+                .to_vec(),
+        });
+    }
+    Ok(links)
 }
 
 /// Resolves the complete native route while bounding retained Git names.

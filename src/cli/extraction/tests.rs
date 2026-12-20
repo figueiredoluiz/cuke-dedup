@@ -192,7 +192,7 @@ fn assert_comparison_failure(config: &Config, files: &discovery::DiscoveredFiles
         Ok(_) => panic!("changed comparison chain must abort extraction"),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("changed after discovery"));
+    assert!(error.to_string().contains("changed after projection"));
     assert!(diagnostics.errors.is_empty());
 }
 
