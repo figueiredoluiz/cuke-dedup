@@ -8874,6 +8874,13 @@
     "src/reporters/sarif/tests.rs": {
       "tests": [
         {
+          "name": "sarif_cli_metadata_preserves_censuses_and_results",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Adapter-independent SARIF CLI metadata preserves corpus and analysis censuses, execution status and selected results.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "sarif_result_levels_preserve_active_filtering",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
