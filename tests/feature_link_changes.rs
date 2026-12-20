@@ -56,7 +56,9 @@ fn fixture() -> tempfile::TempDir {
 fn change(root: &Path, kind: &str) {
     match kind {
         "target" | "staged-target" => change_target(root, kind == "staged-target"),
-        "mode" | "mode-untracked" => change_mode(root, kind == "mode"),
+        "mode" | "mode-untracked" | "mode-owner" | "mode-group" | "mode-other" | "mode-both" => {
+            change_mode(root, kind);
+        }
         "middle" | "alias" | "materialized" | "placeholder" | "outside" => {
             change_alias(root, kind);
         }
@@ -73,12 +75,21 @@ fn change(root: &Path, kind: &str) {
 }
 
 /// Changes the target's executable bit under Git's selected file-mode policy.
-fn change_mode(root: &Path, tracked: bool) {
+fn change_mode(root: &Path, kind: &str) {
     use std::os::unix::fs::PermissionsExt;
+    let (tracked, mode) = match kind {
+        "mode" => (true, 0o755),
+        "mode-untracked" => (false, 0o755),
+        "mode-owner" => (true, 0o744),
+        "mode-group" => (true, 0o654),
+        "mode-other" => (true, 0o645),
+        "mode-both" => (true, 0o655),
+        _ => panic!("unknown mode change: {kind}"),
+    };
     if !tracked {
         git(root, &["config", "core.filemode", "false"]);
     }
-    fs::set_permissions(root.join("target.data"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(root.join("target.data"), fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// Changes the terminal content and optionally stages the same Git record.
@@ -194,6 +205,10 @@ fn actual_chain_outcomes(denied_is_testable: bool) -> Vec<(&'static str, Outcome
         "staged-target",
         "mode",
         "mode-untracked",
+        "mode-owner",
+        "mode-group",
+        "mode-other",
+        "mode-both",
         "middle",
         "alias",
         "materialized",
@@ -223,6 +238,10 @@ fn changed_feature_link_chain_projects_only_related_findings() {
         ("staged-target", true),
         ("mode", true),
         ("mode-untracked", false),
+        ("mode-owner", true),
+        ("mode-group", false),
+        ("mode-other", false),
+        ("mode-both", false),
         ("middle", true),
         ("alias", true),
         ("materialized", true),

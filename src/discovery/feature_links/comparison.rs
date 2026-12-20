@@ -285,7 +285,7 @@ impl FeatureLinks {
             "{}",
             changed()
         );
-        let executable = metadata.mode() & 0o111 != 0;
+        let executable = metadata.mode() & 0o100 != 0;
         let text = read_file_utf8(file, path, "feature file", MAX_PROJECT_INPUT_BYTES)?;
         Ok(SourceSnapshot { text, executable })
     }
