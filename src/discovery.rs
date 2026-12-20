@@ -211,6 +211,11 @@ fn select_feature_suites(
         false
     };
     if !links_resolved {
+        #[cfg(target_os = "linux")]
+        {
+            // Only a rejected or absent mixed candidate reaches this single-suite path.
+            files.feature_links.allow_comparison = true;
+        }
         let mut omitted = Vec::new();
         files.resolve_feature_links(config, budget, |path| omitted.push(path))?;
         select_conventional_suite(config, budget, files, &omitted)?;

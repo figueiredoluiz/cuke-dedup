@@ -2,18 +2,20 @@ use super::{
     discovery, gherkin, join_names, source_adapter, BTreeSet, Config, Context, Diagnostics,
     ExtractedCorpus, ExtractionDiagnosticLevel, PathBuf, Result,
 };
+use crate::model::SourceLocation;
+use std::cmp::Ordering;
 
 #[cfg(test)]
 mod tests;
 
 /// Extracts definitions, then feature steps, into a corpus.
-pub(super) fn extract_corpus(
+pub(super) fn extract_corpus_checked(
     config: &Config,
     files: &discovery::DiscoveredFiles,
     changed_files: &Option<BTreeSet<PathBuf>>,
     diagnostics: &mut Diagnostics,
     feature_budget: &mut gherkin::FeatureStepBudget,
-) -> ExtractedCorpus {
+) -> Result<ExtractedCorpus> {
     let mut corpus = ExtractedCorpus {
         parameter_types: Vec::new(),
         indirect_usage: source_adapter::IndirectStepUsage::default(),
@@ -33,8 +35,20 @@ pub(super) fn extract_corpus(
         incomplete: files.feature_links.incomplete(),
     };
     extract_definitions(config, files, changed_files, diagnostics, &mut corpus);
-    extract_feature_steps(config, files, diagnostics, &mut corpus, feature_budget);
-    corpus
+    extract_feature_steps(config, files, diagnostics, &mut corpus, feature_budget)?;
+    Ok(corpus)
+}
+
+/// Existing extraction controls use a stable route, so any comparison error is a test failure.
+#[cfg(test)]
+pub(super) fn extract_corpus(
+    config: &Config,
+    files: &discovery::DiscoveredFiles,
+    changed_files: &Option<BTreeSet<PathBuf>>,
+    diagnostics: &mut Diagnostics,
+    feature_budget: &mut gherkin::FeatureStepBudget,
+) -> ExtractedCorpus {
+    extract_corpus_checked(config, files, changed_files, diagnostics, feature_budget).unwrap()
 }
 
 /// The adapter of a discovered source: discovery selects only languages an adapter of `config`
@@ -78,13 +92,9 @@ fn extract_definitions(
     }
     let finalization = extraction_session.finalize(&files.definitions, &mut corpus.definitions);
     collect_finalization(finalization, corpus, diagnostics);
-    corpus.definitions.sort_by(|left, right| {
-        left.location
-            .path
-            .cmp(&right.location.path)
-            .then(left.location.line.cmp(&right.location.line))
-            .then(left.location.column.cmp(&right.location.column))
-    });
+    corpus
+        .definitions
+        .sort_by(|left, right| compare_locations(&left.location, &right.location));
     report_excluded_sources(config, &corpus.excluded_sources, diagnostics);
     report_empty_definitions(config, files, corpus, diagnostics);
 }
@@ -405,18 +415,18 @@ fn diagnostic_route(
     }
 }
 
-/// Parses each feature file; a parse failure is an error and marks the corpus incomplete, as does
-/// a Gherkin Markdown file with no steps (a warning). Unparsed files add an error under
-/// `require_features`, else a warning when definitions exist. Steps are sorted by location.
+/// Parses each feature file; a parse failure marks the corpus incomplete, while a changed
+/// comparison chain aborts extraction before a partial report. Steps are sorted by location.
 fn extract_feature_steps(
     config: &Config,
     files: &discovery::DiscoveredFiles,
     diagnostics: &mut Diagnostics,
     corpus: &mut ExtractedCorpus,
     budget: &mut gherkin::FeatureStepBudget,
-) {
+) -> Result<()> {
     for file in &files.features {
-        let steps = parse_feature_steps(config, files, file, budget);
+        let comparison_source = comparison_feature_source(config, files, file)?;
+        let steps = parse_feature_steps(config, files, file, budget, comparison_source.as_deref());
         match steps {
             Ok(extracted) => {
                 corpus.parsed_feature_files += 1;
@@ -446,13 +456,35 @@ fn extract_feature_steps(
         }
     }
     report_unparsed_feature_files(config, files, corpus, diagnostics);
-    corpus.feature_steps.sort_by(|left, right| {
-        left.location
-            .path
-            .cmp(&right.location.path)
-            .then(left.location.line.cmp(&right.location.line))
-            .then(left.location.column.cmp(&right.location.column))
-    });
+    corpus
+        .feature_steps
+        .sort_by(|left, right| compare_locations(&left.location, &right.location));
+    Ok(())
+}
+
+/// Treats a failed post-discovery comparison read as fatal on the live Linux path.
+fn comparison_feature_source(
+    config: &Config,
+    files: &discovery::DiscoveredFiles,
+    file: &discovery::FeatureFile,
+) -> Result<Option<String>> {
+    #[cfg(target_os = "linux")]
+    if file.symlink {
+        return files
+            .feature_links
+            .read_comparison_source(&config.root, &file.path);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (config, files, file);
+    Ok(None)
+}
+
+/// Keeps definition and feature-step locations in the same stable report order.
+fn compare_locations(left: &SourceLocation, right: &SourceLocation) -> Ordering {
+    left.path
+        .cmp(&right.path)
+        .then(left.line.cmp(&right.line))
+        .then(left.column.cmp(&right.column))
 }
 
 /// Reads a native or contained linked feature and extracts its steps under the shared budget.
@@ -461,22 +493,31 @@ fn parse_feature_steps(
     files: &discovery::DiscoveredFiles,
     file: &discovery::FeatureFile,
     budget: &mut gherkin::FeatureStepBudget,
+    comparison_source: Option<&str>,
 ) -> Result<Vec<crate::model::FeatureStep>> {
-    if file.symlink {
-        use crate::contained_read::{Contained, LINK_REMEDY};
-        let root = files.feature_links.read_root(&config.root);
-        Contained::new(root, LINK_REMEDY)
-            .read_utf8(
-                &file.path,
-                "feature file",
-                crate::resource_limits::MAX_PROJECT_INPUT_BYTES,
-            )
-            .and_then(|source| {
-                gherkin::extract_with_budget(&source, &file.path, file.format, budget)
-            })
+    if let Some(source) = comparison_source {
+        gherkin::extract_with_budget(source, &file.path, file.format, budget)
+    } else if file.symlink {
+        read_feature_link_source(config, files, &file.path).and_then(|source| {
+            gherkin::extract_with_budget(&source, &file.path, file.format, budget)
+        })
     } else {
         gherkin::extract_file_with_budget(&file.path, file.format, budget)
     }
+}
+
+/// Reads an admitted link under the ordinary contained-input policy.
+fn read_feature_link_source(
+    config: &Config,
+    files: &discovery::DiscoveredFiles,
+    path: &std::path::Path,
+) -> Result<String> {
+    use crate::contained_read::{Contained, LINK_REMEDY};
+    Contained::new(files.feature_links.read_root(&config.root), LINK_REMEDY).read_utf8(
+        path,
+        "feature file",
+        crate::resource_limits::MAX_PROJECT_INPUT_BYTES,
+    )
 }
 
 /// Reports discovered features that could not be parsed under the required-input policy.

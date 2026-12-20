@@ -1,5 +1,7 @@
 //! Resolves selected roots and links using a stack of verified directory handles.
 
+#[cfg(target_os = "linux")]
+use super::available;
 use super::{
     platform, prepend_components, Access, Entry, InputRoots, LinkLimitExceeded, OutsideRoots,
     RootMatch, NOT_REGULAR,
@@ -14,6 +16,17 @@ use std::path::Component;
 use std::path::{Path, PathBuf};
 
 impl InputRoots<'_> {
+    /// Opens a Linux feature through the checkout and observes entries opened by that walk.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn feature_input(
+        self,
+        path: &Path,
+        observe: impl FnMut(&Path, &OsStr, bool) -> Result<()>,
+    ) -> Result<Option<File>> {
+        let entry = available(self.walk_observing(path, Access::Git, observe))?;
+        Ok(entry.map(|(file, _)| file))
+    }
+
     /// Opens one selected input through directory handles and returns its resolved spelling.
     pub(super) fn walk(self, source: &Path, access: Access) -> Result<Option<(File, PathBuf)>> {
         self.walk_observing(source, access, |_, _, _| Ok(()))

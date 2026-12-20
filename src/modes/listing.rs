@@ -16,6 +16,7 @@ mod tests;
 
 const LITERAL_PATHSPEC: &str = ":(literal)";
 const ROOT_GIT_ENTRY: &str = ":(top,literal).git";
+const LITERAL_COMMAND_BYTES: usize = 10 * 1024 - ROOT_GIT_ENTRY.len() - 1;
 
 /// Returns tracked changes since `base` plus untracked files beneath `root`.
 pub fn git_changed_files(root: &Path, base: &str) -> Result<BTreeSet<PathBuf>> {
@@ -32,6 +33,121 @@ impl ChangedGit {
             MAX_CHANGED_PATH_RECORDS,
             MAX_CHANGED_PATH_BYTES,
         )
+    }
+
+    /// Pins the comparison revision before discovery or additional literal queries.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn comparison_base(&self, root: &Path, base: &str) -> Result<String> {
+        self.ensure_trackable(root)?;
+        resolve_commit(self.metadata_command(root), base)
+    }
+
+    /// Lists the initial scope against an already resolved revision.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn changed_files_at(&self, root: &Path, oid: &str) -> Result<BTreeSet<PathBuf>> {
+        self.ensure_trackable(root)?;
+        list_changed_files_at(
+            self,
+            root,
+            oid,
+            oid,
+            None,
+            &mut ChangedPathBudget {
+                records: MAX_CHANGED_PATH_RECORDS,
+                bytes: MAX_CHANGED_PATH_BYTES,
+            },
+        )
+    }
+
+    /// Queries observed leaf entries under one result allowance and bounded command batches.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn changed_selected_at(
+        &self,
+        oid: &str,
+        inputs: &BTreeSet<PathBuf>,
+    ) -> Result<BTreeSet<PathBuf>> {
+        self.changed_selected_with_limits(oid, inputs, LITERAL_COMMAND_BYTES, 128)
+    }
+
+    /// Runs the same bounded query with explicit allowances for boundary regressions.
+    #[cfg(target_os = "linux")]
+    fn changed_selected_with_limits(
+        &self,
+        oid: &str,
+        inputs: &BTreeSet<PathBuf>,
+        command_bytes: usize,
+        max_batches: usize,
+    ) -> Result<BTreeSet<PathBuf>> {
+        let mut budget = ChangedPathBudget {
+            records: MAX_CHANGED_PATH_RECORDS,
+            bytes: MAX_CHANGED_PATH_BYTES,
+        };
+        let mut batch = BTreeSet::new();
+        let mut batch_bytes = 0usize;
+        let mut batches = 0usize;
+        let mut changed = BTreeSet::new();
+        for input in inputs {
+            let relative = input
+                .strip_prefix(&self.repository)
+                .context("feature link input is outside its Git checkout")?;
+            let bytes = LITERAL_PATHSPEC.len() + relative.as_os_str().len() + 1;
+            ensure!(
+                bytes <= command_bytes,
+                "literal Git path exceeds the command byte limit"
+            );
+            if batch_bytes + bytes > command_bytes {
+                self.append_selected_batch(
+                    oid,
+                    &mut batch,
+                    &mut batches,
+                    &mut budget,
+                    &mut changed,
+                    max_batches,
+                )?;
+                batch_bytes = 0;
+            }
+            batch.insert(relative.to_owned());
+            batch_bytes += bytes;
+        }
+        if !batch.is_empty() {
+            self.append_selected_batch(
+                oid,
+                &mut batch,
+                &mut batches,
+                &mut budget,
+                &mut changed,
+                max_batches,
+            )?;
+        }
+        Ok(changed)
+    }
+
+    /// Adds one complete literal batch without exposing a partial selection to callers.
+    #[cfg(target_os = "linux")]
+    fn append_selected_batch(
+        &self,
+        oid: &str,
+        batch: &mut BTreeSet<PathBuf>,
+        batches: &mut usize,
+        budget: &mut ChangedPathBudget,
+        changed: &mut BTreeSet<PathBuf>,
+        max_batches: usize,
+    ) -> Result<()> {
+        *batches += 1;
+        ensure!(
+            *batches <= max_batches,
+            "feature link Git queries exceed the command limit"
+        );
+        changed.extend(list_changed_files_at(
+            self,
+            &self.repository,
+            oid,
+            oid,
+            Some(batch),
+            budget,
+        )?);
+        batch.clear();
+        Ok(())
     }
 }
 
@@ -63,13 +179,25 @@ fn list_changed_files(
     if selection.is_some_and(BTreeSet::is_empty) {
         return Ok(BTreeSet::new());
     }
+    git.ensure_trackable(root)?;
+    let oid = resolve_commit(git.metadata_command(root), base)?;
+    list_changed_files_at(git, root, &oid, base, selection, budget)
+}
+
+/// Uses the bounded Git listing with a revision fixed before discovery.
+fn list_changed_files_at(
+    git: &ChangedGit,
+    root: &Path,
+    oid: &str,
+    base: &str,
+    selection: Option<&BTreeSet<PathBuf>>,
+    budget: &mut ChangedPathBudget,
+) -> Result<BTreeSet<PathBuf>> {
     let arguments = selection
         .map(literal_arguments)
         .transpose()?
         .unwrap_or_default();
-    git.ensure_trackable(root)?;
-    let oid = resolve_commit(git.metadata_command(root), base)?;
-    collect_changed_paths(&oid, base, |args, failure| {
+    collect_changed_paths(oid, base, |args, failure| {
         list_selected_paths(git, root, selection, &arguments, budget, args, failure)
     })
 }
@@ -126,7 +254,7 @@ fn list_selected_paths(
 
 /// Preserves native name bytes and leaves headroom for Windows argument quoting.
 fn literal_arguments(selection: &BTreeSet<PathBuf>) -> Result<Vec<OsString>> {
-    let mut remaining = 10_usize * 1024 - ROOT_GIT_ENTRY.len() - 1;
+    let mut remaining = LITERAL_COMMAND_BYTES;
     let mut arguments = Vec::new();
     for path in selection {
         remaining = remaining

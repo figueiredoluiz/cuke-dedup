@@ -1804,6 +1804,66 @@
         }
       ]
     },
+    "src/discovery/feature_links/comparison/tests.rs": {
+      "tests": [
+        {
+          "name": "comparison_projection_and_source_observe_the_same_bytes",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A linked feature changed before projection is selected, while an in-place edit after projection aborts extraction even with the same file identity.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "comparison_read_requires_the_discovered_chain",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An opened native feature source is used only while its link chain still matches discovery; retargeting is refused.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "comparison_chain_bytes_are_charged_before_admission",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Native feature-link route bytes are bounded per chain and across admitted aliases before extraction.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "comparison_source_snapshots_obey_aggregate_limit",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Exact linked-feature snapshots reject aggregate byte-limit overflow and permit an in-limit source read.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "comparison_snapshot_probes_fail_at_the_bound",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Pinned Git source probes succeed at the exact allowance and reject the first over-limit input without publishing a partial alias set.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "comparison_capture_rejects_conflicting_observations",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Changed native link text, an inconsistent opened route and a materialized link fail before alias projection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "comparison_shared_leaf_rejects_conflicting_snapshots",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Two selected aliases sharing a leaf cannot use conflicting captured source bytes or kinds.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "comparison_open_resource_errors_are_fatal",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Native comparison aborts on descriptor exhaustion while a missing route remains an incomplete omission.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/discovery/feature_links/tests.rs": {
       "tests": [
         {
@@ -1873,6 +1933,13 @@
     },
     "src/cli/extraction/tests.rs": {
       "tests": [
+        {
+          "name": "changed_comparison_chain_stops_before_partial_extraction",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A comparison feature chain changed after discovery aborts extraction instead of permitting a partial report.",
+          "behaviorClass": "shared-engine-invariant"
+        },
         {
           "name": "preparation_failure_stops_extraction_and_keeps_corpus_incomplete",
           "requiredStatus": "rust-evidence",
@@ -3290,6 +3357,38 @@
         }
       ]
     },
+    "src/modes/comparison_snapshot/tests.rs": {
+      "tests": [
+        {
+          "name": "snapshot_blob_checks_use_pinned_base_and_path_filters",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git's immutable base and path filters keep CRLF-equivalent source bytes and native link text distinct from changed, ignored and untracked inputs.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "snapshot_mode_policy_rejects_failed_git_replies",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A missing or malformed private Git file-mode reply cannot certify a captured executable state.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "snapshot_ignore_policy_rejects_failed_git_replies",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A failed or ambiguous ignore reply cannot mark an untracked comparison source unchanged.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "snapshot_rejects_malformed_git_object_replies",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Pinned Git object queries reject wrong paths, malformed object identifiers and oversized output.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/modes/index_links/tests.rs": {
       "tests": [
         {
@@ -3410,6 +3509,13 @@
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
           "rationale": "All adapters share the Git command argument and relative path limits.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "changed_leaf_queries_share_bounded_literal_batches",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Selected Git leaves share bounded literal query batches and refuse insufficient command allowances.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -6349,7 +6455,11 @@
           "requiredStatus": "partial",
           "rationale": "The CLI test checks standalone routing and Ruby duplicate matchers with usable and omitted features. Completion needs a Ruby evidence target that can run this nested CLI test.",
           "behaviorClass": "shared-engine-invariant"
-        },
+        }
+      ]
+    },
+    "tests/common/feature_links/comparison.rs": {
+      "tests": [
         {
           "name": "feature_symlinks_require_features_in_each_mixed_suite",
           "requiredStatus": "partial",
@@ -6374,7 +6484,11 @@
           "stage": "bounded-io",
           "rationale": "Unreadable content is checked only at input admission.",
           "behaviorClass": "shared-engine-invariant"
-        },
+        }
+      ]
+    },
+    "tests/common/feature_links/index.rs": {
+      "tests": [
         {
           "name": "feature_symlinks_comparison_respects_native_placeholder_spelling",
           "requiredStatus": "engine-invariant",
@@ -6396,6 +6510,16 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "feature_symlinks_verify_promoted_ruby_sources",
+          "requiredStatus": "partial",
+          "rationale": "Completion needs runnable Ruby evidence for admission of conventional and dependency-only sources in this nested CLI test.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "tests/common/feature_links/registration.rs": {
+      "tests": [
+        {
           "name": "inline_registration_calls_report_partial_modules",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: Inline CommonJS calls propagate partial module diagnostics. Semantic residue: none; Ruby has no CommonJS registration loader.",
@@ -6407,11 +6531,40 @@
           "stage": "bounded-io",
           "rationale": "Git link admission applies to indirect registration inputs as well as selected files.",
           "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "tests/feature_link_changes.rs": {
+      "tests": [
+        {
+          "name": "changed_feature_link_chain_projects_only_related_findings",
+          "requiredStatus": "partial",
+          "rationale": "The Linux Git chain projection is shared input behavior, but this CLI fixture proves final JavaScript findings only; Ruby and other native platforms need separate runnable evidence.",
+          "behaviorClass": "shared-engine-invariant"
         },
         {
-          "name": "feature_symlinks_verify_promoted_ruby_sources",
+          "name": "changed_feature_link_uses_repository_scope_for_nested_roots",
           "requiredStatus": "partial",
-          "rationale": "Completion needs runnable Ruby evidence for admission of conventional and dependency-only sources in this nested CLI test.",
+          "rationale": "The nested Git scope is shared input behavior, but this CLI fixture proves final JavaScript findings only; Ruby and other native platforms need separate runnable evidence.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "over_budget_feature_link_fails_before_reporting",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "An exhausted native link hop allowance rejects the CLI input before any partial finding is published.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "reversible_git_query_edits_cannot_hide_linked_feature_findings",
+          "requiredStatus": "partial",
+          "rationale": "The Linux Git comparison fixture proves that reversible source and link edits fail before a complete JavaScript report; other native platforms and Ruby findings require separate runnable evidence.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "ignored_indexed_target_cannot_hide_a_linked_finding",
+          "requiredStatus": "partial",
+          "rationale": "A force-added ignored target remains a changed Git input even if it disappears during a live query; the final JavaScript report must fail closed rather than omit its alias finding.",
           "behaviorClass": "shared-engine-invariant"
         }
       ]

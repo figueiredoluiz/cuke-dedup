@@ -3,9 +3,13 @@ use super::{admit_source_bytes, DiscoveredFiles, DiscoveryBudget, FeatureFile, F
 use crate::config::{canonical_platform_path, Config};
 use crate::contained_read::{Contained, ContainmentRefused, Reason, LINK_REMEDY};
 use anyhow::Result;
+#[cfg(target_os = "linux")]
+use std::collections::BTreeMap;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+mod comparison;
 #[cfg(test)]
 mod tests;
 
@@ -13,7 +17,13 @@ mod tests;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FeatureLinks {
     pub(super) changed_since: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) allow_comparison: bool,
     repository: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    comparisons: BTreeMap<PathBuf, comparison::FeatureTrace>,
+    #[cfg(target_os = "linux")]
+    comparison_bytes: usize,
     omitted_conventional: bool,
     omitted_framework: bool,
     external: Option<(usize, PathBuf)>,
@@ -110,6 +120,10 @@ impl FeatureLinks {
         budget: &DiscoveryBudget,
         feature: &FeatureFile,
     ) -> Result<bool> {
+        #[cfg(target_os = "linux")]
+        if self.changed_since && self.allow_comparison {
+            return self.admit_comparison(config, budget, feature);
+        }
         match self.target(config, &feature.path) {
             FeatureTarget::Regular(metadata) => {
                 admit_source_bytes(budget, Some(metadata))?;

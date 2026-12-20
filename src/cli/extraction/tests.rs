@@ -137,3 +137,95 @@ fn extracted_test_corpus(
     let corpus = extract_corpus(config, files, &None, &mut diagnostics, &mut feature_budget);
     (corpus, diagnostics)
 }
+
+/// A changed native chain must stop extraction before a recoverable partial corpus exists.
+#[cfg(target_os = "linux")]
+#[test]
+fn changed_comparison_chain_stops_before_partial_extraction() {
+    use std::os::unix::fs::symlink;
+    let (directory, git, config, files) = comparison_fixture();
+    let root = directory.path();
+    let alias = root.join("alias.feature");
+    assert!(files.features.iter().any(|file| file.path == alias));
+    let oid = git.comparison_base(root, "HEAD").unwrap();
+    files
+        .feature_links
+        .project_changed(&git, &oid, &mut Default::default())
+        .unwrap();
+    assert!(files
+        .feature_links
+        .read_comparison_source(root, &alias)
+        .unwrap()
+        .is_some());
+
+    let mut positive_diagnostics = Diagnostics::default();
+    let positive = extract_corpus_checked(
+        &config,
+        &files,
+        &None,
+        &mut positive_diagnostics,
+        &mut gherkin::FeatureStepBudget::default(),
+    )
+    .unwrap();
+    assert_eq!(positive.feature_steps.len(), 1);
+    assert!(positive_diagnostics.errors.is_empty());
+
+    std::fs::remove_file(&alias).unwrap();
+    symlink("second.data", &alias).unwrap();
+    assert_comparison_failure(&config, &files);
+    std::fs::remove_file(&alias).unwrap();
+    assert_comparison_failure(&config, &files);
+}
+
+/// Neither retargeting nor removal may become a recoverable feature diagnostic.
+#[cfg(target_os = "linux")]
+fn assert_comparison_failure(config: &Config, files: &discovery::DiscoveredFiles) {
+    let mut diagnostics = Diagnostics::default();
+    let outcome = extract_corpus_checked(
+        config,
+        files,
+        &None,
+        &mut diagnostics,
+        &mut gherkin::FeatureStepBudget::default(),
+    );
+    let error = match outcome {
+        Ok(_) => panic!("changed comparison chain must abort extraction"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("changed after projection"));
+    assert!(diagnostics.errors.is_empty());
+}
+
+/// Builds a native comparison alias with a second valid target for retargeting.
+#[cfg(target_os = "linux")]
+fn comparison_fixture() -> (
+    tempfile::TempDir,
+    crate::modes::ChangedGit,
+    Config,
+    discovery::DiscoveredFiles,
+) {
+    use crate::modes::{ChangedGit, IndexLinks};
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(
+        root.join("first.data"),
+        "Feature: First\n  Scenario: One\n    Given ready\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("second.data"),
+        "Feature: Second\n  Scenario: Two\n    Given ready\n",
+    )
+    .unwrap();
+    symlink("first.data", root.join("alias.feature")).unwrap();
+    crate::tests::fixture_git::run(root, &["init", "-q", "--template="]);
+    crate::tests::fixture_git::commit_all(root);
+    let mut config = Config::load(root, ConfigOverrides::default()).unwrap();
+    let git = ChangedGit::new(root).unwrap();
+    config.index_links = Some(std::sync::Arc::new(IndexLinks::new(&git).unwrap()));
+    let files =
+        discovery::discover_within(&config, &discovery::DiscoveryBudget::default()).unwrap();
+    (directory, git, config, files)
+}

@@ -7,6 +7,13 @@ use std::os::windows::fs::{symlink_dir, symlink_file as file_link};
 
 const READY_FEATURE: &str = "Feature: Good\n  Scenario: One\n    Given ready\n";
 
+#[path = "feature_links/comparison.rs"]
+mod comparison;
+#[path = "feature_links/index.rs"]
+mod index;
+#[path = "feature_links/registration.rs"]
+mod registration;
+
 /// CreateSymbolicLinkW stores the target as supplied. Assemble its native separators before creation.
 fn symlink(
     target: impl AsRef<std::path::Path>,
@@ -53,6 +60,25 @@ fn checked_stderr(output: &std::process::Output, expected: i32) -> String {
 #[test]
 fn feature_symlinks_select_only_feature_file_entries() {
     let Some(dir) = fixture() else { return };
+    let root = selected_feature_fixture(&dir);
+    for (extra, expected) in [(vec![], 3), (vec!["--features", "features/*.feature"], 2)] {
+        let mut args = vec!["--reporters", "jsonl", "--explain-discovery"];
+        args.extend(extra);
+        let output = run_on(&root, &args);
+        let stderr = checked_stderr(&output, 0);
+        let report: Value = summary(&output.stdout);
+        assert_eq!(
+            report["summary"]["featureStepsAnalyzed"], expected,
+            "{stderr}"
+        );
+        assert_eq!(report["corpus"]["incomplete"], false, "{stderr}");
+        assert!(stderr.contains("features/login.feature"), "{stderr}");
+        assert!(!stderr.contains("external feature symlink"), "{stderr}");
+    }
+}
+
+/// Supplies valid chained features alongside excluded and non-feature links.
+fn selected_feature_fixture(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let root = dir.path().join("project");
     write(
         &root,
@@ -92,20 +118,7 @@ fn feature_symlinks_select_only_feature_file_entries() {
         root.join("features/linked-directory"),
     )
     .unwrap();
-    for (extra, expected) in [(vec![], 3), (vec!["--features", "features/*.feature"], 2)] {
-        let mut args = vec!["--reporters", "jsonl", "--explain-discovery"];
-        args.extend(extra);
-        let output = run_on(&root, &args);
-        let stderr = checked_stderr(&output, 0);
-        let report: Value = summary(&output.stdout);
-        assert_eq!(
-            report["summary"]["featureStepsAnalyzed"], expected,
-            "{stderr}"
-        );
-        assert_eq!(report["corpus"]["incomplete"], false, "{stderr}");
-        assert!(stderr.contains("features/login.feature"), "{stderr}");
-        assert!(!stderr.contains("external feature symlink"), "{stderr}");
-    }
+    root
 }
 
 /// Many outside targets produce one actionable diagnostic while ordinary features keep their steps.
@@ -137,28 +150,33 @@ fn feature_symlinks_aggregate_external_links_and_promote_only_on_request() {
                 .unwrap();
             }
         }
-        for (strict, status) in [(false, 0), (true, 2)] {
-            let mut args = vec!["--reporters", "jsonl"];
-            if strict {
-                args.push("--fail-on-external-feature-symlinks");
-            }
-            let output = run_on(&root, &args);
-            let stderr = checked_stderr(&output, status);
-            let lines: Vec<_> = stderr
-                .lines()
-                .filter(|line| line.contains("external feature symlink"))
-                .collect();
-            assert_eq!(lines.len(), 1, "{stderr}");
-            assert_eq!(lines[0].contains("warning:"), !strict, "{stderr}");
-            assert!(
-                lines[0].contains(&format!("skipped {count} external feature symlink"))
-                    && lines[0].contains(example),
-                "{stderr}"
-            );
-            let report: Value = summary(&output.stdout);
-            assert_eq!(report["summary"]["featureStepsAnalyzed"], 1);
-            assert_eq!(report["corpus"]["incomplete"], true);
+        assert_external_link_report(&root, count, example);
+    }
+}
+
+/// Checks the same bounded omission under permissive and strict reporting.
+fn assert_external_link_report(root: &std::path::Path, count: usize, example: &str) {
+    for (strict, status) in [(false, 0), (true, 2)] {
+        let mut args = vec!["--reporters", "jsonl"];
+        if strict {
+            args.push("--fail-on-external-feature-symlinks");
         }
+        let output = run_on(root, &args);
+        let stderr = checked_stderr(&output, status);
+        let lines: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.contains("external feature symlink"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{stderr}");
+        assert_eq!(lines[0].contains("warning:"), !strict, "{stderr}");
+        assert!(
+            lines[0].contains(&format!("skipped {count} external feature symlink"))
+                && lines[0].contains(example),
+            "{stderr}"
+        );
+        let report: Value = summary(&output.stdout);
+        assert_eq!(report["summary"]["featureStepsAnalyzed"], 1);
+        assert_eq!(report["corpus"]["incomplete"], true);
     }
 }
 
@@ -407,189 +425,6 @@ fn write_framework_suite(root: &std::path::Path) {
     );
 }
 
-/// Strict feature validation applies to the proven conventional suite independently.
-#[test]
-fn feature_symlinks_require_features_in_each_mixed_suite() {
-    let Some(dir) = fixture() else { return };
-    let root = dir.path();
-    write_framework_suite(root);
-    write(
-        root,
-        "features/steps.rb",
-        "Given('ready') { work }\nGiven('ready') { other }\n",
-    );
-    write(root, "target.txt", READY_FEATURE);
-    let alias = root.join("features/ruby.feature");
-    for (target, explicitly_selected, expected_status, expected_steps, expected_diagnostic) in [
-        (
-            "../missing",
-            true,
-            2,
-            1,
-            Some("conventional suite has no discovered feature files"),
-        ),
-        ("../target.txt", false, 1, 2, None),
-        (
-            "../target.txt",
-            true,
-            2,
-            1,
-            Some("unresolved feature ownership"),
-        ),
-    ] {
-        let mut paths = vec!["e2e/**/*.feature"];
-        if explicitly_selected {
-            paths.push("features/ruby.feature");
-        }
-        let config = serde_json::json!({"default":{"paths":paths}});
-        write(root, "cucumber.json", &config.to_string());
-        symlink(target, &alias).unwrap();
-        let output = run_on(root, &["--require-features", "--reporters", "jsonl"]);
-        let stderr = checked_stderr(&output, expected_status);
-        for message in [
-            "conventional suite has no discovered feature files",
-            "unresolved feature ownership",
-        ] {
-            assert_eq!(
-                stderr.contains(message),
-                expected_diagnostic == Some(message),
-                "{stderr}"
-            );
-        }
-        let report = summary(&output.stdout);
-        assert_eq!(report["summary"]["featureStepsAnalyzed"], expected_steps);
-        assert_eq!(report["summary"]["definitionsAnalyzed"], 3);
-        assert_eq!(report["corpus"]["incomplete"], expected_status == 2);
-        let findings = ruby_report_rows(&output.stdout);
-        assert!(
-            findings
-                .iter()
-                .any(|row| row["rule"] == "duplicate-matcher"),
-            "{findings:?}"
-        );
-        std::fs::remove_file(&alias).unwrap();
-    }
-}
-
-/// A selected conventional path keeps its definition-only evidence after its target is omitted.
-#[test]
-fn feature_symlinks_selected_omissions_preserve_definition_findings() {
-    for mixed in [false, true] {
-        let Some(dir) = fixture() else { return };
-        let root = dir.path();
-        write(
-            root,
-            "features/steps.rb",
-            "Given('ruby') { work }\nGiven('ruby') { other }\nGiven('unused') { work }\n",
-        );
-        symlink("missing", root.join("features/login.feature")).unwrap();
-        if mixed {
-            write(root, "e2e/control.feature", READY_FEATURE);
-            write(
-                root,
-                "steps.js",
-                "import { Given } from '@cucumber/cucumber'; Given('ready', () => work());",
-            );
-        }
-        let configured = if mixed {
-            vec!["e2e/**/*.feature", "features/login.feature"]
-        } else {
-            vec!["features/login.feature"]
-        };
-        write(
-            root,
-            "cucumber.json",
-            &serde_json::json!({"default":{"paths":configured}}).to_string(),
-        );
-        let result = run_on(root, &["--reporters", "jsonl"]);
-        let stderr = checked_stderr(&result, 1);
-        let report = summary(&result.stdout);
-        assert_eq!(
-            report["summary"]["definitionsAnalyzed"],
-            if mixed { 4 } else { 3 },
-            "{stderr}"
-        );
-        assert_eq!(
-            report["summary"]["featureStepsAnalyzed"],
-            u8::from(mixed),
-            "{stderr}"
-        );
-        assert_eq!(report["corpus"]["incomplete"], true, "{stderr}");
-        let findings = ruby_report_rows(&result.stdout);
-        assert!(
-            findings
-                .iter()
-                .any(|row| row["rule"] == "duplicate-matcher"),
-            "{findings:?}"
-        );
-        assert!(
-            findings
-                .iter()
-                .all(|row| row["rule"] != "unused-definition"),
-            "{findings:?}"
-        );
-    }
-}
-
-/// Changed scans omit native links and exact placeholders. Reference scans retain their prior inputs.
-#[test]
-fn feature_symlinks_preserve_git_comparison_discovery() {
-    let Some(dir) = fixture() else { return };
-    let root = dir.path();
-    write(root, "control.feature", READY_FEATURE);
-    write(root, "linked-target.txt", READY_FEATURE);
-    write(root, "placeholder.feature", READY_FEATURE);
-    init_repository(root);
-    symlink("linked-target.txt", root.join("native.feature")).unwrap();
-    fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
-    stage_link(root, "placeholder.feature");
-    let index = std::fs::read(root.join(".git/index")).unwrap();
-    for (mut args, changed) in [
-        (vec!["--changed-since", "HEAD"], true),
-        (vec!["--baseline-from-ref", "HEAD"], false),
-        (
-            vec!["--changed-since", "HEAD", "--baseline-from-ref", "HEAD"],
-            false,
-        ),
-    ] {
-        args.extend([
-            "--reporters",
-            "jsonl",
-            "--explain-discovery",
-            "--no-metrics",
-        ]);
-        let result = run_on(root, &args);
-        let stderr = checked_stderr(&result, 0);
-        let report = summary(&result.stdout);
-        assert_eq!(
-            stderr.contains("feature placeholder.feature"),
-            !changed,
-            "{stderr}"
-        );
-        assert_eq!(
-            stderr.contains("skipped 2 feature symlink(s)"),
-            changed,
-            "{stderr}"
-        );
-        assert!(!stderr.contains("feature native.feature"), "{stderr}");
-        assert_eq!(
-            report["summary"]["featureStepsAnalyzed"],
-            if changed { 1 } else { 2 },
-            "{stderr}"
-        );
-        assert_eq!(report["corpus"]["incomplete"], changed, "{stderr}");
-        assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
-    }
-    for mode in ["--changed-since", "--baseline-from-ref"] {
-        let result = run_on(root, &[mode, "HEAD", "--fail-on-external-feature-symlinks"]);
-        let stderr = checked_stderr(&result, 2);
-        assert!(
-            stderr.contains("--fail-on-external-feature-symlinks"),
-            "{stderr}"
-        );
-    }
-}
-
 /// Stages a regular fixture file's current bytes as a link without changing the live file.
 fn stage_link(root: &std::path::Path, name: &str) {
     let oid = fixture_git_stdout(root, &["hash-object", "--no-filters", "-w", name]);
@@ -604,447 +439,8 @@ fn stage_link(root: &std::path::Path, name: &str) {
     );
 }
 
-/// Git comparison only verifies a placeholder when discovery actually selects its path.
-#[cfg(unix)]
-#[test]
-fn feature_symlinks_compare_only_selected_placeholders() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    write(root, "control.feature", READY_FEATURE);
-    write(root, ".ignore", "ignored.feature\n");
-    let paths = [
-        "shortcut.txt",
-        "ignored.feature",
-        "checked.feature",
-        "skipped.rb",
-    ];
-    for name in paths {
-        write(root, name, "some target");
-    }
-    init_repository(root);
-    fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
-    for name in paths {
-        stage_link(root, name);
-        std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o0)).unwrap();
-    }
-    let privilege_probe = std::fs::File::open(root.join("checked.feature"));
-    if privilege_probe.is_ok() {
-        eprintln!("Fixture filesystem grants privileged reads");
-        return;
-    }
-    assert_eq!(
-        privilege_probe.unwrap_err().kind(),
-        std::io::ErrorKind::PermissionDenied
-    );
-    let args = [
-        "--changed-since",
-        "HEAD",
-        "--reporters",
-        "jsonl",
-        "--features",
-    ];
-    let ignored = run_on(
-        root,
-        &[&args[..], &["*.feature", "--exclude", "checked.feature"]].concat(),
-    );
-    let stderr = checked_stderr(&ignored, 0);
-    let report = summary(&ignored.stdout);
-    assert_eq!(report["summary"]["featureStepsAnalyzed"], 1, "{stderr}");
-    assert_eq!(report["corpus"]["incomplete"], false, "{stderr}");
-    let selected = run_on(root, &[&args[..], &["*.feature"]].concat());
-    let stderr = checked_stderr(&selected, 2);
-    assert!(
-        stderr.contains("Git index link") && stderr.contains("checked.feature"),
-        "{stderr}"
-    );
-}
-
 /// Runs a changed-file comparison and returns its summary and diagnostics.
 fn changed_report(root: &std::path::Path) -> (Value, String) {
     let result = run_on(root, &["--changed-since", "HEAD", "--reporters", "jsonl"]);
     (summary(&result.stdout), checked_stderr(&result, 0))
-}
-
-/// Native case-only renames preserve the placeholder, while distinct spellings stay independent.
-#[test]
-fn feature_symlinks_comparison_respects_native_placeholder_spelling() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    write(root, "control.feature", READY_FEATURE);
-    write(root, "login.feature", READY_FEATURE);
-    init_repository(root);
-    fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
-    stage_link(root, "login.feature");
-    let alternate_exists = root.join("Login.feature").exists();
-    std::fs::rename(root.join("login.feature"), root.join("rename-temp")).unwrap();
-    std::fs::rename(root.join("rename-temp"), root.join("Login.feature")).unwrap();
-    let (report, stderr) = changed_report(root);
-    assert_eq!(
-        report["summary"]["featureStepsAnalyzed"],
-        if alternate_exists { 1 } else { 2 },
-        "{stderr}"
-    );
-    assert_eq!(report["corpus"]["incomplete"], alternate_exists, "{stderr}");
-    assert_eq!(
-        stderr.contains("including Login.feature"),
-        alternate_exists,
-        "{stderr}"
-    );
-    if !alternate_exists {
-        std::fs::hard_link(root.join("Login.feature"), root.join("login.feature")).unwrap();
-        let (report, stderr) = changed_report(root);
-        assert_eq!(report["summary"]["featureStepsAnalyzed"], 2, "{stderr}");
-        assert!(stderr.contains("including login.feature"), "{stderr}");
-    }
-}
-
-/// Git comparisons retain the omission of a mixed suite's only selected feature alias.
-#[test]
-fn feature_symlinks_diagnose_mixed_comparisons() {
-    let Some(dir) = fixture() else { return };
-    let root = dir.path();
-    write_framework_suite(root);
-    write(root, "features/steps.rb", "Given('ready') { work }");
-    write(root, "shared/source", READY_FEATURE);
-    write(
-        root,
-        "cucumber.json",
-        r#"{"default":{"paths":["e2e/**/*.feature"]}}"#,
-    );
-    init_repository(root);
-    write(root, "features/new.rb", "Given('ready') { other_work }");
-    for (alias_present, expected) in [(false, 0), (true, 2)] {
-        if alias_present {
-            symlink("../shared/source", root.join("features/alias.feature")).unwrap();
-        }
-        let run = run_on(
-            root,
-            &[
-                "--changed-since",
-                "HEAD",
-                "--fail-on-incomplete",
-                "--reporters",
-                "jsonl",
-            ],
-        );
-        let stderr = checked_stderr(&run, expected);
-        let report = summary(&run.stdout);
-        assert_eq!(report["summary"]["featureStepsAnalyzed"], 1, "{stderr}");
-        assert_eq!(report["corpus"]["incomplete"], alias_present, "{stderr}");
-        let rows = ruby_report_rows(&run.stdout);
-        assert_eq!(
-            rows.iter().any(|row| row["rule"] == "duplicate-matcher"),
-            alias_present,
-            "{stderr} {rows:?}"
-        );
-        assert!(
-            rows.iter().all(|row| row["rule"] != "unused-definition"),
-            "{stderr} {rows:?}"
-        );
-        assert_eq!(
-            stderr.contains("feature symlink(s) in --changed-since mode"),
-            alias_present,
-            "{stderr}"
-        );
-    }
-
-    // A placeholder alone cannot activate the Ruby suite or transfer its omissions.
-    std::fs::remove_file(root.join("features/new.rb")).unwrap();
-    fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
-    stage_link(root, "features/steps.rb");
-    let (report, stderr) = changed_report(root);
-    assert_eq!(report["summary"]["definitionsAnalyzed"], 1, "{stderr}");
-    assert_eq!(report["summary"]["featureStepsAnalyzed"], 1, "{stderr}");
-    assert_eq!(report["corpus"]["incomplete"], false, "{stderr}");
-}
-
-/// The index describes the staged kind. Live bytes distinguish a placeholder from a replacement.
-#[test]
-fn feature_symlinks_check_live_bytes_in_each_index_layout() {
-    for layout in ["--no-split-index", "--split-index"] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        write(root, "control.feature", READY_FEATURE);
-        let target = "a".repeat(READY_FEATURE.len());
-        write(root, "alias.feature", &target);
-        init_repository(root);
-        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
-        stage_link(root, "alias.feature");
-        fixture_git_stdout(root, &["update-index", layout]);
-        for (content, omitted) in [
-            (target.as_str(), true),
-            (READY_FEATURE, false),
-            (&format!("{READY_FEATURE}\n"), false),
-        ] {
-            write(root, "alias.feature", content);
-            let (report, stderr) = changed_report(root);
-            assert_eq!(
-                report["summary"]["featureStepsAnalyzed"],
-                if omitted { 1 } else { 2 },
-                "{stderr}"
-            );
-            assert_eq!(report["corpus"]["incomplete"], omitted, "{stderr}");
-            assert_eq!(
-                stderr.contains("including alias.feature"),
-                omitted,
-                "{stderr}"
-            );
-        }
-    }
-}
-
-/// Only real Ruby sources may supply definitions through suite promotion or dependency loading.
-#[test]
-fn feature_symlinks_verify_promoted_ruby_sources() {
-    for (name, load) in [
-        ("project/features/extra.rb", ""),
-        ("project/lib/extra.rb", "require_relative '../lib/extra'\n"),
-        ("provider/extra.rb", "require 'extra'\n"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let project = root.join("project");
-        write(&project, "features/login.feature", READY_FEATURE);
-        write(root, name, "Given('ready') { extra }\n");
-        let mut args = vec![
-            "--changed-since",
-            "HEAD",
-            "--reporters",
-            "jsonl",
-            "--fail-on-incomplete",
-        ];
-        if name.starts_with("provider/") {
-            write(
-                &project,
-                ".cuke-dedup.json",
-                r#"{"ruby":{"loadPaths":["../provider"]}}"#,
-            );
-            args.extend(["--config", ".cuke-dedup.json"]);
-        }
-        init_repository(root);
-        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
-        stage_link(root, name);
-        write(
-            &project,
-            "features/steps.rb",
-            &format!("{load}Given('ready') {{ work }}\n"),
-        );
-        for replacement in [false, true] {
-            if replacement {
-                write(root, name, "Given('ready') { other }\n");
-            }
-            let output = run_on(&project, &args);
-            let gap = !replacement && !load.is_empty();
-            let stderr = checked_stderr(&output, if gap { 2 } else { i32::from(replacement) });
-            let report = summary(&output.stdout);
-            assert_eq!(report["corpus"]["incomplete"], gap, "{name}: {stderr}");
-            assert_eq!(
-                report["summary"]["definitionsAnalyzed"],
-                if replacement { 2 } else { 1 },
-                "{name}: {stderr}"
-            );
-            assert_eq!(
-                report["summary"]["byRule"]["duplicate-matcher"] == 1,
-                replacement,
-                "{name}: {stderr}"
-            );
-        }
-    }
-}
-
-/// An import or re-export cannot restore authority from a skipped link placeholder.
-#[test]
-fn feature_symlinks_verify_registration_imports() {
-    let indirect = "export { Given } from './barrel';\n";
-    let sibling = "export { When } from '@cucumber/cucumber';\n";
-    for (import, forward, name) in [
-        ("./barrel", String::new(), "Given"),
-        ("./forward", indirect.to_owned(), "Given"),
-        ("./forward", format!("{indirect}{sibling}"), "When"),
-        ("./forward", format!("{sibling}{indirect}"), "When"),
-        (
-            "./forward",
-            format!("{indirect}export {{ defineFeature }} from 'jest-cucumber';\n"),
-            "defineFeature",
-        ),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        write(root, "login.feature", READY_FEATURE);
-        let module = "export { Given } from '@cucumber/cucumber';\n";
-        write(root, "barrel.ts", module);
-        write(root, "forward.ts", &forward);
-        init_repository(root);
-        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
-        stage_link(root, "barrel.ts");
-        let inline = name == "defineFeature";
-        if inline {
-            write(root, "steps.ts", "import { defineFeature } from 'jest-cucumber';\nfunction local(require) { require('./forward'); }\n");
-            let (_, stderr) = changed_report(root);
-            assert!(!stderr.contains("Git link placeholder"), "{stderr}");
-            write(root, "steps.ts", "import { loadFeature } from 'jest-cucumber';\nimport { Given } from './forward';\nrequire('./forward');\n");
-            let (report, stderr) = changed_report(root);
-            assert_eq!(report["corpus"]["incomplete"], true, "{stderr}");
-            assert_eq!(
-                stderr.matches("Git link placeholder").count(),
-                1,
-                "{stderr}"
-            );
-        }
-        let source = if inline {
-            "import { loadFeature } from 'jest-cucumber';\nrequire('./forward').defineFeature(feature, test => test('one', ({ given }) => { given('ready', () => work()); }));\n".to_owned()
-        } else {
-            format!("import {{ {name} }} from '{import}';\n{name}('ready', () => alpha());\n{name}('ready', () => beta());\n")
-        };
-        write(root, "steps.ts", &source);
-        for replacement in [false, true] {
-            if replacement {
-                write(root, "barrel.ts", &module.replace("'", "\""));
-            }
-            let output = run_on(
-                root,
-                &[
-                    "--changed-since",
-                    "HEAD",
-                    "--reporters",
-                    "jsonl",
-                    "--fail-on-incomplete",
-                ],
-            );
-            let code = if replacement { i32::from(!inline) } else { 2 };
-            let stderr = checked_stderr(&output, code);
-            let report = summary(&output.stdout);
-            if inline {
-                assert_eq!(report["summary"]["definitionsAnalyzed"], 1, "{stderr}");
-                assert_eq!(
-                    stderr.matches("Git link placeholder").count(),
-                    usize::from(!replacement),
-                    "{stderr}"
-                );
-            }
-            assert_eq!(
-                report["corpus"]["incomplete"], !replacement,
-                "{import}: {stderr}"
-            );
-            if inline {
-                continue;
-            }
-            let resolved = replacement || name == "When";
-            assert_eq!(
-                report["summary"]["definitionsAnalyzed"],
-                if resolved { 2 } else { 0 },
-                "{import}: {stderr}"
-            );
-            assert_eq!(
-                report["summary"]["byRule"]["duplicate-matcher"] == 1,
-                resolved,
-                "{import}: {stderr}"
-            );
-        }
-    }
-}
-
-/// Inline calls report partial registration modules without disturbing independent definitions.
-#[test]
-fn inline_registration_calls_report_partial_modules() {
-    for extension in ["js", "ts"] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let barrel = format!("barrel.{extension}");
-        let steps = format!("steps.{extension}");
-        let exports = "export { defineFeature as suite, loadFeature } from 'jest-cucumber'; export { Given as plugin } from 'vitest-cucumber-plugin';";
-        write(root, "login.feature", READY_FEATURE);
-        write(root, &barrel, exports);
-        write(
-            root,
-            &format!("forward.{extension}"),
-            "export * from './barrel';",
-        );
-        init_repository(root);
-        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
-        stage_link(root, &barrel);
-        let check = |source: &str, reason: Option<&str>| {
-            write(root, &steps, source);
-            let output = run_on(
-                root,
-                &[
-                    "--changed-since",
-                    "HEAD",
-                    "--reporters",
-                    "jsonl",
-                    "--fail-on-incomplete",
-                ],
-            );
-            let stderr = checked_stderr(&output, if reason.is_some() { 2 } else { 0 });
-            let report = summary(&output.stdout);
-            assert_eq!(
-                report["corpus"]["incomplete"],
-                reason.is_some(),
-                "{source}: {stderr}"
-            );
-            assert_eq!(
-                report["summary"]["definitionsAnalyzed"], 1,
-                "{source}: {stderr}"
-            );
-            assert_eq!(
-                stderr.matches("module `./forward`").count(),
-                usize::from(reason.is_some()),
-                "{stderr}"
-            );
-            if let Some(reason) = reason {
-                assert!(stderr.contains(reason), "{stderr}");
-            }
-        };
-        let call = "require('./forward').suite(require('./forward').loadFeature('login.feature'), test => test('one', steps => steps.given('candidate', () => work())));";
-        let step = "let step = Given; step('ready', () => work());";
-        for other in [
-            format!("function local(require) {{ {call} }}"),
-            format!("require = fake; {call}"),
-            "require('./forward');".to_owned(),
-            "if (require('./forward').enabled) log();".to_owned(),
-            "require('./forward').enabled();".to_owned(),
-        ] {
-            check(&format!("{step} {other}"), None);
-        }
-        let source = format!("{step} {call}");
-        check(
-            "require('jest-cucumber').defineFeature(feature, test => test('one', steps => steps.given('ready', () => work())));",
-            None,
-        );
-        check(&source, Some("Git link placeholder"));
-        check(
-            &format!("{step} require('./forward')['defineFeature']();"),
-            Some("Git link placeholder"),
-        );
-        write(root, &barrel, &exports.replace("'", "\""));
-        check(
-            "import { plugin } from './forward'; plugin('ready', () => work());",
-            None,
-        );
-        check(
-            &format!("{step} require('./forward').loadFeature('login.feature');"),
-            None,
-        );
-        write(root, &barrel, "module.exports = buildSteps();");
-        for other in [
-            "enabled()",
-            "enabled('ready')",
-            "loadFeature('login.feature')",
-        ] {
-            check(&format!("{step} require('./forward').{other};"), None);
-        }
-        check(
-            &format!("{step} require('./forward').defineFeature(feature, setup);"),
-            Some("CommonJS form"),
-        );
-        check(&source, Some("CommonJS form"));
-        check(
-            &format!("const options = {{}}; {source}"),
-            Some("CommonJS form"),
-        );
-        write(root, &barrel, "export const invalid = ;");
-        check(&source, Some("syntax errors"));
-    }
 }

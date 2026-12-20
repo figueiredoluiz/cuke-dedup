@@ -1,6 +1,6 @@
 use super::{
     analysis, analyze_selected_corpora, apply_baseline_mode, determine_exit_code, discovery,
-    discovery_diagnostics, elapsed_ms, extract_selected_corpora, gherkin, modes,
+    discovery_diagnostics, elapsed_ms, extract_selected_corpora_checked, gherkin, modes,
     report_feature_links, reporters, resolve_invocation, write_diagnostics, write_reports,
     AnalyzedCorpus, BTreeSet, CheckOptions, Cli, Config, Context, Diagnostics, EmitSink,
     ExtractedCorpus, Instant, PairRecords, PathBuf, PhaseTimings, Result,
@@ -23,6 +23,16 @@ struct StagedEmissions {
     pairs: Option<EmitSink>,
 }
 
+/// Keeps the private Git reader alive until changed-path projection and extraction finish.
+struct Comparison {
+    #[cfg(target_os = "linux")]
+    git: modes::ChangedGit,
+    #[cfg(not(target_os = "linux"))]
+    _git: modes::ChangedGit,
+    #[cfg(target_os = "linux")]
+    oid: String,
+}
+
 /// Runs discovery, extraction, analysis, finding modes and baseline, writes reports and stderr
 /// diagnostics, then returns the exit code; `--print-config` prints the config and returns 0.
 pub(super) fn execute(cli: Cli) -> Result<i32> {
@@ -37,9 +47,10 @@ pub(super) fn execute(cli: Cli) -> Result<i32> {
         );
         return Ok(0);
     }
-    let (reference, changed_files, comparison) = prepare_comparison(config, options)?;
+    let (reference, mut changed_files, comparison) = prepare_comparison(config, options)?;
     let config = &invocation.config;
-    let mut selected = discover_selected(config, options, reference, &changed_files, comparison)?;
+    let mut selected =
+        discover_selected(config, options, reference, &mut changed_files, comparison)?;
     let (mut analyzed, pair_records, analysis_ms) =
         analyze_run(config, options, &mut selected, &changed_files)?;
     finish_run(
@@ -123,17 +134,29 @@ fn analyze_run(
 fn prepare_comparison(
     config: &mut Config,
     options: &CheckOptions,
-) -> Result<(bool, Option<BTreeSet<PathBuf>>, Option<modes::ChangedGit>)> {
+) -> Result<(bool, Option<BTreeSet<PathBuf>>, Option<Comparison>)> {
     // Reference comparisons keep the same discovery policy on both trees, even
     // when a changed-path filter also applies.
     let reference = options.baseline_from_ref.is_some();
     let mut comparison = None;
     let changed_files = if let Some(base) = options.changed_since.as_deref() {
         let git = modes::ChangedGit::new(&config.root)?;
+        #[cfg(target_os = "linux")]
+        let oid = git.comparison_base(&config.root, base)?;
+        #[cfg(target_os = "linux")]
+        let paths = git.changed_files_at(&config.root, &oid)?;
+        #[cfg(not(target_os = "linux"))]
         let paths = git.changed_files(&config.root, base)?;
         if !reference {
             config.index_links = Some(std::sync::Arc::new(modes::IndexLinks::new(&git)?));
-            comparison = Some(git);
+            comparison = Some(Comparison {
+                #[cfg(target_os = "linux")]
+                git,
+                #[cfg(not(target_os = "linux"))]
+                _git: git,
+                #[cfg(target_os = "linux")]
+                oid,
+            });
         }
         Some(paths)
     } else {
@@ -147,8 +170,8 @@ fn discover_selected(
     config: &Config,
     options: &CheckOptions,
     reference: bool,
-    changed_files: &Option<BTreeSet<PathBuf>>,
-    comparison: Option<modes::ChangedGit>,
+    changed_files: &mut Option<BTreeSet<PathBuf>>,
+    comparison: Option<Comparison>,
 ) -> Result<SelectedInput> {
     let discovery_started = Instant::now();
     let discovery_budget = discovery::DiscoveryBudget::default();
@@ -160,16 +183,18 @@ fn discover_selected(
     let discovery_ms = elapsed_ms(discovery_started);
 
     let parsing_started = Instant::now();
+    #[cfg(target_os = "linux")]
+    project_comparison(&files, changed_files, comparison.as_ref())?;
     let mut diagnostics = discovery_diagnostics(config, &files, changed_files);
     report_feature_links(&files, options, &mut diagnostics);
     let mut feature_budget = gherkin::FeatureStepBudget::default();
-    let extracted = extract_selected_corpora(
+    let extracted = extract_selected_corpora_checked(
         config,
         &files,
         changed_files,
         &mut diagnostics,
         &mut feature_budget,
-    );
+    )?;
     if let Some(links) = &config.index_links {
         links.finish()?;
     }
@@ -183,6 +208,21 @@ fn discover_selected(
         discovery_ms,
         parsing_ms: elapsed_ms(parsing_started),
     })
+}
+
+/// Applies the pinned Git query before extraction can emit any result.
+#[cfg(target_os = "linux")]
+fn project_comparison(
+    files: &discovery::DiscoveredFiles,
+    changed_files: &mut Option<BTreeSet<PathBuf>>,
+    comparison: Option<&Comparison>,
+) -> Result<()> {
+    if let (Some(comparison), Some(paths)) = (comparison, changed_files.as_mut()) {
+        files
+            .feature_links
+            .project_changed(&comparison.git, &comparison.oid, paths)?;
+    }
+    Ok(())
 }
 
 /// Validates and serializes optional fingerprint and pair outputs before baseline mutation.

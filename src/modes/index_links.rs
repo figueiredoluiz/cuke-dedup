@@ -26,6 +26,12 @@ pub(crate) struct IndexLinks {
 }
 
 impl IndexLinks {
+    /// Checkout root captured with this private Git index.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn repository(&self) -> &Path {
+        &self.root
+    }
+
     /// Uses only the checked, private snapshot, including its bounded shared index.
     pub(crate) fn new(git: &ChangedGit) -> Result<Self> {
         Self::with_limits(git, MAX_CHANGED_PATH_BYTES, MAX_CHANGED_PATH_BYTES)
