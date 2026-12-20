@@ -31,7 +31,33 @@ pub(super) fn render_sarif_context_with_metadata(
         pretty_json_cost(&sarif_finding(finding, root), 4)
     });
     let findings_truncated = selected.truncated;
-    let rules = result
+    let findings = selected
+        .findings
+        .into_iter()
+        .map(|finding| sarif_finding(finding, root))
+        .collect::<Vec<_>>();
+    let mut sarif = sarif_log(
+        context,
+        metadata,
+        sarif_rules(context),
+        findings,
+        findings_truncated,
+    );
+    if let Some(metadata) = metadata {
+        sarif["runs"][0]["invocations"][0]["properties"]["corpus"] =
+            serde_json::to_value(metadata.corpus)
+                .context("failed to serialize SARIF corpus census")?;
+        sarif["runs"][0]["invocations"][0]["properties"]["analysis"] =
+            serde_json::to_value(metadata.analysis)
+                .context("failed to serialize SARIF analysis census")?;
+    }
+    bounded_json(&sarif, true).context("failed to serialize SARIF report")
+}
+
+/// Describes every active rule, including rules whose findings did not fit the report.
+fn sarif_rules(context: &ReportContext<'_>) -> Vec<serde_json::Value> {
+    context
+        .result
         .findings
         .iter()
         .filter(|finding| finding.is_active())
@@ -46,14 +72,19 @@ pub(super) fn render_sarif_context_with_metadata(
                 "helpUri": rule.documentation_url(),
             })
         })
-        .collect::<Vec<_>>();
-    let findings = selected
-        .findings
-        .into_iter()
-        .map(|finding| sarif_finding(finding, root))
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+/// Builds the versioned SARIF envelope around the selected results and full-analysis totals.
+fn sarif_log(
+    context: &ReportContext<'_>,
+    metadata: Option<&CliReportMetadata<'_>>,
+    rules: Vec<serde_json::Value>,
+    findings: Vec<serde_json::Value>,
+    findings_truncated: usize,
+) -> serde_json::Value {
     let retained_findings = findings.len();
-    let mut sarif = serde_json::json!({
+    serde_json::json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
         "runs": [{
@@ -84,16 +115,7 @@ pub(super) fn render_sarif_context_with_metadata(
             }],
             "results": findings,
         }]
-    });
-    if let Some(metadata) = metadata {
-        sarif["runs"][0]["invocations"][0]["properties"]["corpus"] =
-            serde_json::to_value(metadata.corpus)
-                .context("failed to serialize SARIF corpus census")?;
-        sarif["runs"][0]["invocations"][0]["properties"]["analysis"] =
-            serde_json::to_value(metadata.analysis)
-                .context("failed to serialize SARIF analysis census")?;
-    }
-    bounded_json(&sarif, true).context("failed to serialize SARIF report")
+    })
 }
 
 /// Builds the exact result object used by both byte accounting and final SARIF output.
