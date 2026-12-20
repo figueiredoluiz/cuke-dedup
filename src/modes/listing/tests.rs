@@ -158,6 +158,41 @@ fn literal_git_queries_bound_the_native_arguments() {
     assert!(error.to_string().contains("command byte limit"), "{error}");
 }
 
+/// Batches exact changed leaves, then refuses an undersized command or batch allowance.
+#[cfg(target_os = "linux")]
+#[test]
+fn changed_leaf_queries_share_bounded_literal_batches() {
+    let (_checkout, root) = listing_fixture();
+    let git = ChangedGit::new(&root).unwrap();
+    let oid = git.comparison_base(&root, "HEAD").unwrap();
+    let first = root.join("suite/content[1]");
+    let second = root.join("suite/content1");
+    let inputs = BTreeSet::from([first.clone(), second.clone()]);
+    let one_path_bytes = super::LITERAL_PATHSPEC.len() + "suite/content[1]".len() + 1;
+    assert_eq!(
+        git.changed_selected_with_limits(&oid, &inputs, one_path_bytes, 2)
+            .unwrap(),
+        inputs
+    );
+    let error = git
+        .changed_selected_with_limits(&oid, &inputs, one_path_bytes, 1)
+        .unwrap_err();
+    assert!(error.to_string().contains("command limit"), "{error}");
+    let error = git
+        .changed_selected_with_limits(&oid, &inputs, one_path_bytes - 1, 2)
+        .unwrap_err();
+    assert!(error.to_string().contains("command byte limit"), "{error}");
+    assert_eq!(
+        git.changed_selected_at(&oid, &BTreeSet::from([first]))
+            .unwrap(),
+        BTreeSet::from([root.join("suite/content[1]")])
+    );
+    assert!(git
+        .changed_selected_with_limits(&oid, &BTreeSet::new(), one_path_bytes, 2)
+        .unwrap()
+        .is_empty());
+}
+
 /// Preserves Git's type-change filter when regular tracked content becomes a symlink.
 #[cfg(unix)]
 #[test]

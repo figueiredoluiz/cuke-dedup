@@ -27,13 +27,17 @@ use corpus_analysis::{
     validate_mixed_reference_scopes,
 };
 mod extraction;
+#[cfg(test)]
 use extraction::extract_corpus;
+use extraction::extract_corpus_checked;
 #[cfg(test)]
 use extraction::{collect_extraction_diagnostics, collect_finalization};
 mod run;
 use run::execute;
 mod selection;
-use selection::{analyze_selected_corpora, extract_selected_corpora};
+#[cfg(test)]
+use selection::extract_selected_corpora;
+use selection::{analyze_selected_corpora, extract_selected_corpora_checked};
 mod output;
 #[cfg(test)]
 use output::terminal_color_enabled;

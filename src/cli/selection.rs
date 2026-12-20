@@ -1,26 +1,26 @@
 use super::{
-    analysis, analyze_corpus, discovery, extract_corpus, gherkin, report_unmatched_suppressions,
-    AnalyzedCorpus, BTreeSet, Config, Context, Diagnostics, ExtractedCorpus, PairRecords, Path,
-    PathBuf, Result,
+    analysis, analyze_corpus, discovery, extract_corpus_checked, gherkin,
+    report_unmatched_suppressions, AnalyzedCorpus, BTreeSet, Config, Context, Diagnostics,
+    ExtractedCorpus, PairRecords, Path, PathBuf, Result,
 };
 
 /// Splits proven scopes before extraction so session state cannot cross suite boundaries.
-pub(super) fn extract_selected_corpora(
+pub(super) fn extract_selected_corpora_checked(
     config: &Config,
     files: &discovery::DiscoveredFiles,
     changed_files: &Option<BTreeSet<PathBuf>>,
     diagnostics: &mut Diagnostics,
     feature_budget: &mut gherkin::FeatureStepBudget,
-) -> Vec<ExtractedCorpus> {
+) -> Result<Vec<ExtractedCorpus>> {
     use discovery::FeatureOwner;
     let Some(suite) = &files.mixed_suite else {
-        return vec![extract_corpus(
+        return Ok(vec![extract_corpus_checked(
             config,
             files,
             changed_files,
             diagnostics,
             feature_budget,
-        )];
+        )?]);
     };
 
     let unresolved = report_unresolved_features(config, files, diagnostics);
@@ -29,13 +29,13 @@ pub(super) fn extract_selected_corpora(
     let mut corpora = Vec::with_capacity(2);
     for owner in [FeatureOwner::Conventional, FeatureOwner::Framework] {
         let scoped = mixed_scoped_files(files, suite, owner);
-        let mut extracted = extract_corpus(
+        let mut extracted = extract_corpus_checked(
             &extraction_config,
             &scoped,
             changed_files,
             diagnostics,
             feature_budget,
-        );
+        )?;
         finish_mixed_corpus(
             config,
             &scoped,
@@ -51,7 +51,20 @@ pub(super) fn extract_selected_corpora(
             .errors
             .push("definition extraction produced 0 definitions".to_owned());
     }
-    corpora
+    Ok(corpora)
+}
+
+/// Existing suite-selection controls exercise stable inputs and reject unexpected I/O failure.
+#[cfg(test)]
+pub(super) fn extract_selected_corpora(
+    config: &Config,
+    files: &discovery::DiscoveredFiles,
+    changed_files: &Option<BTreeSet<PathBuf>>,
+    diagnostics: &mut Diagnostics,
+    feature_budget: &mut gherkin::FeatureStepBudget,
+) -> Vec<ExtractedCorpus> {
+    extract_selected_corpora_checked(config, files, changed_files, diagnostics, feature_budget)
+        .unwrap()
 }
 
 /// Reports unresolved ownership once before either mixed suite is extracted.

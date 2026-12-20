@@ -1,6 +1,6 @@
 use super::{
     analysis, analyze_selected_corpora, bail, discovery, discovery_diagnostics,
-    extract_selected_corpora, gherkin, modes, reference_skips_current_suite,
+    extract_selected_corpora_checked, gherkin, modes, reference_skips_current_suite,
     validate_mixed_reference_scopes, AnalyzedCorpus, CheckOptions, Config, Diagnostics, Path,
     PathBuf, Result,
 };
@@ -97,8 +97,13 @@ fn analyze_reference(
         );
     }
     let mut diagnostics = discovery_diagnostics(reference, &files, &None);
-    let extracted =
-        extract_selected_corpora(reference, &files, &None, &mut diagnostics, feature_budget);
+    let extracted = extract_selected_corpora_checked(
+        reference,
+        &files,
+        &None,
+        &mut diagnostics,
+        feature_budget,
+    )?;
     if let Some(suite) = &files.mixed_suite {
         validate_mixed_reference_scopes(
             revision,
