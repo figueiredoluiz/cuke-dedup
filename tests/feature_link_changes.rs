@@ -455,3 +455,6 @@ fn changed_feature_link_uses_repository_scope_for_nested_roots() {
         ]
     );
 }
+
+#[path = "feature_link_changes/mixed.rs"]
+mod mixed;

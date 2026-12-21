@@ -50,21 +50,21 @@ impl FeatureLinks {
         self.external.is_some() || self.unresolved.is_some()
     }
 
-    /// Keeps only omissions relevant to this mixed-suite corpus.
+    /// Scopes omissions to one mixed corpus while retaining pinned comparison traces.
     pub(crate) fn scoped(&self, owner: FeatureOwner) -> Self {
         let affected = match owner {
             FeatureOwner::Conventional => self.omitted_conventional,
             FeatureOwner::Framework => self.omitted_framework,
             FeatureOwner::Unresolved => self.incomplete(),
         };
-        if affected {
-            self.clone()
-        } else {
-            Self {
-                repository: self.repository.clone(),
-                ..Self::default()
-            }
+        let mut scoped = self.clone();
+        if !affected {
+            scoped.external = None;
+            scoped.unresolved = None;
+            scoped.omitted_conventional = false;
+            scoped.omitted_framework = false;
         }
+        scoped
     }
 
     /// Containment boundary for reads of the discovered corpus.
