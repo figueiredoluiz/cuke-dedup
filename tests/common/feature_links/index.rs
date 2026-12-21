@@ -36,7 +36,7 @@ fn feature_symlinks_comparison_respects_native_placeholder_spelling() {
     }
 }
 
-/// Git comparisons retain the omission of a mixed suite's only selected feature alias.
+/// Live mixed comparison admits a native alias while retaining the contrary no-alias case.
 #[test]
 fn feature_symlinks_diagnose_mixed_comparisons() {
     let Some(dir) = fixture() else { return };
@@ -51,8 +51,8 @@ fn feature_symlinks_diagnose_mixed_comparisons() {
     );
     init_repository(root);
     write(root, "features/new.rb", "Given('ready') { other_work }");
-    for (alias_present, expected) in [(false, 0), (true, 2)] {
-        assert_mixed_comparison(root, alias_present, expected);
+    for alias_present in [false, true] {
+        assert_mixed_comparison(root, alias_present);
     }
 
     // A placeholder alone cannot activate the Ruby suite or transfer its omissions.
@@ -65,8 +65,8 @@ fn feature_symlinks_diagnose_mixed_comparisons() {
     assert_eq!(report["corpus"]["incomplete"], false, "{stderr}");
 }
 
-/// Retains Ruby definition findings while a mixed feature alias is omitted.
-fn assert_mixed_comparison(root: &std::path::Path, alias_present: bool, expected: i32) {
+/// Checks final findings, steps and completeness for the native and omitted alias policies.
+fn assert_mixed_comparison(root: &std::path::Path, alias_present: bool) {
     if alias_present {
         symlink("../shared/source", root.join("features/alias.feature")).unwrap();
     }
@@ -78,12 +78,29 @@ fn assert_mixed_comparison(root: &std::path::Path, alias_present: bool, expected
             "--fail-on-incomplete",
             "--reporters",
             "jsonl",
+            "--explain-discovery",
         ],
     );
-    let stderr = checked_stderr(&run, expected);
+    let native = alias_present && cfg!(target_os = "linux");
+    let stderr = checked_stderr(
+        &run,
+        if alias_present && !native {
+            2
+        } else {
+            i32::from(native)
+        },
+    );
     let report = summary(&run.stdout);
-    assert_eq!(report["summary"]["featureStepsAnalyzed"], 1, "{stderr}");
-    assert_eq!(report["corpus"]["incomplete"], alias_present, "{stderr}");
+    assert_eq!(
+        report["summary"]["featureStepsAnalyzed"],
+        if native { 2 } else { 1 },
+        "{stderr}"
+    );
+    assert_eq!(
+        report["corpus"]["incomplete"],
+        alias_present && !native,
+        "{stderr}"
+    );
     let rows = ruby_report_rows(&run.stdout);
     assert_eq!(
         rows.iter().any(|row| row["rule"] == "duplicate-matcher"),
@@ -94,9 +111,20 @@ fn assert_mixed_comparison(root: &std::path::Path, alias_present: bool, expected
         rows.iter().all(|row| row["rule"] != "unused-definition"),
         "{stderr} {rows:?}"
     );
+    assert_mixed_diagnostics(&stderr, alias_present, native);
+}
+
+/// Distinguishes admitted native aliases from the existing platform omission.
+fn assert_mixed_diagnostics(stderr: &str, alias_present: bool, native: bool) {
+    if native {
+        assert!(
+            stderr.contains("feature features/alias.feature"),
+            "{stderr}"
+        );
+    }
     assert_eq!(
         stderr.contains("feature symlink(s) in --changed-since mode"),
-        alias_present,
+        alias_present && !native,
         "{stderr}"
     );
 }

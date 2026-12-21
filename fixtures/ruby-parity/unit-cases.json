@@ -1885,6 +1885,13 @@
     "src/discovery/mixed/tests.rs": {
       "tests": [
         {
+          "name": "mixed_selection_accepts_eligible_conventional_domain",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "Eligible framework and conventional sources retain the feature and promote the Ruby definition during mixed selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "mixed_selection_rejection_charges_configured_links_once",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
@@ -1917,6 +1924,13 @@
           },
           "rationale": "The conventional Ruby suite stays unselected without an observed root and fails closed when the retained path count exceeds the limit.",
           "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "mixed_selection_rejects_preselected_conventional_domains",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "An already selected conventional domain or a mixed definition set cannot be claimed again by candidate routing.",
+          "behaviorClass": "shared-engine-invariant"
         }
       ]
     },
@@ -6499,7 +6513,7 @@
         {
           "name": "feature_symlinks_diagnose_mixed_comparisons",
           "requiredStatus": "partial",
-          "rationale": "The mixed CLI checks definition-only Ruby findings after a Git omission. Completion needs runnable Ruby evidence for this nested test.",
+          "rationale": "The mixed CLI checks native Ruby alias admission on Linux and preserves the Git omission on other platforms. Completion needs runnable Ruby evidence for this nested test.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -6530,6 +6544,22 @@
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
           "rationale": "Git link admission applies to indirect registration inputs as well as selected files.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "tests/feature_link_changes/mixed.rs": {
+      "tests": [
+        {
+          "name": "mixed_feature_links_keep_owner_and_project_related_changes",
+          "requiredStatus": "partial",
+          "rationale": "The Linux Git fixture checks mixed Ruby and JavaScript final findings for native alias changes and unrelated controls; other native platforms and runnable Ruby comparison evidence remain open.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "mixed_post_projection_edits_abort_before_any_report",
+          "requiredStatus": "partial",
+          "rationale": "The Linux mixed Git fixture checks that late Ruby link and source changes abort before either suite reports findings; other native platforms and runnable Ruby comparison evidence remain open.",
           "behaviorClass": "shared-engine-invariant"
         }
       ]
