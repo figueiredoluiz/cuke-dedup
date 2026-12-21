@@ -6557,6 +6557,12 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "mixed_over_budget_feature_link_aborts_before_reporting",
+          "requiredStatus": "partial",
+          "rationale": "The Linux mixed Git fixture checks that an excessive native link chain cannot publish either suite's findings; other native platforms and runnable Ruby comparison evidence remain open.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "mixed_post_projection_edits_abort_before_any_report",
           "requiredStatus": "partial",
           "rationale": "The Linux mixed Git fixture checks that late Ruby link and source changes abort before either suite reports findings; other native platforms and runnable Ruby comparison evidence remain open.",
