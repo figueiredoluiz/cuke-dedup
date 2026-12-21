@@ -1,3 +1,6 @@
+#[path = "registration/partial_reexports.rs"]
+mod partial_reexports;
+
 use super::{
     changed_report, checked_stderr, fixture_git_stdout, init_repository, run_on, stage_link,
     summary, write, READY_FEATURE,
@@ -131,6 +134,7 @@ fn assert_inline_registration_extension(extension: &str) {
     let call = "require('./forward').suite(require('./forward').loadFeature('login.feature'), test => test('one', steps => steps.given('candidate', () => work())));";
     let step = "let step = Given; step('ready', () => work());";
     let source = assert_inline_placeholder_cases(root, &steps, step, call);
+    assert_inline_partial_attribution(root, &steps, extension);
     write(root, &barrel, &exports.replace("'", "\""));
     check_inline_registration(
         root,
@@ -145,6 +149,217 @@ fn assert_inline_registration_extension(extension: &str) {
         None,
     );
     assert_inline_commonjs_cases(root, &barrel, &steps, step, &source);
+}
+
+/// Run a partial-module case and verify its surviving definition and module warning.
+fn partial_inline_stderr(root: &std::path::Path, steps: &str, source: &str) -> String {
+    write(root, steps, source);
+    let output = run_strict_changed(root);
+    let stderr = checked_stderr(&output, 2);
+    let report = summary(&output.stdout);
+    assert_eq!(report["summary"]["definitionsAnalyzed"], 1, "{stderr}");
+    assert_eq!(report["corpus"]["incomplete"], true, "{stderr}");
+    assert_eq!(stderr.matches("module `./forward`").count(), 1, "{stderr}");
+    stderr
+}
+
+/// Check module-attributed calls, independent generic calls, and repeated missing calls.
+fn assert_partial_inline_counts(root: &std::path::Path, steps: &str, source: &str) {
+    for (missing, extra, generic_count, module_calls) in [
+        (false, "", 0, 0),
+        (true, "", 0, 1),
+        (true, "unknown.Given('other', () => work());", 1, 1),
+        (
+            true,
+            "require('./forward').missingSuite(feature, () => {});",
+            0,
+            2,
+        ),
+    ] {
+        let missing_call = if missing {
+            "require('./forward').missingSuite(feature, () => {});"
+        } else {
+            ""
+        };
+        let stderr =
+            partial_inline_stderr(root, steps, &format!("{source}\n{missing_call}\n{extra}"));
+        if module_calls != 0 {
+            assert!(
+                stderr.contains(&format!("{module_calls} call(s) import")),
+                "{stderr}"
+            );
+        }
+        if generic_count == 0 {
+            assert!(!stderr.contains("look like step registrations"), "{stderr}");
+        } else {
+            assert!(
+                stderr.contains(&format!(
+                    "{generic_count} call(s) look like step registrations"
+                )),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+/// Ordinary, shadowed, computed, and passed-registration calls retain their own diagnostics.
+fn assert_partial_inline_other_calls(root: &std::path::Path, steps: &str, source: &str) {
+    for other in [
+        "require('./forward').enabled();",
+        "function local(require) { require('./forward').missingSuite(feature, () => {}); }",
+    ] {
+        let stderr = partial_inline_stderr(root, steps, &format!("{source}\n{other}"));
+        assert!(!stderr.contains("look like step registrations"), "{stderr}");
+    }
+    let stderr = partial_inline_stderr(
+        root,
+        steps,
+        &format!(
+            "{source}\nconst key = 'missingSuite'; require('./forward')[key](feature, () => {{}});"
+        ),
+    );
+    assert!(stderr.contains("look like step registrations"), "{stderr}");
+
+    let stderr = partial_inline_stderr(
+        root,
+        steps,
+        &format!("{source}\n(require('./forward')).missingSuite(feature, () => {{}});"),
+    );
+    assert!(stderr.contains("1 call(s) import"), "{stderr}");
+    assert!(!stderr.contains("look like step registrations"), "{stderr}");
+
+    let stderr = partial_inline_stderr(
+        root,
+        steps,
+        &format!("{source}\nconst {{ Given }} = require('vitest-cucumber-plugin'); require('./forward').missingSuite(feature, Given);"),
+    );
+    assert!(stderr.contains("pass a step registration"), "{stderr}");
+    let stderr = partial_inline_stderr(
+        root,
+        steps,
+        &format!("{source}\nrequire('./forward').enabled(feature);"),
+    );
+    assert!(stderr.contains("look like step registrations"), "{stderr}");
+}
+
+/// Named omission, surviving export, and an unrelated member have distinct causes.
+fn assert_partial_inline_named_causes(root: &std::path::Path, steps: &str, source: &str) {
+    let stderr = partial_inline_stderr(
+        root,
+        steps,
+        &format!("import {{ liveSuite }} from './forward';\n{source}\nrequire('./forward').missingSuite(feature, () => {{}});"),
+    );
+    assert!(stderr.contains("1 call(s) import"), "{stderr}");
+    assert!(!stderr.contains("look like step registrations"), "{stderr}");
+
+    let stderr = partial_inline_stderr(
+        root,
+        steps,
+        &format!("{source}\nrequire('./forward').liveSuite(feature, async test => test('bad', steps => steps.given('late', () => work())));"),
+    );
+    assert!(!stderr.contains("call(s) import"), "{stderr}");
+    assert!(stderr.contains("look like step registrations"), "{stderr}");
+
+    let stderr = partial_inline_stderr(
+        root,
+        steps,
+        &format!("{source}\nrequire('./forward').otherSuite(feature, () => {{}});"),
+    );
+    assert!(!stderr.contains("call(s) import"), "{stderr}");
+    assert!(stderr.contains("look like step registrations"), "{stderr}");
+}
+
+/// Explicitly omitted names outrank callback shape; surviving names keep callback uncertainty.
+fn assert_partial_inline_callback_forms(root: &std::path::Path, steps: &str, source: &str) {
+    for call in [
+        "const callback = providedCallback; require('./forward').missingSuite(feature, callback);",
+        "require('./forward').missingSuite(feature);",
+        "require('./forward').missingSuite();",
+    ] {
+        let stderr = partial_inline_stderr(root, steps, &format!("{source}\n{call}"));
+        assert!(stderr.contains("1 call(s) import"), "{stderr}");
+        assert!(!stderr.contains("look like step registrations"), "{stderr}");
+    }
+    for call in [
+        "const callback = providedCallback; require('./forward').liveSuite(feature, callback);",
+        "require('./forward').liveSuite(feature);",
+        "const callback = providedCallback; require('./forward').otherSuite(feature, callback);",
+        "require('./forward').otherSuite(feature);",
+    ] {
+        let stderr = partial_inline_stderr(root, steps, &format!("{source}\n{call}"));
+        assert!(!stderr.contains("call(s) import"), "{stderr}");
+        assert!(stderr.contains("look like step registrations"), "{stderr}");
+    }
+}
+
+/// A separate live callback does not make the missing-only forwarder a usable namespace.
+fn assert_missing_only_forward_with_live_callback(
+    root: &std::path::Path,
+    steps: &str,
+    extension: &str,
+) {
+    let forward = format!("forward.{extension}");
+    let previous = std::fs::read_to_string(root.join(&forward)).unwrap();
+    write(
+        root,
+        &forward,
+        "export { defineFeature as missingSuite } from './barrel';",
+    );
+    let source = "const feature = require('jest-cucumber').loadFeature('login.feature');\nrequire('jest-cucumber').defineFeature(feature, test => test('one', steps => steps.given('ready', () => work())));\nrequire('./forward').missingSuite(feature);";
+    let stderr = partial_inline_stderr(root, steps, source);
+    assert!(stderr.contains("1 call(s) import"), "{stderr}");
+    assert!(!stderr.contains("look like step registrations"), "{stderr}");
+    write(root, &forward, &previous);
+}
+
+/// Materializing the missing export restores the second definition and its finding.
+fn assert_materialized_inline_module(
+    root: &std::path::Path,
+    steps: &str,
+    extension: &str,
+    source: &str,
+) {
+    write(
+        root,
+        &format!("barrel.{extension}"),
+        "export { defineFeature } from 'jest-cucumber';",
+    );
+    write(
+        root,
+        steps,
+        &format!("{source}\nrequire('./forward').missingSuite(feature, test => test('two', steps => steps.given('other', () => work())));"),
+    );
+    let output = run_strict_changed(root);
+    let stderr = checked_stderr(&output, 1);
+    let report = summary(&output.stdout);
+    assert_eq!(report["summary"]["definitionsAnalyzed"], 2, "{stderr}");
+    assert_eq!(
+        report["summary"]["byRule"]["duplicate-handler"], 1,
+        "{stderr}"
+    );
+    assert_eq!(report["corpus"]["incomplete"], false, "{stderr}");
+    assert!(!stderr.contains("module `./forward`"), "{stderr}");
+    assert!(!stderr.contains("look like step registrations"), "{stderr}");
+}
+
+/// A surviving callback export and a missing member from the same barrel retain distinct causes.
+fn assert_inline_partial_attribution(root: &std::path::Path, steps: &str, extension: &str) {
+    let forward = format!("forward.{extension}");
+    let previous = std::fs::read_to_string(root.join(&forward)).unwrap();
+    write(
+        root,
+        &forward,
+        "export { defineFeature as liveSuite } from 'jest-cucumber'; export { defineFeature as missingSuite } from './barrel';",
+    );
+    let source = "const feature = require('jest-cucumber').loadFeature('login.feature');\nrequire('./forward').liveSuite(feature, test => test('one', steps => steps.given('ready', () => work())));";
+    assert_partial_inline_named_causes(root, steps, source);
+    assert_partial_inline_callback_forms(root, steps, source);
+    partial_reexports::assert_partial_reexport_boundaries(root, steps, extension, source);
+    assert_missing_only_forward_with_live_callback(root, steps, extension);
+    assert_partial_inline_counts(root, steps, source);
+    assert_partial_inline_other_calls(root, steps, source);
+    assert_materialized_inline_module(root, steps, extension, source);
+    write(root, &forward, &previous);
 }
 
 /// A placeholder affects executed imports but not local or unrelated calls.

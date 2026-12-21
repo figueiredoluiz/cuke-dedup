@@ -127,6 +127,7 @@ impl DepthCutoff {
 #[derive(Clone, Debug)]
 struct ResolvedExports {
     exports: Option<RegistrationExports>,
+    omitted_named: BTreeSet<String>,
     framework: Framework,
     cacheable: bool,
     unmodeled_commonjs: bool,
@@ -139,6 +140,7 @@ impl ResolvedExports {
     fn empty() -> Self {
         Self {
             exports: None,
+            omitted_named: BTreeSet::new(),
             framework: Framework::UNKNOWN,
             cacheable: true,
             unmodeled_commonjs: false,
@@ -192,6 +194,7 @@ pub(super) struct RegistrationOutcome {
     pub(super) resolution: Option<RegistrationResolution>,
     pub(super) reason: Option<String>,
     pub(super) omitted_link: bool,
+    pub(super) omitted_named: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -241,6 +244,7 @@ impl RegistrationResolver {
                 }),
                 reason,
                 omitted_link: resolved.omitted_link,
+                omitted_named: resolved.omitted_named,
             })
         })();
         match outcome {
@@ -254,6 +258,7 @@ impl RegistrationResolver {
                 resolution: None,
                 reason: Some(format!("{error:#}")),
                 omitted_link: false,
+                omitted_named: BTreeSet::new(),
             }),
             result => result,
         }
@@ -354,42 +359,64 @@ fn resolve_active_exports(
     };
     let mut cacheable = true;
     let mut omitted_link = false;
+    let mut omitted_named = BTreeSet::new();
     let mut depth_cutoff = None;
     for reexport in reexports {
-        let (available, available_framework) = if is_supported_module(&reexport.module) {
-            (
-                registration_exports_for_module(&reexport.module),
-                framework_for_module(&reexport.module),
-            )
-        } else {
-            let resolved =
-                resolve_exports(path, &reexport.module, boundary, project, state, depth + 1)?;
-            cacheable &= resolved.cacheable;
-            unmodeled_commonjs |= resolved.unmodeled_commonjs;
-            omitted_link |= resolved.omitted_link;
-            if let Some(child) = resolved.depth_cutoff {
-                child.merge(slot, &mut depth_cutoff);
-            }
-            (resolved.exports.unwrap_or_default(), resolved.framework)
-        };
+        let (available, available_framework, direct_placeholder, child_omissions) =
+            if is_supported_module(&reexport.module) {
+                (
+                    registration_exports_for_module(&reexport.module),
+                    framework_for_module(&reexport.module),
+                    false,
+                    BTreeSet::new(),
+                )
+            } else {
+                let resolved =
+                    resolve_exports(path, &reexport.module, boundary, project, state, depth + 1)?;
+                let direct_placeholder = resolved.omitted_link && resolved.exports.is_none();
+                cacheable &= resolved.cacheable;
+                unmodeled_commonjs |= resolved.unmodeled_commonjs;
+                omitted_link |= resolved.omitted_link;
+                if let Some(child) = resolved.depth_cutoff {
+                    child.merge(slot, &mut depth_cutoff);
+                }
+                (
+                    resolved.exports.unwrap_or_default(),
+                    resolved.framework,
+                    direct_placeholder,
+                    resolved.omitted_named,
+                )
+            };
         framework = merge_framework(framework, available_framework);
         for (imported, exported) in &reexport.specifiers {
             if let Some(canonical) = available.get(imported) {
                 exports.insert(exported.clone(), canonical.clone());
+            } else if child_omissions.contains(imported)
+                || (direct_placeholder && may_name_registration(imported))
+            {
+                omitted_named.insert(exported.clone());
             }
         }
         if reexport.star {
             exports.extend(available);
         }
     }
+    omitted_named.retain(|name| !exports.contains_key(name));
     Ok(ResolvedExports {
         exports: Some(exports),
+        omitted_named,
         framework,
         cacheable,
         unmodeled_commonjs,
         omitted_link,
         depth_cutoff,
     })
+}
+
+/// Names that can denote a supported registration or callback entry point.
+fn may_name_registration(name: &str) -> bool {
+    super::frameworks::REGISTRATIONS.contains(&name)
+        || matches!(name, "defineFeature" | "autoBindSteps" | "createBdd")
 }
 
 /// Combines framework evidence: the input earlier in contract precedence wins, and the result is

@@ -33,6 +33,8 @@ type Registration = (String, String, Framework);
 #[derive(Default)]
 pub(super) struct FrameworkCalls {
     pub(super) omitted_requires: BTreeMap<String, UnresolvedModuleReason>,
+    pub(super) attributed_inline: BTreeMap<usize, String>,
+    pub(super) redundant_inline: BTreeSet<usize>,
     registrations: BTreeMap<usize, Registration>,
     pub(super) handled: BTreeSet<usize>,
     pub(super) incomplete: BTreeSet<usize>,
@@ -562,13 +564,12 @@ impl<'tree> Bindings<'tree, '_> {
     }
 }
 
-/// Selects potential inline registrations for diagnostics only. A renamed
-/// setup export can still be called with a positional callback.
+/// Finds a direct inline receiver and whether its member has registration evidence.
 fn inline_registration_receiver<'tree, 'source>(
     call: Node<'tree>,
     source: &'source [u8],
     scopes: &FileScopes,
-) -> Option<(Node<'tree>, &'source str)> {
+) -> Option<(Node<'tree>, &'source str, bool)> {
     let RegistrationCallee::Property { object, name } =
         registration_callee(call.child_by_field_name("function")?, source)?
     else {
@@ -578,16 +579,18 @@ fn inline_registration_receiver<'tree, 'source>(
     if is_supported_module(module) {
         return None;
     }
-    if REGISTRATIONS.contains(&name.as_ref())
+    let registration_like = REGISTRATIONS.contains(&name.as_ref())
         || matches!(
             name.as_ref(),
             "defineFeature" | "autoBindSteps" | "createBdd"
         )
-    {
-        return Some((object, module));
-    }
-    let callback = unwrap_registration_callee(*registration_arguments(call)?.get(1)?)?;
-    matches!(callback.kind(), "arrow_function" | "function_expression").then_some((object, module))
+        || registration_arguments(call)
+            .and_then(|arguments| arguments.get(1).copied())
+            .and_then(unwrap_registration_callee)
+            .is_some_and(|callback| {
+                matches!(callback.kind(), "arrow_function" | "function_expression")
+            });
+    Some((object, module, registration_like))
 }
 
 /// Discovers callback-scoped registrations and incomplete calls after resolving imports, bindings, mutations and escapes.
@@ -604,6 +607,7 @@ pub(super) fn discover<'tree>(
     // Collect only called receivers. Resolving a side effect or an arbitrary
     // property read here would turn unrelated links into missing registrations.
     let mut inline = Vec::new();
+    let mut direct_inline = Vec::new();
     let mut has_object = false;
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
@@ -611,7 +615,28 @@ pub(super) fn discover<'tree>(
             "ambient_declaration" => continue,
             "object" => has_object = true,
             "call_expression" => {
-                inline.extend(inline_registration_receiver(node, source, file_scopes));
+                if let Some((receiver, module, registration_like)) =
+                    inline_registration_receiver(node, source, file_scopes)
+                {
+                    if registration_like {
+                        inline.push((receiver, module));
+                    }
+                    // unreachable: both selectors required these callee fields.
+                    let function = node
+                        .child_by_field_name("function")
+                        .expect("inline call callee");
+                    let loader = receiver
+                        .child_by_field_name("function")
+                        .expect("direct require callee");
+                    direct_inline.push((
+                        node,
+                        receiver,
+                        function,
+                        loader,
+                        module,
+                        registration_like,
+                    ));
+                }
             }
             _ => {}
         }
@@ -649,6 +674,7 @@ pub(super) fn discover<'tree>(
         nodes.push(node);
         super::ast::push_named_children_reverse_scoped(node, scope, &mut pending);
     }
+    let mut omitted_named_by_module: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for node in nodes.iter().copied() {
         match node.kind() {
             "import_statement" if import_has_runtime_bindings(node) => {
@@ -715,6 +741,12 @@ pub(super) fn discover<'tree>(
                         registration_exports_for_module(module)
                     } else {
                         let outcome = resolver.registration_exports(file, module)?;
+                        if outcome.reason.is_some() {
+                            omitted_named_by_module
+                                .entry(module.to_owned())
+                                .or_default()
+                                .extend(outcome.omitted_named);
+                        }
                         if outcome.omitted_link || inline.contains(&node.id()) {
                             result.record_omission(registrations, node, module, outcome.reason);
                         }
@@ -965,6 +997,36 @@ pub(super) fn discover<'tree>(
                     result.incomplete.insert(function.start_byte());
                 }
             }
+        }
+    }
+    // A proved partial module already reports the loader failure. Keep only calls with a
+    // stable direct receiver, so unrelated uncertainty and rebound loaders stay visible.
+    let omitted_requires = &result.omitted_requires;
+    let candidates = direct_inline
+        .into_iter()
+        .filter(|(_, receiver, _, _, module, _)| {
+            (omitted_requires.contains_key(*module)
+                || super::registrations::unresolved_module_reason(registrations, module).is_some())
+                && bindings.loader_available(*receiver, false)
+        });
+    for (call, _, function, loader, module, registration_like) in candidates {
+        let omitted_member = matches!(registration_callee(function, source), Some(RegistrationCallee::Property { name, .. }) if omitted_named_by_module.get(module).is_some_and(|names| names.contains(name.as_ref())));
+        if omitted_member {
+            result
+                .attributed_inline
+                .insert(function.id(), module.to_owned());
+        } else if result.incomplete.contains(&function.start_byte())
+            && !registration_like
+            && !matches!(
+                bindings.value(function, 0, false),
+                Some(Value::Export(_) | Value::Fallback(_) | Value::Scenario(_))
+            )
+            && registration_arguments(call).is_some_and(|arguments| arguments.is_empty())
+        {
+            result.redundant_inline.insert(function.id());
+        }
+        if omitted_member || result.incomplete.contains(&loader.start_byte()) {
+            result.redundant_inline.insert(loader.id());
         }
     }
     Ok(result)
