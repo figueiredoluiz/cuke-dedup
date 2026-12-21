@@ -1,4 +1,4 @@
-use super::{git, git_shim_command, outcome, Outcome, FEATURE};
+use super::{commit_fixture, git, git_shim_command, outcome, Outcome, FEATURE};
 use assert_cmd::Command;
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -28,11 +28,7 @@ fn mixed_fixture() -> tempfile::TempDir {
     )
     .unwrap();
     symlink("../ruby-target.data", root.join("features/alias.feature")).unwrap();
-    git(root, &["init", "-q"]);
-    git(root, &["config", "user.email", "test@example.com"]);
-    git(root, &["config", "user.name", "Test"]);
-    git(root, &["add", "."]);
-    git(root, &["commit", "-qm", "initial"]);
+    commit_fixture(root);
     directory
 }
 

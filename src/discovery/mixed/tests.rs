@@ -192,6 +192,39 @@ fn mixed_selection_rejects_preselected_conventional_domains() {
     }
 }
 
+/// Eligible framework and conventional sources retain the conventional feature during selection.
+#[test]
+fn mixed_selection_accepts_eligible_conventional_domain() {
+    let (_directory, config, root) = conventional_fixture();
+    let feature = root.join("candidate.feature");
+    std::fs::write(&feature, "Feature: Candidate").unwrap();
+    let steps = root.join("steps.rb");
+    std::fs::write(&steps, "Given('ready') { work }").unwrap();
+    let mut candidate = ConventionalCandidate::new(&config).unwrap();
+    candidate.observe_directory(&root);
+    assert!(candidate.observe_feature(&feature, false));
+    let mut files = DiscoveredFiles {
+        definitions: vec![SourceFile {
+            path: config.root.join("steps.js"),
+            language: JAVASCRIPT,
+        }],
+        skipped_definitions: vec![SourceFile {
+            path: steps,
+            language: crate::ruby::RUBY,
+        }],
+        ..Default::default()
+    };
+    assert!(candidate
+        .select(&config, &DiscoveryBudget::default(), &mut files)
+        .unwrap());
+    assert!(files.mixed_suite.is_some());
+    assert!(files
+        .features
+        .iter()
+        .any(|selected| selected.path == feature));
+    assert_eq!(files.definitions.len(), 2);
+}
+
 /// A runner case alias withdraws proof only where that platform's glob can match the alias.
 #[test]
 fn mixed_selection_case_aliases_are_unresolved() {

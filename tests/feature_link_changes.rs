@@ -29,6 +29,15 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
+/// Commits a completed fixture so change filters compare against a stable base.
+fn commit_fixture(root: &Path) {
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "user.name", "Test"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "initial"]);
+}
+
 /// Creates a selected two-link chain and a distinct hard-linked control.
 fn fixture() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
@@ -44,11 +53,7 @@ fn fixture() -> tempfile::TempDir {
     .unwrap();
     symlink("target.data", root.join("middle")).unwrap();
     symlink("middle", root.join("alias.feature")).unwrap();
-    git(root, &["init", "-q"]);
-    git(root, &["config", "user.email", "test@example.com"]);
-    git(root, &["config", "user.name", "Test"]);
-    git(root, &["add", "."]);
-    git(root, &["commit", "-qm", "initial"]);
+    commit_fixture(root);
     directory
 }
 
