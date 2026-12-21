@@ -1882,17 +1882,6 @@
         }
       ]
     },
-    "src/discovery/mixed/domain_tests.rs": {
-      "tests": [
-        {
-          "name": "mixed_selection_rejects_preselected_conventional_domains",
-          "requiredStatus": "engine-invariant",
-          "stage": "session-plumbing",
-          "rationale": "An already selected conventional domain or a mixed definition set cannot be claimed again by candidate routing.",
-          "behaviorClass": "shared-engine-invariant"
-        }
-      ]
-    },
     "src/discovery/mixed/tests.rs": {
       "tests": [
         {
@@ -1928,6 +1917,13 @@
           },
           "rationale": "The conventional Ruby suite stays unselected without an observed root and fails closed when the retained path count exceeds the limit.",
           "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "mixed_selection_rejects_preselected_conventional_domains",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "An already selected conventional domain or a mixed definition set cannot be claimed again by candidate routing.",
+          "behaviorClass": "shared-engine-invariant"
         }
       ]
     },

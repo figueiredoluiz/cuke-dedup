@@ -11,8 +11,6 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
-mod domain_tests;
-#[cfg(test)]
 mod tests;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

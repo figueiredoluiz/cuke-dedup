@@ -144,6 +144,54 @@ fn mixed_selection_checks_observed_root_and_retained_path_limit() {
     assert_eq!(files, original);
 }
 
+/// Existing conventional or mixed definitions cannot be reassigned by another suite selection.
+#[test]
+fn mixed_selection_rejects_preselected_conventional_domains() {
+    for already_mixed in [false, true] {
+        let (_directory, config, root) = conventional_fixture();
+        let mut candidate = ConventionalCandidate::new(&config).unwrap();
+        candidate.observe_directory(&root);
+        assert!(candidate.observe_feature(&root.join("candidate.feature"), false));
+        let conventional = candidate.language;
+        let adapters = config.adapters();
+        let framework = adapters
+            .registrations()
+            .iter()
+            .find(|entry| {
+                adapters.comparison_domain(entry.adapter.language())
+                    != adapters.comparison_domain(conventional)
+            })
+            .unwrap()
+            .adapter
+            .language();
+        let languages = if already_mixed {
+            vec![framework, conventional]
+        } else {
+            vec![conventional]
+        };
+        let mut files = DiscoveredFiles {
+            definitions: languages
+                .into_iter()
+                .enumerate()
+                .map(|(index, language)| SourceFile {
+                    path: config.root.join(format!("selected-{index}")),
+                    language,
+                })
+                .collect(),
+            skipped_definitions: vec![SourceFile {
+                path: root.join("skipped.source"),
+                language: conventional,
+            }],
+            ..Default::default()
+        };
+        let original = files.clone();
+        let budget = DiscoveryBudget::default();
+        assert!(!candidate.select(&config, &budget, &mut files).unwrap());
+        assert_eq!(files, original);
+        assert_eq!(budget.spent(), [0; 4]);
+    }
+}
+
 /// A runner case alias withdraws proof only where that platform's glob can match the alias.
 #[test]
 fn mixed_selection_case_aliases_are_unresolved() {
