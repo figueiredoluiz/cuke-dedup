@@ -1885,6 +1885,13 @@
     "src/discovery/mixed/tests.rs": {
       "tests": [
         {
+          "name": "mixed_selection_accepts_eligible_conventional_domain",
+          "requiredStatus": "engine-invariant",
+          "stage": "session-plumbing",
+          "rationale": "Eligible framework and conventional sources retain the feature and promote the Ruby definition during mixed selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "mixed_selection_rejection_charges_configured_links_once",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
