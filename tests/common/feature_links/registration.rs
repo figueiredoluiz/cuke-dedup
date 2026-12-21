@@ -210,6 +210,7 @@ fn assert_partial_inline_other_calls(root: &std::path::Path, steps: &str, source
     ] {
         let stderr = partial_inline_stderr(root, steps, &format!("{source}\n{other}"));
         assert!(!stderr.contains("look like step registrations"), "{stderr}");
+        assert!(!stderr.contains("call(s) import"), "{stderr}");
     }
     let stderr = partial_inline_stderr(
         root,
@@ -355,6 +356,7 @@ fn assert_inline_partial_attribution(root: &std::path::Path, steps: &str, extens
     assert_partial_inline_named_causes(root, steps, source);
     assert_partial_inline_callback_forms(root, steps, source);
     partial_reexports::assert_partial_reexport_boundaries(root, steps, extension, source);
+    partial_reexports::assert_commonjs_named_omission_uncertain(root, steps, extension, source);
     assert_missing_only_forward_with_live_callback(root, steps, extension);
     assert_partial_inline_counts(root, steps, source);
     assert_partial_inline_other_calls(root, steps, source);

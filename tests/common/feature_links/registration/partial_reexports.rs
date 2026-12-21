@@ -37,6 +37,38 @@ pub(super) fn assert_partial_reexport_boundaries(
     write(root, &forward, &previous);
 }
 
+/// CommonJS named assignments can be overwritten, so they cannot prove an omitted export.
+pub(super) fn assert_commonjs_named_omission_uncertain(
+    root: &std::path::Path,
+    steps: &str,
+    extension: &str,
+    source: &str,
+) {
+    let forward = format!("forward.{extension}");
+    let previous = std::fs::read_to_string(root.join(&forward)).unwrap();
+    for override_source in ["exports.missingSuite = () => {};", ""] {
+        write(
+            root,
+            &forward,
+            &format!("exports.liveSuite = require('jest-cucumber').defineFeature; exports.missingSuite = require('./barrel').defineFeature; {override_source}"),
+        );
+        let stderr = partial_inline_stderr(
+            root,
+            steps,
+            &format!("{source}\nrequire('./forward').missingSuite(feature, () => {{}});"),
+        );
+        assert!(
+            !stderr.contains("call(s) import"),
+            "{override_source}: {stderr}"
+        );
+        assert!(
+            stderr.contains("look like step registrations"),
+            "{override_source}: {stderr}"
+        );
+    }
+    write(root, &forward, &previous);
+}
+
 /// Checks one re-export route against the final CLI warning classes.
 fn assert_reexport_case(
     root: &std::path::Path,

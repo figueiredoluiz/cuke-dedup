@@ -46,6 +46,8 @@ struct Reexport {
     module: String,
     specifiers: Vec<(String, String)>,
     star: bool,
+    /// CommonJS writes may replace this edge; only ESM named exports prove omission.
+    omission_stable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -391,8 +393,9 @@ fn resolve_active_exports(
         for (imported, exported) in &reexport.specifiers {
             if let Some(canonical) = available.get(imported) {
                 exports.insert(exported.clone(), canonical.clone());
-            } else if child_omissions.contains(imported)
-                || (direct_placeholder && may_name_registration(imported))
+            } else if reexport.omission_stable
+                && (child_omissions.contains(imported)
+                    || (direct_placeholder && may_name_registration(imported)))
             {
                 omitted_named.insert(exported.clone());
             }
@@ -592,6 +595,7 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
                             module: module.to_owned(),
                             specifiers,
                             star,
+                            omission_stable: true,
                         });
                     }
                 } else {
@@ -628,6 +632,7 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
                 module: module.clone(),
                 specifiers: vec![(imported.clone(), exported)],
                 star: false,
+                omission_stable: true,
             });
         } else if scope.rejected_loader_dependencies.contains(&local) {
             exports_incomplete = true;
@@ -689,6 +694,7 @@ fn collect_commonjs_export_assignment<'a>(
                     module: module.to_owned(),
                     specifiers: vec![(imported.to_owned(), name.to_owned())],
                     star: false,
+                    omission_stable: false,
                 });
             } else if require_specifier(right, source, &scope.loader).is_some() {
                 // `exports.steps = require('./a')` assigns the whole module object to one name; the
@@ -725,6 +731,7 @@ fn collect_commonjs_object_exports<'a>(
                 module: module.to_owned(),
                 specifiers: Vec::new(),
                 star: true,
+                omission_stable: false,
             });
             return;
         }
@@ -778,6 +785,7 @@ fn collect_commonjs_object_exports<'a>(
                         module: module.to_owned(),
                         specifiers: Vec::new(),
                         star: true,
+                        omission_stable: false,
                     });
                 } else {
                     facts.incomplete = true;
@@ -834,6 +842,7 @@ fn collect_object_assign_exports<'a>(
                 module: module.to_owned(),
                 specifiers: Vec::new(),
                 star: true,
+                omission_stable: false,
             });
         } else if !scope.is_inert(argument, source) {
             facts.incomplete = true;
