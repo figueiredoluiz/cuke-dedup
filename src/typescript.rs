@@ -493,6 +493,12 @@ fn extract_detailed_with_regex_limit(
     let mut explained_modules = BTreeSet::new();
     for (module, (count, location)) in unresolved_registration_calls.modules {
         let cause = registrations::unresolved_module_reason(&registrations, &module)
+            .or_else(|| {
+                framework_calls
+                    .omitted_requires
+                    .get(&module)
+                    .map(|recorded| recorded.reason.as_str())
+            })
             .map(|reason| format!(" ({reason})"))
             .unwrap_or_default();
         diagnostics.push(ExtractionDiagnostic {
@@ -716,12 +722,37 @@ fn push_returned_values<'tree>(body: Node<'tree>, stack: &mut Vec<Node<'tree>>) 
     }
 }
 
+/// Whether an unmodeled callee receives a registration it could invoke.
+fn passes_registration_to_unmodeled(call: Node<'_>, context: &AdapterContext<'_, '_>) -> bool {
+    call.child_by_field_name("arguments")
+        .is_some_and(|arguments| arguments_pass_registration(arguments, context))
+}
+
 /// Classifies registration-like calls whose provenance or execution cannot be established.
 fn unresolved_registration_call<'a>(
     call: Node<'_>,
     context: &'a AdapterContext<'_, '_>,
 ) -> Option<UnresolvedRegistration<'a>> {
     let function = call.child_by_field_name("function")?;
+    if let Some(module) = context
+        .framework_calls
+        .attributed_inline
+        .get(&function.id())
+    {
+        return Some(if passes_registration_to_unmodeled(call, context) {
+            UnresolvedRegistration::Passed
+        } else {
+            UnresolvedRegistration::Module(module)
+        });
+    }
+    if context
+        .framework_calls
+        .redundant_inline
+        .contains(&function.id())
+    {
+        return passes_registration_to_unmodeled(call, context)
+            .then_some(UnresolvedRegistration::Passed);
+    }
     if context
         .framework_calls
         .incomplete
@@ -748,10 +779,7 @@ fn unresolved_registration_call<'a>(
     }
     // A registration passed as an argument can be called by the receiving function, whose body the
     // analyzer does not follow. The definition it registers would be missed, so it is reported.
-    let passes_registration = call
-        .child_by_field_name("arguments")
-        .is_some_and(|arguments| arguments_pass_registration(arguments, context));
-    if passes_registration {
+    if passes_registration_to_unmodeled(call, context) {
         return Some(UnresolvedRegistration::Passed);
     }
     if let Some(module) =
