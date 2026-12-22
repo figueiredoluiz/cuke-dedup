@@ -69,6 +69,50 @@ pub(super) fn assert_commonjs_named_omission_uncertain(
     write(root, &forward, &previous);
 }
 
+/// A CommonJS export of a local alias cannot prove that a missing name survives later writes.
+pub(super) fn assert_commonjs_local_aliases_uncertain(
+    root: &std::path::Path,
+    steps: &str,
+    extension: &str,
+) {
+    let forward = format!("forward.{extension}");
+    let source = "const feature = require('jest-cucumber').loadFeature('login.feature');\nrequire('jest-cucumber').defineFeature(feature, test => test('one', steps => steps.given('ready', () => work())));\nrequire('./forward').missingSuite(feature, () => {});";
+    for (assignment, override_source) in [
+        ("exports.missingSuite = missing;", ""),
+        (
+            "exports.missingSuite = missing;",
+            "exports.missingSuite = () => {};",
+        ),
+        ("module.exports = { missingSuite: missing };", ""),
+        (
+            "module.exports = { missingSuite: missing };",
+            "exports.missingSuite = () => {};",
+        ),
+    ] {
+        write(
+            root,
+            &forward,
+            &format!(
+                "import {{ defineFeature as missing }} from './barrel'; {assignment} {override_source}"
+            ),
+        );
+        let stderr = partial_inline_stderr(root, steps, source);
+        assert!(!stderr.contains("call(s) import"), "{assignment}: {stderr}");
+        assert!(
+            !stderr.contains("look like step registrations"),
+            "{assignment}: {stderr}"
+        );
+    }
+    write(
+        root,
+        &forward,
+        "import { defineFeature as missing } from './barrel'; export { missing as missingSuite };",
+    );
+    let stderr = partial_inline_stderr(root, steps, source);
+    assert!(stderr.contains("1 call(s) import"), "{stderr}");
+    assert!(!stderr.contains("look like step registrations"), "{stderr}");
+}
+
 /// Checks one re-export route against the final CLI warning classes.
 fn assert_reexport_case(
     root: &std::path::Path,

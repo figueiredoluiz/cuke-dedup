@@ -347,11 +347,8 @@ fn assert_materialized_inline_module(
 fn assert_inline_partial_attribution(root: &std::path::Path, steps: &str, extension: &str) {
     let forward = format!("forward.{extension}");
     let previous = std::fs::read_to_string(root.join(&forward)).unwrap();
-    write(
-        root,
-        &forward,
-        "export { defineFeature as liveSuite } from 'jest-cucumber'; export { defineFeature as missingSuite } from './barrel';",
-    );
+    let partial_forward = "export { defineFeature as liveSuite } from 'jest-cucumber'; export { defineFeature as missingSuite } from './barrel';";
+    write(root, &forward, partial_forward);
     let source = "const feature = require('jest-cucumber').loadFeature('login.feature');\nrequire('./forward').liveSuite(feature, test => test('one', steps => steps.given('ready', () => work())));";
     assert_partial_inline_named_causes(root, steps, source);
     assert_partial_inline_callback_forms(root, steps, source);
@@ -360,6 +357,8 @@ fn assert_inline_partial_attribution(root: &std::path::Path, steps: &str, extens
     assert_missing_only_forward_with_live_callback(root, steps, extension);
     assert_partial_inline_counts(root, steps, source);
     assert_partial_inline_other_calls(root, steps, source);
+    partial_reexports::assert_commonjs_local_aliases_uncertain(root, steps, extension);
+    write(root, &forward, partial_forward);
     assert_materialized_inline_module(root, steps, extension, source);
     write(root, &forward, &previous);
 }

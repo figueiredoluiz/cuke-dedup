@@ -31,12 +31,35 @@ use export_values::{ExportScope, ExportValue};
 #[derive(Default)]
 struct ExportFacts {
     /// `(local, exported)` pairs, resolved against local registrations once the walk ends.
-    direct_export_names: Vec<(String, String)>,
+    direct_export_names: Vec<DirectExportName>,
     reexports: Vec<Reexport>,
     /// Set when a CommonJS `module.exports`/`exports.x` assignment uses a form the analyzer cannot
     /// turn into an export, so the file resolves to *fewer* registrations than it really has. The
     /// caller reports the file incomplete rather than treating the partial result as authoritative.
     incomplete: bool,
+}
+
+/// A local export name and whether its runtime edge cannot be replaced by a later write.
+struct DirectExportName {
+    local: String,
+    exported: String,
+    omission_stable: bool,
+}
+
+impl DirectExportName {
+    /// An ESM runtime export or directly exported local cannot be replaced by a later CommonJS write.
+    fn stable(local: String, exported: String) -> Self {
+        Self {
+            local,
+            exported,
+            omission_stable: true,
+        }
+    }
+
+    /// A directly exported local retains its own name.
+    fn stable_local(name: &str) -> Self {
+        Self::stable(name.to_owned(), name.to_owned())
+    }
 }
 
 const MAX_REEXPORT_DEPTH: usize = 16;
@@ -599,9 +622,11 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
                         });
                     }
                 } else {
-                    facts
-                        .direct_export_names
-                        .extend(export_specifiers(node, source));
+                    facts.direct_export_names.extend(
+                        export_specifiers(node, source)
+                            .into_iter()
+                            .map(|(local, exported)| DirectExportName::stable(local, exported)),
+                    );
                 }
             }
             "assignment_expression" => {
@@ -621,18 +646,21 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
         mut reexports,
         incomplete: mut exports_incomplete,
     } = facts;
-    for (local, exported) in direct_export_names {
+    for DirectExportName {
+        local,
+        exported,
+        omission_stable,
+    } in direct_export_names
+    {
         if let Some(registration) = local_registrations.get(&local).cloned() {
             direct_exports.insert(exported, registration);
         } else if let Some((module, imported)) = imported_bindings.get(&local) {
-            // `import { Given as Setup } from './a'; export { Setup as Given }` is semantically
-            // a re-export even though its syntax is split across two statements. Keeping the
-            // module edge preserves provenance through arbitrarily chained local barrels.
+            // A local alias of an imported binding remains a re-export; only a stable runtime export edge can prove an omitted name.
             reexports.push(Reexport {
                 module: module.clone(),
                 specifiers: vec![(imported.clone(), exported)],
                 star: false,
-                omission_stable: true,
+                omission_stable,
             });
         } else if scope.rejected_loader_dependencies.contains(&local) {
             exports_incomplete = true;
@@ -703,9 +731,11 @@ fn collect_commonjs_export_assignment<'a>(
             } else if right.kind() == "identifier" {
                 // `exports.Given = Given` re-exports a local binding; resolves against
                 // `local_registrations`, contributing nothing when the local is not a registration.
-                facts
-                    .direct_export_names
-                    .push((node_text(right, source).to_owned(), name.to_owned()));
+                facts.direct_export_names.push(DirectExportName {
+                    local: node_text(right, source).to_owned(),
+                    exported: name.to_owned(),
+                    omission_stable: false,
+                });
             } else if !matches!(scope.classify(right, source), ExportValue::Inert) {
                 // `exports.Given = makeGiven()`, `= cucumber.Given`, or `= { Given }` can carry a
                 // registration the analyzer cannot resolve, so it fails closed rather than dropping
@@ -752,9 +782,11 @@ fn collect_commonjs_object_exports<'a>(
             "comment" => {}
             "shorthand_property_identifier" => {
                 let name = node_text(property, source);
-                facts
-                    .direct_export_names
-                    .push((name.to_owned(), name.to_owned()));
+                facts.direct_export_names.push(DirectExportName {
+                    local: name.to_owned(),
+                    exported: name.to_owned(),
+                    omission_stable: false,
+                });
             }
             "pair" => {
                 let exported = property
@@ -763,9 +795,11 @@ fn collect_commonjs_object_exports<'a>(
                 let value = property.child_by_field_name("value");
                 if let (Some(exported), Some(value)) = (exported, value) {
                     if value.kind() == "identifier" {
-                        facts
-                            .direct_export_names
-                            .push((node_text(value, source).to_owned(), exported.to_owned()));
+                        facts.direct_export_names.push(DirectExportName {
+                            local: node_text(value, source).to_owned(),
+                            exported: exported.to_owned(),
+                            omission_stable: false,
+                        });
                     } else if !scope.is_inert(value, source) {
                         // `Given: makeGiven()` and other values that are not inert are containers
                         // the analyzer cannot introspect.
@@ -1180,7 +1214,7 @@ fn collect_create_bdd_bindings(
     source: &[u8],
     create_bdd_aliases: &BTreeSet<String>,
     local_registrations: &mut RegistrationExports,
-    direct_export_names: &mut Vec<(String, String)>,
+    direct_export_names: &mut Vec<DirectExportName>,
 ) {
     let (Some(pattern), Some(value)) = (
         declarator.child_by_field_name("name"),
@@ -1220,7 +1254,7 @@ fn collect_create_bdd_bindings(
         if let Some(registration) = available.get(registration) {
             local_registrations.insert(local.to_owned(), registration.clone());
             if directly_exported {
-                direct_export_names.push((local.to_owned(), local.to_owned()));
+                direct_export_names.push(DirectExportName::stable_local(local));
             }
         }
     }
