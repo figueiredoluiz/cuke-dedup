@@ -33,6 +33,10 @@ struct ExportFacts {
     /// `(local, exported)` pairs, resolved against local registrations once the walk ends.
     direct_export_names: Vec<DirectExportName>,
     reexports: Vec<Reexport>,
+    /// Runtime names shadow a star even when their local value is not a registration.
+    explicit_runtime_names: BTreeSet<String>,
+    /// Unknown runtime forms or mutable writes cannot prove a star-derived absence.
+    star_omission_uncertain: bool,
     /// Set when a CommonJS `module.exports`/`exports.x` assignment uses a form the analyzer cannot
     /// turn into an export, so the file resolves to *fewer* registrations than it really has. The
     /// caller reports the file incomplete rather than treating the partial result as authoritative.
@@ -79,6 +83,8 @@ enum ModuleFacts {
     Parsed {
         reexports: Vec<Reexport>,
         direct_exports: RegistrationExports,
+        explicit_runtime_names: BTreeSet<String>,
+        star_omission_uncertain: bool,
         framework: Framework,
         /// A CommonJS export assignment used a form the analyzer does not model, so the resolved
         /// exports may be a subset of what the module registers.
@@ -156,6 +162,7 @@ struct ResolvedExports {
     framework: Framework,
     cacheable: bool,
     unmodeled_commonjs: bool,
+    star_omission_uncertain: bool,
     omitted_link: bool,
     depth_cutoff: Option<Box<DepthCutoff>>,
 }
@@ -169,6 +176,7 @@ impl ResolvedExports {
             framework: Framework::UNKNOWN,
             cacheable: true,
             unmodeled_commonjs: false,
+            star_omission_uncertain: false,
             omitted_link: false,
             depth_cutoff: None,
         }
@@ -373,6 +381,8 @@ fn resolve_active_exports(
     let ModuleFacts::Parsed {
         reexports,
         direct_exports: mut exports,
+        explicit_runtime_names,
+        mut star_omission_uncertain,
         mut framework,
         exports_incomplete: mut unmodeled_commonjs,
     } = module
@@ -385,6 +395,12 @@ fn resolve_active_exports(
     let mut cacheable = true;
     let mut omitted_link = false;
     let mut omitted_named = BTreeSet::new();
+    let mut star_omissions = BTreeSet::new();
+    let stable_star_count = reexports
+        .iter()
+        .filter(|reexport| reexport.star && reexport.omission_stable)
+        .count();
+    star_omission_uncertain |= stable_star_count > 1;
     let mut depth_cutoff = None;
     for reexport in reexports {
         let (available, available_framework, direct_placeholder, child_omissions) =
@@ -401,6 +417,8 @@ fn resolve_active_exports(
                 let direct_placeholder = resolved.omitted_link && resolved.exports.is_none();
                 cacheable &= resolved.cacheable;
                 unmodeled_commonjs |= resolved.unmodeled_commonjs;
+                star_omission_uncertain |=
+                    resolved.star_omission_uncertain || resolved.depth_cutoff.is_some();
                 omitted_link |= resolved.omitted_link;
                 if let Some(child) = resolved.depth_cutoff {
                     child.merge(slot, &mut depth_cutoff);
@@ -424,8 +442,21 @@ fn resolve_active_exports(
             }
         }
         if reexport.star {
-            exports.extend(available);
+            if reexport.omission_stable && stable_star_count == 1 {
+                star_omissions.extend(child_omissions.into_iter().filter(|name| name != "default"));
+            }
+            // Explicit ESM names win regardless of the source order of star declarations.
+            exports.extend(
+                available
+                    .into_iter()
+                    .filter(|(name, _)| !explicit_runtime_names.contains(name)),
+            );
         }
+    }
+    if !star_omission_uncertain && !unmodeled_commonjs {
+        star_omissions
+            .retain(|name| !explicit_runtime_names.contains(name) && !exports.contains_key(name));
+        omitted_named.extend(star_omissions);
     }
     omitted_named.retain(|name| !exports.contains_key(name));
     Ok(ResolvedExports {
@@ -434,6 +465,7 @@ fn resolve_active_exports(
         framework,
         cacheable,
         unmodeled_commonjs,
+        star_omission_uncertain,
         omitted_link,
         depth_cutoff,
     })
@@ -582,15 +614,129 @@ fn read_module(path: &Path, state: &mut ResolutionState) -> Result<Option<Module
                 path.display()
             );
         }
-        Some(collect_module_facts(&tree, &source))
+        Some(collect_module_facts(
+            &tree,
+            &source,
+            ecmascript_language(path) == Some(super::JAVASCRIPT),
+        ))
     } else {
         None
     };
     Ok(module)
 }
 
+/// Records ESM runtime names that take precedence over a star without treating inert values as registrations.
+fn collect_explicit_runtime_names(export: Node<'_>, source: &[u8], facts: &mut ExportFacts) {
+    let mut cursor = export.walk();
+    let children: Vec<_> = export.named_children(&mut cursor).collect();
+    if let Some(clause) = children
+        .iter()
+        .find(|child| child.kind() == "export_clause")
+    {
+        collect_export_clause_names(*clause, source, facts);
+        return;
+    }
+    if let Some(namespace) = children
+        .iter()
+        .find(|child| child.kind() == "namespace_export")
+    {
+        record_runtime_name(namespace.named_child(0), source, facts);
+        return;
+    }
+    if is_star_export(export) || export.child_by_field_name("source").is_some() {
+        return;
+    }
+    let mut cursor = export.walk();
+    if export
+        .children(&mut cursor)
+        .any(|child| child.kind() == "default")
+    {
+        return;
+    }
+    if let Some(declaration) = export.child_by_field_name("declaration") {
+        collect_declaration_names(declaration, source, facts);
+    } else {
+        facts.star_omission_uncertain = true;
+    }
+}
+
+/// Records a single proven runtime name or blocks star absence when the grammar omits it.
+fn record_runtime_name(name: Option<Node<'_>>, source: &[u8], facts: &mut ExportFacts) {
+    if let Some(name) = name.and_then(|name| static_export_name(name, source)) {
+        facts.explicit_runtime_names.insert(name.to_owned());
+    } else {
+        facts.star_omission_uncertain = true;
+    }
+}
+
+/// Returns an export name only when its source spelling is statically exact.
+fn static_export_name<'a>(name: Node<'_>, source: &'a [u8]) -> Option<&'a str> {
+    match name.kind() {
+        "identifier" | "property_identifier" => {
+            Some(node_text(name, source)).filter(|value| !value.contains('\\'))
+        }
+        "string" => string_literal(name, source).filter(|value| !value.contains('\\')),
+        _ => None,
+    }
+}
+
+/// Collects named export specifiers while ignoring erased type-only specifiers.
+fn collect_export_clause_names(clause: Node<'_>, source: &[u8], facts: &mut ExportFacts) {
+    let mut cursor = clause.walk();
+    for specifier in clause.named_children(&mut cursor) {
+        if specifier.kind() != "export_specifier" || is_type_only_specifier(specifier) {
+            continue;
+        }
+        record_runtime_name(
+            specifier
+                .child_by_field_name("alias")
+                .or_else(|| specifier.child_by_field_name("name")),
+            source,
+            facts,
+        );
+    }
+}
+
+/// Collects direct runtime declarations without treating erased or unsupported forms as named exports.
+fn collect_declaration_names(declaration: Node<'_>, source: &[u8], facts: &mut ExportFacts) {
+    match declaration.kind() {
+        "interface_declaration" | "type_alias_declaration" | "ambient_declaration" => {}
+        "lexical_declaration" | "variable_declaration" => {
+            collect_variable_export_names(declaration, source, facts);
+        }
+        "function_declaration"
+        | "generator_function_declaration"
+        | "class_declaration"
+        | "enum_declaration"
+        | "internal_module" => {
+            record_runtime_name(declaration.child_by_field_name("name"), source, facts);
+        }
+        _ => facts.star_omission_uncertain = true,
+    }
+}
+
+/// A destructured or unknown variable declaration cannot prove a star-derived name absent.
+fn collect_variable_export_names(declaration: Node<'_>, source: &[u8], facts: &mut ExportFacts) {
+    let mut cursor = declaration.walk();
+    for declarator in declaration.named_children(&mut cursor) {
+        if declarator.kind() != "variable_declarator" {
+            continue;
+        }
+        match declarator.child_by_field_name("name") {
+            Some(name) if name.kind() == "identifier" => {
+                record_runtime_name(Some(name), source, facts);
+            }
+            _ => facts.star_omission_uncertain = true,
+        }
+    }
+}
+
 /// Collects supported local registrations and ESM/CommonJS export edges, retaining unmodeled-export incompleteness.
-fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
+fn collect_module_facts(
+    tree: &tree_sitter::Tree,
+    source: &str,
+    js_star_proof: bool,
+) -> ModuleFacts {
     let source = source.as_bytes();
     let scope = ExportScope::new(tree.root_node(), source);
     let mut create_bdd_aliases = BTreeSet::new();
@@ -636,7 +782,10 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
         push_named_children_reverse(node, &mut stack);
     }
 
-    let mut facts = ExportFacts::default();
+    let mut facts = ExportFacts {
+        star_omission_uncertain: !js_star_proof,
+        ..ExportFacts::default()
+    };
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         match node.kind() {
@@ -650,6 +799,7 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
                 );
             }
             "export_statement" if !is_type_only_declaration(node) => {
+                collect_explicit_runtime_names(node, source, &mut facts);
                 if let Some(module) = import_module(node, source) {
                     let specifiers = export_specifiers(node, source);
                     let star = is_star_export(node);
@@ -672,6 +822,9 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
             "assignment_expression" => {
                 collect_commonjs_export_assignment(node, source, &scope, &mut facts);
             }
+            "augmented_assignment_expression" => {
+                collect_augmented_commonjs_export_assignment(node, source, &mut facts);
+            }
             "call_expression" => {
                 collect_object_assign_exports(node, source, &scope, &mut facts);
             }
@@ -684,6 +837,8 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
     let ExportFacts {
         direct_export_names,
         mut reexports,
+        explicit_runtime_names,
+        star_omission_uncertain,
         incomplete: mut exports_incomplete,
     } = facts;
     for DirectExportName {
@@ -714,8 +869,29 @@ fn collect_module_facts(tree: &tree_sitter::Tree, source: &str) -> ModuleFacts {
     ModuleFacts::Parsed {
         reexports,
         direct_exports,
+        explicit_runtime_names,
+        star_omission_uncertain,
         framework,
         exports_incomplete,
+    }
+}
+
+/// An augmented CommonJS write can replace an export but cannot prove a stable name.
+fn collect_augmented_commonjs_export_assignment(
+    node: Node<'_>,
+    source: &[u8],
+    facts: &mut ExportFacts,
+) {
+    if matches!(export_position(node), ExportPosition::InsideCallable) {
+        return;
+    }
+    if node
+        .child_by_field_name("left")
+        .and_then(|left| commonjs_export_target(left, source))
+        .is_some()
+    {
+        facts.incomplete = true;
+        facts.star_omission_uncertain = true;
     }
 }
 
@@ -743,10 +919,11 @@ fn collect_commonjs_export_assignment<'a>(
         ExportPosition::ModuleConditional => {
             if target.is_some() {
                 facts.incomplete = true;
+                facts.star_omission_uncertain = true;
             }
             return;
         }
-        ExportPosition::ModuleBody => {}
+        ExportPosition::ModuleBody => facts.star_omission_uncertain |= target.is_some(),
     }
     let right = node.child_by_field_name("right");
     match (target, right) {
@@ -906,10 +1083,12 @@ fn collect_object_assign_exports<'a>(
         // A conditional merge into `module.exports` may hide registrations; fail closed.
         ExportPosition::ModuleConditional => {
             facts.incomplete = true;
+            facts.star_omission_uncertain = true;
             return;
         }
         ExportPosition::ModuleBody => {}
     }
+    facts.star_omission_uncertain = true;
     for argument in arguments {
         if let Some(module) = require_specifier(argument, source, &scope.loader) {
             facts.reexports.push(Reexport {
@@ -1350,11 +1529,16 @@ fn export_specifiers(export: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
     let mut stack = vec![export];
     while let Some(node) = stack.pop() {
         if node.kind() == "export_specifier" && !is_type_only_specifier(node) {
-            if let Some(name) = node.child_by_field_name("name") {
-                let imported = node_text(name, source);
+            if let Some(imported) = node
+                .child_by_field_name("name")
+                .and_then(|name| static_export_name(name, source))
+            {
                 let exported = node
                     .child_by_field_name("alias")
-                    .map_or(imported, |alias| node_text(alias, source));
+                    .map_or(Some(imported), |alias| static_export_name(alias, source));
+                let Some(exported) = exported else {
+                    continue;
+                };
                 specifiers.push((imported.to_owned(), exported.to_owned()));
             }
         }
