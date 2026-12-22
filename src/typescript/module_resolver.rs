@@ -220,6 +220,7 @@ pub(super) struct RegistrationOutcome {
     pub(super) reason: Option<String>,
     pub(super) omitted_link: bool,
     pub(super) omitted_named: BTreeSet<String>,
+    pub(super) resource_limit: Option<ResolutionResourceLimit>,
 }
 
 #[derive(Default)]
@@ -270,6 +271,7 @@ impl RegistrationResolver {
                 reason,
                 omitted_link: resolved.omitted_link,
                 omitted_named: resolved.omitted_named,
+                resource_limit: None,
             })
         })();
         match outcome {
@@ -284,6 +286,7 @@ impl RegistrationResolver {
                 reason: Some(format!("{error:#}")),
                 omitted_link: false,
                 omitted_named: BTreeSet::new(),
+                resource_limit: resource_limit(&error),
             }),
             result => result,
         }
@@ -361,10 +364,7 @@ fn resolve_active_exports(
     depth: usize,
 ) -> Result<ResolvedExports> {
     if !state.resolutions_started.admit(1) {
-        bail!(
-            "registration module graph exceeds the {}-state resolution limit",
-            state.resolutions_started.limit()
-        );
+        return Err(GlobalResolutionLimit::States(state.resolutions_started.limit()).into());
     }
 
     let Some((slot, module)) = load_module(path, state)? else {
@@ -477,10 +477,7 @@ fn load_module(path: &Path, state: &mut ResolutionState) -> Result<Option<(usize
         .saturating_add(state.failed_modules.len())
         >= MAX_REGISTRATION_MODULES
     {
-        bail!(
-            "registration module graph exceeds the {}-module resolution limit",
-            MAX_REGISTRATION_MODULES
-        );
+        return Err(GlobalResolutionLimit::Modules(MAX_REGISTRATION_MODULES).into());
     }
     let module = read_module(path, state).inspect_err(|error| {
         if error.is::<ModuleByteLimit>() {
@@ -494,6 +491,49 @@ fn load_module(path: &Path, state: &mut ResolutionState) -> Result<Option<(usize
     let module = module.map(|facts| (state.modules.len(), facts));
     state.modules.insert(path.to_owned(), module.clone());
     Ok(module)
+}
+
+/// A global module or state budget refused additional resolution work.
+#[derive(Debug)]
+enum GlobalResolutionLimit {
+    Modules(usize),
+    States(usize),
+}
+
+impl std::fmt::Display for GlobalResolutionLimit {
+    /// Preserves the source-localized module and resolution-state diagnostics.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Modules(limit) => write!(
+                formatter,
+                "registration module graph exceeds the {limit}-module resolution limit"
+            ),
+            Self::States(limit) => write!(
+                formatter,
+                "registration module graph exceeds the {limit}-state resolution limit"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GlobalResolutionLimit {}
+
+/// Distinguishes a global stop from a source-specific byte refusal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ResolutionResourceLimit {
+    Global,
+    ModuleBytes,
+}
+
+/// Classifies only typed work refusals; source-specific parse failures remain independent.
+fn resource_limit(error: &anyhow::Error) -> Option<ResolutionResourceLimit> {
+    if error.is::<GlobalResolutionLimit>() {
+        Some(ResolutionResourceLimit::Global)
+    } else if error.is::<ModuleByteLimit>() {
+        Some(ResolutionResourceLimit::ModuleBytes)
+    } else {
+        None
+    }
 }
 
 /// A source refused before its bytes were admitted to the registration module graph.
