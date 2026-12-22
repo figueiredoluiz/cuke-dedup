@@ -15,7 +15,7 @@ use super::frameworks::{
     callback_model, export, is_supported_module, registration_exports_for_module,
     RegistrationExport, RegistrationExportKind, RegistrationExports, REGISTRATIONS,
 };
-use super::module_resolver::{require_specifier, RegistrationResolver};
+use super::module_resolver::{require_specifier, RegistrationResolver, ResolutionResourceLimit};
 use super::node_text;
 use super::registrations::{
     for_each_import_binding, registration_arguments, registration_callee,
@@ -569,7 +569,7 @@ fn inline_registration_receiver<'tree, 'source>(
     call: Node<'tree>,
     source: &'source [u8],
     scopes: &FileScopes,
-) -> Option<(Node<'tree>, &'source str, bool)> {
+) -> Option<(Node<'tree>, &'source str, String, bool)> {
     let RegistrationCallee::Property { object, name } =
         registration_callee(call.child_by_field_name("function")?, source)?
     else {
@@ -590,7 +590,7 @@ fn inline_registration_receiver<'tree, 'source>(
             .is_some_and(|callback| {
                 matches!(callback.kind(), "arrow_function" | "function_expression")
             });
-    Some((object, module, registration_like))
+    Some((object, module, name.into_owned(), registration_like))
 }
 
 /// Discovers callback-scoped registrations and incomplete calls after resolving imports, bindings, mutations and escapes.
@@ -615,7 +615,7 @@ pub(super) fn discover<'tree>(
             "ambient_declaration" => continue,
             "object" => has_object = true,
             "call_expression" => {
-                if let Some((receiver, module, registration_like)) =
+                if let Some((receiver, module, name, registration_like)) =
                     inline_registration_receiver(node, source, file_scopes)
                 {
                     if registration_like {
@@ -634,6 +634,7 @@ pub(super) fn discover<'tree>(
                         function,
                         loader,
                         module,
+                        name,
                         registration_like,
                     ));
                 }
@@ -643,9 +644,55 @@ pub(super) fn discover<'tree>(
         push_named_children_reverse(node, &mut pending);
     }
     if !callback_framework && !has_object {
-        for (call, module) in inline {
+        let mut proved_missing = BTreeSet::new();
+        // Keep the existing callback-shaped omission probe and its exact named proof together.
+        for (_, receiver, function, loader, module, name, _) in
+            direct_inline.iter().filter(|entry| entry.6)
+        {
             let outcome = resolver.registration_exports(file, module)?;
-            result.record_omission(registrations, call, module, outcome.reason);
+            let proved = outcome.reason.is_some() && outcome.omitted_named.contains(name);
+            result.record_omission(registrations, *receiver, module, outcome.reason);
+            if proved {
+                proved_missing.insert(((*module).to_owned(), name.clone()));
+                result
+                    .attributed_inline
+                    .insert(function.id(), (*module).to_owned());
+                result.redundant_inline.insert(loader.id());
+            }
+        }
+        // A named export can be omitted even when this file has no callback-framework
+        // evidence. The direct receiver has already passed the shared loader check;
+        // attribute only names the resolver proves absent, without enabling extraction.
+        let mut globally_limited = false;
+        for (_, receiver, function, loader, module, name, _) in
+            direct_inline.into_iter().filter(|entry| !entry.6)
+        {
+            if globally_limited {
+                if proved_missing.contains(&(module.to_owned(), name)) {
+                    result
+                        .attributed_inline
+                        .insert(function.id(), module.to_owned());
+                    result.redundant_inline.insert(loader.id());
+                }
+                continue;
+            }
+            let outcome = resolver.registration_exports(file, module)?;
+            let proved = outcome.reason.is_some() && outcome.omitted_named.contains(&name);
+            if let Some(limit) = outcome.resource_limit {
+                result.record_omission(registrations, receiver, module, outcome.reason);
+                if limit == ResolutionResourceLimit::Global {
+                    globally_limited = true;
+                }
+                continue;
+            }
+            if proved {
+                result.record_omission(registrations, receiver, module, outcome.reason);
+                proved_missing.insert((module.to_owned(), name));
+                result
+                    .attributed_inline
+                    .insert(function.id(), module.to_owned());
+                result.redundant_inline.insert(loader.id());
+            }
         }
         return Ok(result);
     }
@@ -1004,13 +1051,15 @@ pub(super) fn discover<'tree>(
     let omitted_requires = &result.omitted_requires;
     let candidates = direct_inline
         .into_iter()
-        .filter(|(_, receiver, _, _, module, _)| {
+        .filter(|(_, receiver, _, _, module, _, _)| {
             (omitted_requires.contains_key(*module)
                 || super::registrations::unresolved_module_reason(registrations, module).is_some())
                 && bindings.loader_available(*receiver, false)
         });
-    for (call, _, function, loader, module, registration_like) in candidates {
-        let omitted_member = matches!(registration_callee(function, source), Some(RegistrationCallee::Property { name, .. }) if omitted_named_by_module.get(module).is_some_and(|names| names.contains(name.as_ref())));
+    for (call, _, function, loader, module, name, registration_like) in candidates {
+        let omitted_member = omitted_named_by_module
+            .get(module)
+            .is_some_and(|names| names.contains(&name));
         if omitted_member {
             result
                 .attributed_inline

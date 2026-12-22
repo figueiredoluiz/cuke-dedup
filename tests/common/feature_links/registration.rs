@@ -1,3 +1,6 @@
+#[path = "registration/callback_free.rs"]
+mod callback_free;
+
 #[path = "registration/partial_reexports.rs"]
 mod partial_reexports;
 
@@ -323,7 +326,7 @@ fn assert_materialized_inline_module(
     write(
         root,
         &format!("barrel.{extension}"),
-        "export { defineFeature } from 'jest-cucumber';",
+        "export { defineFeature } from \"jest-cucumber\";",
     );
     write(
         root,
