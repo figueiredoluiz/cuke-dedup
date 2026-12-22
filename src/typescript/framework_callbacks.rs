@@ -644,6 +644,7 @@ pub(super) fn discover<'tree>(
         push_named_children_reverse(node, &mut pending);
     }
     if !callback_framework && !has_object {
+        let mut proved_missing = BTreeSet::new();
         // Keep the existing callback-shaped omission probe and its exact named proof together.
         for (_, receiver, function, loader, module, name, _) in
             direct_inline.iter().filter(|entry| entry.6)
@@ -652,6 +653,7 @@ pub(super) fn discover<'tree>(
             let proved = outcome.reason.is_some() && outcome.omitted_named.contains(name);
             result.record_omission(registrations, *receiver, module, outcome.reason);
             if proved {
+                proved_missing.insert(((*module).to_owned(), name.clone()));
                 result
                     .attributed_inline
                     .insert(function.id(), (*module).to_owned());
@@ -661,19 +663,31 @@ pub(super) fn discover<'tree>(
         // A named export can be omitted even when this file has no callback-framework
         // evidence. The direct receiver has already passed the shared loader check;
         // attribute only names the resolver proves absent, without enabling extraction.
+        let mut globally_limited = false;
         for (_, receiver, function, loader, module, name, _) in
             direct_inline.into_iter().filter(|entry| !entry.6)
         {
-            let outcome = resolver.registration_exports(file, module)?;
-            if let Some(limit) = outcome.resource_limit {
-                result.record_omission(registrations, receiver, module, outcome.reason);
-                if limit == ResolutionResourceLimit::Global {
-                    break;
+            if globally_limited {
+                if proved_missing.contains(&(module.to_owned(), name)) {
+                    result
+                        .attributed_inline
+                        .insert(function.id(), module.to_owned());
+                    result.redundant_inline.insert(loader.id());
                 }
                 continue;
             }
-            if outcome.reason.is_some() && outcome.omitted_named.contains(&name) {
+            let outcome = resolver.registration_exports(file, module)?;
+            let proved = outcome.reason.is_some() && outcome.omitted_named.contains(&name);
+            if let Some(limit) = outcome.resource_limit {
                 result.record_omission(registrations, receiver, module, outcome.reason);
+                if limit == ResolutionResourceLimit::Global {
+                    globally_limited = true;
+                }
+                continue;
+            }
+            if proved {
+                result.record_omission(registrations, receiver, module, outcome.reason);
+                proved_missing.insert((module.to_owned(), name));
                 result
                     .attributed_inline
                     .insert(function.id(), module.to_owned());

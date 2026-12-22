@@ -529,7 +529,7 @@ pub(super) enum ResolutionResourceLimit {
 fn resource_limit(error: &anyhow::Error) -> Option<ResolutionResourceLimit> {
     if error.is::<GlobalResolutionLimit>() {
         Some(ResolutionResourceLimit::Global)
-    } else if error.is::<ModuleByteLimit>() {
+    } else if error.is::<ModuleByteLimit>() || error.is::<InputLimitExceeded>() {
         Some(ResolutionResourceLimit::ModuleBytes)
     } else {
         None

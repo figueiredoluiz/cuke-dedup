@@ -6548,6 +6548,76 @@
         }
       ]
     },
+    "tests/common/feature_links/registration/callback_free.rs": {
+      "tests": [
+        {
+          "name": "missing_named_inline_call_without_framework_evidence",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Direct CommonJS calls to a named ESM re-export receive omitted-module attribution without callback-framework evidence. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "repeated_callback_free_omissions_share_one_cause",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Repeated direct CommonJS calls count attributed omissions under one module cause. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_free_unknown_members_keep_uncertainty",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Dynamic and unrelated CommonJS member names cannot inherit a named ESM omission. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_free_untrusted_loaders_stay_unattributed",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Shadowed and rebound CommonJS loaders cannot supply omitted-name attribution. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "materialized_callback_free_module_is_complete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Materializing a named ESM re-export removes its direct CommonJS call omission cause. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_free_unrelated_modules_do_not_change_the_cause",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Ordinary CommonJS module calls do not gain the named ESM omission cause. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_free_resolution_limit_is_incomplete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Direct CommonJS receiver resolution reports an incomplete cause at its module graph limit without inventing an attributed call. Semantic residue: ruby_load_budget_is_shared_across_selected_definition_files covers Ruby dependency budget exhaustion.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "proved_inline_call_survives_later_resolution_limit",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A named ESM omission proved by an inline CommonJS callback call survives later receiver-budget exhaustion. Semantic residue: ruby_load_budget_is_shared_across_selected_definition_files covers Ruby dependency budget exhaustion.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_free_byte_refusal_keeps_later_named_proof",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A refused CommonJS module read cannot suppress a later smaller ESM omission proof. Semantic residue: ruby_load_bytes_budget_preserves_findings_and_marks_the_cut_incomplete covers Ruby dependency byte limits.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_free_single_input_refusal_keeps_later_named_proof",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A single oversized CommonJS module read reports its refusal without suppressing a later named ESM omission proof. Semantic residue: ruby_load_bytes_budget_preserves_findings_and_marks_the_cut_incomplete covers Ruby dependency byte limits.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_free_unproved_routes_stay_unattributed",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Star re-exports and replaceable CommonJS assignments do not prove a named omission. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
     "tests/feature_link_changes/mixed.rs": {
       "tests": [
         {

@@ -44,6 +44,18 @@ fn checked_control(output: &std::process::Output, incomplete: bool) -> String {
     stderr
 }
 
+/// Runs one source while retaining the supported definition and strict completeness control.
+fn checked_target(
+    root: &std::path::Path,
+    extension: &str,
+    calls: &str,
+    incomplete: bool,
+) -> String {
+    write_target(root, extension, calls);
+    let output = run_strict_changed(root);
+    checked_control(&output, incomplete)
+}
+
 /// Produces distinct ordinary calls that consume the shared resolver budget.
 fn many_helper_calls(root: &std::path::Path, extension: &str) -> String {
     write(root, ".gitignore", "node_modules/\n");
@@ -189,9 +201,7 @@ fn callback_free_unrelated_modules_do_not_change_the_cause() {
             calls.push_str(&format!("require('./helper{index}').enabled();\n"));
         }
         calls.push_str("require('./forward').missingSuite(feature);");
-        write_target(root, extension, &calls);
-        let output = run_strict_changed(root);
-        let stderr = checked_control(&output, true);
+        let stderr = checked_target(root, extension, &calls, true);
         assert_eq!(stderr.matches("module `./forward`").count(), 1, "{stderr}");
         assert!(stderr.contains("1 call(s) import"), "{stderr}");
         assert!(!stderr.contains("module `./helper"), "{stderr}");
@@ -222,14 +232,36 @@ fn proved_inline_call_survives_later_resolution_limit() {
         let dir = fixture(extension);
         let root = dir.path();
         let mut calls = many_helper_calls(root, extension);
-        calls.push_str("require('./forward').missingSuite(feature, () => {});");
-        write_target(root, extension, &calls);
-        let output = run_strict_changed(root);
-        let stderr = checked_control(&output, true);
+        calls.push_str("require('./forward').missingSuite(feature, () => {});\n");
+        calls.push_str("require('./forward').missingSuite(feature);");
+        let stderr = checked_target(root, extension, &calls, true);
         assert_eq!(stderr.matches("module `./forward`").count(), 1, "{stderr}");
         assert_eq!(stderr.matches("resolution limit").count(), 1, "{stderr}");
-        assert_eq!(stderr.matches("1 call(s) import").count(), 1, "{stderr}");
+        assert_eq!(stderr.matches("2 call(s) import").count(), 1, "{stderr}");
     }
+}
+
+/// A single oversized ordinary module keeps its cause without suppressing a later named proof.
+#[test]
+fn callback_free_single_input_refusal_keeps_later_named_proof() {
+    let dir = fixture("js");
+    let root = dir.path();
+    write(root, ".gitignore", "node_modules/\n");
+    let mut oversized = "exports.enabled = () => true;\n".to_owned();
+    oversized.push_str(&" ".repeat(8 * 1024 * 1024));
+    write(root, "node_modules/oversized.js", &oversized);
+    write_target(root, "js", "require('./node_modules/oversized').enabled();\nrequire('./forward').missingSuite(feature);");
+
+    let output = run_strict_changed(root);
+    let stderr = checked_control(&output, true);
+    assert_eq!(
+        stderr.matches("module `./node_modules/oversized`").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(stderr.contains("input limit"), "{stderr}");
+    assert_eq!(stderr.matches("module `./forward`").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("1 call(s) import").count(), 1, "{stderr}");
 }
 
 /// A file that exceeds remaining bytes cannot suppress a later smaller proved omission.
