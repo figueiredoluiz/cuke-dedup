@@ -56,6 +56,17 @@ fn checked_target(
     checked_control(&output, incomplete)
 }
 
+/// A paired run proves that this fixture still attributes a stable named omission.
+fn assert_named_omission_still_detected(root: &std::path::Path, extension: &str) {
+    let stderr = checked_target(
+        root,
+        extension,
+        "require('./forward').missingSuite(feature);",
+        true,
+    );
+    assert!(stderr.contains("1 call(s) import"), "{stderr}");
+}
+
 /// Produces distinct ordinary calls that consume the shared resolver budget.
 fn many_helper_calls(root: &std::path::Path, extension: &str) -> String {
     write(root, ".gitignore", "node_modules/\n");
@@ -128,6 +139,7 @@ fn callback_free_unknown_members_keep_uncertainty() {
             let stderr = checked_control(&output, incomplete);
             assert!(!stderr.contains("call(s) import"), "{call}: {stderr}");
         }
+        assert_named_omission_still_detected(root, extension);
     }
 }
 
@@ -159,6 +171,7 @@ fn callback_free_untrusted_loaders_stay_unattributed() {
                 "{call}: {stderr}"
             );
         }
+        assert_named_omission_still_detected(root, extension);
     }
 }
 
@@ -182,6 +195,12 @@ fn materialized_callback_free_module_is_complete() {
         let stderr = checked_control(&output, false);
         assert!(!stderr.contains("module `./forward`"), "{stderr}");
         assert!(!stderr.contains("call(s) import"), "{stderr}");
+        super::assert_materialized_inline_module(
+            root,
+            &format!("steps.{extension}"),
+            extension,
+            "const feature = require('jest-cucumber').loadFeature('login.feature');",
+        );
     }
 }
 
@@ -312,10 +331,21 @@ fn callback_free_unproved_routes_stay_unattributed() {
     for extension in ["js", "ts"] {
         let dir = fixture(extension);
         let root = dir.path();
-        for forward in [
-            "export * from './barrel'; export const missingSuite = () => {};",
-            "exports.missingSuite = require('./barrel').defineFeature; exports.missingSuite = () => {};",
+        let barrel = format!("barrel.{extension}");
+        let placeholder = std::fs::read_to_string(root.join(&barrel)).unwrap();
+        for (forward, live_forward, materialized_barrel) in [
+            (
+                "export * from './barrel'; export const missingSuite = () => {};",
+                "export * from './barrel';",
+                "export { defineFeature as missingSuite } from \"jest-cucumber\";",
+            ),
+            (
+                "exports.missingSuite = require('./barrel').defineFeature; exports.missingSuite = () => {};",
+                "exports.missingSuite = require('./barrel').defineFeature;",
+                "export { defineFeature } from \"jest-cucumber\";",
+            ),
         ] {
+            write(root, &barrel, &placeholder);
             write(root, &format!("forward.{extension}"), forward);
             write_target(root, extension, "require('./forward').missingSuite(feature);");
             let output = run_strict_changed(root);
@@ -323,6 +353,15 @@ fn callback_free_unproved_routes_stay_unattributed() {
             let report = summary(&output.stdout);
             assert_eq!(report["summary"]["definitionsAnalyzed"], 1, "{forward}: {stderr}");
             assert!(!stderr.contains("call(s) import"), "{forward}: {stderr}");
+            write(root, &barrel, materialized_barrel);
+            write(root, &format!("forward.{extension}"), live_forward);
+            write_target(root, extension, "require('./forward').missingSuite(require('jest-cucumber').loadFeature('login.feature'), test => test('live', steps => steps.given('also ready', () => work())));");
+            let output = run_strict_changed(root);
+            let stderr = checked_stderr(&output, 1);
+            let report = summary(&output.stdout);
+            assert_eq!(report["summary"]["definitionsAnalyzed"], 2, "{forward}: {stderr}");
+            assert_eq!(report["summary"]["byRule"]["duplicate-handler"], 1, "{forward}: {stderr}");
+            assert_eq!(report["corpus"]["incomplete"], false, "{forward}: {stderr}");
         }
     }
 }

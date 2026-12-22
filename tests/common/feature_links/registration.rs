@@ -326,7 +326,7 @@ fn assert_materialized_inline_module(
     write(
         root,
         &format!("barrel.{extension}"),
-        "export { defineFeature } from 'jest-cucumber';",
+        "export { defineFeature } from \"jest-cucumber\";",
     );
     write(
         root,
