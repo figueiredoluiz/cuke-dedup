@@ -89,6 +89,38 @@ pub(super) fn assert_cases(
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Module-load exposure changes completeness only when control flow can skip the call.
+const INITIALIZER_CALLS: &[(&str, bool)] = &[
+    ("const x = mutate(exports);", false),
+    ("if (mutate(exports)) {}", false),
+    ("const x = mutate(exports) && flag;", false),
+    ("const x = mutate(exports) ? true : false;", false),
+    ("for (let x = mutate(exports); x; x--) {}", false),
+    ("(function () { mutate(exports); }).call(null);", false),
+    ("(function () { mutate(exports); }).apply(null, []);", false),
+    (
+        "if (flag) (function () { mutate(exports); }).bind(null);",
+        false,
+    ),
+    ("if (flag) mutate(exports);", true),
+    ("if (flag) (function () { mutate(exports); })();", true),
+    (
+        "if (flag) (function () { mutate(exports); }).call(null);",
+        true,
+    ),
+    (
+        "if (flag) (function () { mutate(exports); }).apply(null, []);",
+        true,
+    ),
+    (
+        "if (flag) (function () { mutate(other); }).call(null);",
+        false,
+    ),
+    ("const x = flag && mutate(exports);", true),
+    ("const x = flag ? mutate(exports) : false;", true),
+    ("switch (flag) { case 1: mutate(exports); }", true),
+];
+
 /// An initializer executes at module load; only control flow makes its export effects incomplete.
 fn assert_initializer(
     root: &std::path::Path,
@@ -105,17 +137,7 @@ fn assert_initializer(
         forward,
         "export { defineFeature as liveSuite } from 'jest-cucumber'; export * from './middle';",
     );
-    for (call, incomplete) in [
-        ("const x = mutate(exports);", false),
-        ("if (mutate(exports)) {}", false),
-        ("const x = mutate(exports) && flag;", false),
-        ("const x = mutate(exports) ? true : false;", false),
-        ("for (let x = mutate(exports); x; x--) {}", false),
-        ("if (flag) mutate(exports);", true),
-        ("const x = flag && mutate(exports);", true),
-        ("const x = flag ? mutate(exports) : false;", true),
-        ("switch (flag) { case 1: mutate(exports); }", true),
-    ] {
+    for &(call, incomplete) in INITIALIZER_CALLS {
         write(
             root,
             middle_path,

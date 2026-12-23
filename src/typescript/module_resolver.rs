@@ -1072,7 +1072,7 @@ fn mark_export_object_exposure(node: Node<'_>, source: &[u8], facts: &mut Export
     if !has_export_argument {
         return;
     }
-    match export_object_call_position(node) {
+    match export_object_call_position(node, source) {
         ExportPosition::InsideCallable => {}
         ExportPosition::ModuleBody => facts.star_omission_uncertain = true,
         ExportPosition::ModuleConditional => {
@@ -1083,12 +1083,12 @@ fn mark_export_object_exposure(node: Node<'_>, source: &[u8], facts: &mut Export
 }
 
 /// Classifies an export-object call by its actual module-load execution path.
-fn export_object_call_position(mut node: Node<'_>) -> ExportPosition {
+fn export_object_call_position(mut node: Node<'_>, source: &[u8]) -> ExportPosition {
     let mut conditional = false;
     while let Some(parent) = node.parent() {
         match parent.kind() {
             "arrow_function" | "function_expression" => {
-                let Some(invocation) = immediate_invocation(parent) else {
+                let Some(invocation) = immediate_invocation(parent, source) else {
                     return ExportPosition::InsideCallable;
                 };
                 node = invocation;
@@ -1113,20 +1113,35 @@ fn export_object_call_position(mut node: Node<'_>) -> ExportPosition {
 }
 
 /// A direct call or construction executes an expression callable without a separate call graph.
-fn immediate_invocation(mut callable: Node<'_>) -> Option<Node<'_>> {
+fn immediate_invocation<'tree>(mut callable: Node<'tree>, source: &[u8]) -> Option<Node<'tree>> {
     while let Some(wrapper) = callable
         .parent()
         .filter(|parent| parent.kind() == "parenthesized_expression")
     {
         callable = wrapper;
     }
-    let invocation = callable.parent()?;
+    let invoked_value = call_or_apply_member(callable, source).unwrap_or(callable);
+    let invocation = invoked_value.parent()?;
     let field = match invocation.kind() {
         "call_expression" => "function",
         "new_expression" => "constructor",
         _ => return None, // fail-closed: other parents do not prove direct execution.
     };
-    (invocation.child_by_field_name(field) == Some(callable)).then_some(invocation)
+    (invocation.child_by_field_name(field) == Some(invoked_value)).then_some(invocation)
+}
+
+/// Returns only a direct `.call` or `.apply` member of this function value.
+fn call_or_apply_member<'tree>(callable: Node<'tree>, source: &[u8]) -> Option<Node<'tree>> {
+    let member = callable.parent()?;
+    if member.kind() != "member_expression"
+        || member.child_by_field_name("object") != Some(callable)
+    {
+        return None; // fail-closed: this helper handles only direct .call/.apply members.
+    }
+    let property = member.child_by_field_name("property")?;
+    (property.kind() == "property_identifier"
+        && matches!(node_text(property, source), "call" | "apply"))
+    .then_some(member)
 }
 
 /// Ancestors that can skip an exposure even when the enclosing module executes.

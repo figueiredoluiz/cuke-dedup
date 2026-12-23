@@ -1081,6 +1081,45 @@ fn commonjs_conditional_module_level_exports_fail_closed() {
     }
 }
 
+/// Function-value invocation affects completeness only when an export mutation may be conditional.
+#[test]
+fn conditional_function_value_calls_preserve_export_diagnostics() {
+    for (call, incomplete) in [
+        ("if (flag) mutate(exports);", true),
+        ("if (flag) (function () { mutate(exports); })();", true),
+        (
+            "if (flag) (function () { mutate(exports); }).call(null);",
+            true,
+        ),
+        (
+            "if (flag) (function () { mutate(exports); }).apply(null, []);",
+            true,
+        ),
+        ("(function () { mutate(exports); }).call(null);", false),
+        ("(function () { mutate(exports); }).apply(null, []);", false),
+        (
+            "if (flag) (function () { mutate(exports); }).bind(null);",
+            false,
+        ),
+        (
+            "if (flag) (function () { mutate(other); }).call(null);",
+            false,
+        ),
+        ("function later() { mutate(exports); }", false),
+    ] {
+        let source = format!("export {{ Given }} from '@cucumber/cucumber'; {call}");
+        let outcome = resolve_barrel(&[("barrel.js", &source)], "./barrel");
+        assert!(
+            outcome
+                .resolution
+                .as_ref()
+                .is_some_and(|resolved| resolved.exports.contains_key("Given")),
+            "{call}"
+        );
+        assert_eq!(outcome.reason.is_some(), incomplete, "{call}");
+    }
+}
+
 /// A bracket-notation export target on `exports`/`module.exports` — static or dynamic key — names
 /// something the analyzer does not model, so it fails closed instead of being dropped silently.
 #[test]
