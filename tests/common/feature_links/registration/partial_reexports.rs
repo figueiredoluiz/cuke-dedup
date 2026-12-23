@@ -171,6 +171,7 @@ pub(super) fn assert_partial_reexport_boundaries(
     }
     assert_materialized_star(root, steps, extension, source, &forward, &middle_path);
     if extension == "js" {
+        super::export_object_calls::assert_cases(root, steps, source, &forward, &middle_path);
         assert_escaped_reexport_dependency(root, steps, source, &forward, &middle_path);
         assert_cross_language_star_is_uncertain(root, steps, source, &forward);
     }
@@ -416,7 +417,7 @@ pub(super) fn assert_commonjs_local_aliases_uncertain(
 }
 
 /// Checks one re-export route against the final CLI warning classes.
-fn assert_reexport_case(
+pub(super) fn assert_reexport_case(
     root: &std::path::Path,
     steps: &str,
     source: &str,

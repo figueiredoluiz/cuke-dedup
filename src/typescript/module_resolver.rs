@@ -832,6 +832,7 @@ fn collect_module_facts(
                 collect_augmented_commonjs_export_assignment(node, source, &mut facts);
             }
             "call_expression" => {
+                mark_export_object_exposure(node, source, &mut facts);
                 collect_object_assign_exports(node, source, &scope, &mut facts);
             }
             _ => {}
@@ -1054,6 +1055,108 @@ fn collect_commonjs_object_exports<'a>(
             _ => facts.incomplete = true,
         }
     }
+}
+
+/// A module-scope call receiving the export object may change names hidden by a star export.
+fn mark_export_object_exposure(node: Node<'_>, source: &[u8], facts: &mut ExportFacts) {
+    let has_export_argument = node
+        .child_by_field_name("arguments")
+        .is_some_and(|arguments| {
+            let mut cursor = arguments.walk();
+            let mut children = arguments.named_children(&mut cursor);
+            children.any(|argument| is_export_object_argument(argument, source))
+        });
+    if !has_export_argument {
+        return;
+    }
+    match export_object_call_position(node) {
+        ExportPosition::InsideCallable => {}
+        ExportPosition::ModuleBody => facts.star_omission_uncertain = true,
+        ExportPosition::ModuleConditional => {
+            facts.star_omission_uncertain = true;
+            facts.incomplete = true;
+        }
+    }
+}
+
+/// Classifies an export-object call by its actual module-load execution path.
+fn export_object_call_position(mut node: Node<'_>) -> ExportPosition {
+    let mut conditional = false;
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "arrow_function" | "function_expression" => {
+                let Some(invocation) = immediate_invocation(parent) else {
+                    return ExportPosition::InsideCallable;
+                };
+                node = invocation;
+                continue;
+            }
+            "function_declaration"
+            | "generator_function_declaration"
+            | "generator_function"
+            | "method_definition"
+            | "class_declaration"
+            | "abstract_class_declaration"
+            | "class" => return ExportPosition::InsideCallable,
+            _ => conditional |= is_conditional_exposure_ancestor(parent, node),
+        }
+        node = parent;
+    }
+    if conditional {
+        ExportPosition::ModuleConditional
+    } else {
+        ExportPosition::ModuleBody
+    }
+}
+
+/// A direct call or construction executes an expression callable without a separate call graph.
+fn immediate_invocation(mut callable: Node<'_>) -> Option<Node<'_>> {
+    while let Some(wrapper) = callable
+        .parent()
+        .filter(|parent| parent.kind() == "parenthesized_expression")
+    {
+        callable = wrapper;
+    }
+    let invocation = callable.parent()?;
+    let field = match invocation.kind() {
+        "call_expression" => "function",
+        "new_expression" => "constructor",
+        _ => return None, // fail-closed: other parents do not prove direct execution.
+    };
+    (invocation.child_by_field_name(field) == Some(callable)).then_some(invocation)
+}
+
+/// Ancestors that can skip an exposure even when the enclosing module executes.
+fn is_conditional_exposure_ancestor(node: Node<'_>, child: Node<'_>) -> bool {
+    match node.kind() {
+        "if_statement" | "ternary_expression" | "while_statement" => {
+            node.child_by_field_name("condition") != Some(child)
+        }
+        "for_statement" => {
+            node.child_by_field_name("initializer") != Some(child)
+                && node.child_by_field_name("condition") != Some(child)
+        }
+        "switch_statement" | "for_in_statement" | "for_of_statement" | "do_statement"
+        | "try_statement" | "catch_clause" | "finally_clause" | "with_statement" => true,
+        "binary_expression" => {
+            node.child_by_field_name("operator")
+                .is_some_and(|operator| matches!(operator.kind(), "&&" | "||" | "??"))
+                && node.child_by_field_name("right") == Some(child)
+        }
+        _ => false, // pattern-ok: other ancestor shapes do not themselves skip execution.
+    }
+}
+
+/// Recognizes the export object itself, without treating a property value as the whole object.
+fn is_export_object_argument(mut node: Node<'_>, source: &[u8]) -> bool {
+    while let Some(inner) = node
+        .named_child(0)
+        .filter(|_| node.kind() == "parenthesized_expression")
+    {
+        node = inner;
+    }
+    (node.kind() == "identifier" && node_text(node, source) == "exports")
+        || is_module_exports(node, source)
 }
 
 /// Records `Object.assign(module.exports, require('./a'), { … })` as re-exports.
