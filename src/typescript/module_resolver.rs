@@ -1,8 +1,8 @@
 use super::assertions::RequireBindings;
 use super::ast::{
-    call_string_argument, import_has_runtime_bindings, import_module, import_requires_loader,
-    is_star_export, is_top_level_variable, is_type_only_declaration, is_type_only_specifier,
-    push_named_children_reverse, string_literal,
+    call_string_argument, export_has_runtime_bindings, import_has_runtime_bindings, import_module,
+    import_requires_loader, is_star_export, is_top_level_variable, is_type_only_declaration,
+    is_type_only_specifier, push_named_children_reverse, string_literal,
 };
 use super::frameworks::{
     framework_for_module, is_supported_module, registration_exports_for_framework,
@@ -803,7 +803,13 @@ fn collect_module_facts(
                 if let Some(module) = import_module(node, source) {
                     let specifiers = export_specifiers(node, source);
                     let star = is_star_export(node);
-                    if star || !specifiers.is_empty() {
+                    let mut cursor = node.walk();
+                    let runtime_clause = node
+                        .named_children(&mut cursor)
+                        .any(|child| child.kind() == "export_clause")
+                        && export_has_runtime_bindings(node);
+                    // An undecodable runtime name still depends on its source module.
+                    if star || runtime_clause {
                         facts.reexports.push(Reexport {
                             module: module.to_owned(),
                             specifiers,

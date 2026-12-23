@@ -1,4 +1,4 @@
-use super::{partial_inline_stderr, write};
+use super::{checked_stderr, partial_inline_stderr, run_strict_changed, summary, write};
 
 type ReexportCase = (bool, &'static str, &'static str, bool);
 
@@ -171,9 +171,79 @@ pub(super) fn assert_partial_reexport_boundaries(
     }
     assert_materialized_star(root, steps, extension, source, &forward, &middle_path);
     if extension == "js" {
+        assert_escaped_reexport_dependency(root, steps, source, &forward, &middle_path);
         assert_cross_language_star_is_uncertain(root, steps, source, &forward);
     }
     write(root, &forward, &previous);
+}
+
+/// Unknown imported spelling still visits its source without inventing a named registration.
+fn assert_escaped_reexport_dependency(
+    root: &std::path::Path,
+    steps: &str,
+    source: &str,
+    forward: &str,
+    middle: &str,
+) {
+    write(
+        root,
+        middle,
+        "export { defineFeature as missingSuite } from './barrel';",
+    );
+    let call = format!("{source}\nrequire('./forward').missingSuite(feature, () => {{}});");
+    assert_escaped_reexport_read_failure(root, steps, forward, &call);
+    for (effect_path, effect_source, attributed) in [
+        ("effects.cjs", "exports.other = () => {};", false),
+        ("effects.js", "export const Given = () => {};", true),
+    ] {
+        write(root, effect_path, effect_source);
+        write_escaped_reexport(root, forward, effect_path);
+        let stderr = partial_inline_stderr(root, steps, &call);
+        assert_eq!(
+            stderr.contains("1 call(s) import"),
+            attributed,
+            "{effect_path}: {stderr}"
+        );
+        assert_eq!(
+            stderr.contains("look like step registrations"),
+            !attributed,
+            "{effect_path}: {stderr}"
+        );
+        std::fs::remove_file(root.join(effect_path)).unwrap();
+    }
+}
+
+/// A source read failure must reach the importer's existing failure diagnostic.
+fn assert_escaped_reexport_read_failure(
+    root: &std::path::Path,
+    steps: &str,
+    forward: &str,
+    call: &str,
+) {
+    let unreadable = "node_modules/effects.js";
+    std::fs::create_dir_all(root.join("node_modules")).unwrap();
+    std::fs::write(root.join(unreadable), [0xff]).unwrap();
+    write_escaped_reexport(root, forward, unreadable);
+    write(root, steps, call);
+    let output = run_strict_changed(root);
+    let stderr = checked_stderr(&output, 2);
+    let report = summary(&output.stdout);
+    assert!(stderr.contains("not valid UTF-8"), "{stderr}");
+    assert!(!stderr.contains("1 call(s) import"), "{stderr}");
+    assert_eq!(report["corpus"]["incomplete"], true, "{stderr}");
+    assert_eq!(report["summary"]["definitionsAnalyzed"], 0, "{stderr}");
+    std::fs::remove_file(root.join(unreadable)).unwrap();
+}
+
+/// Use one escaped imported spelling for each dependency outcome.
+fn write_escaped_reexport(root: &std::path::Path, forward: &str, effect_path: &str) {
+    write(
+        root,
+        forward,
+        &format!(
+            "export {{ defineFeature as liveSuite }} from 'jest-cucumber'; export * from './middle'; export {{ \"\\u0047iven\" as unrelated }} from './{effect_path}';"
+        ),
+    );
 }
 
 /// A JavaScript star cannot use a TypeScript child's omission without type provenance.
