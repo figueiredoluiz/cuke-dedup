@@ -1,6 +1,9 @@
 #[path = "registration/callback_free.rs"]
 mod callback_free;
 
+#[path = "registration/export_object_calls.rs"]
+mod export_object_calls;
+
 #[path = "registration/partial_reexports.rs"]
 mod partial_reexports;
 
