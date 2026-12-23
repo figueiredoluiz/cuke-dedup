@@ -836,12 +836,12 @@ fn read_module(path: &Path, state: &mut ResolutionState) -> Result<Option<Module
             );
         }
         let language = ecmascript_language(path);
-        // fail-closed: .cts and TSX need their own final-outcome proof.
+        // fail-closed: other TypeScript suffixes and TSX need separate proof.
         let stable_star_proof = language == Some(super::JAVASCRIPT)
             || (language == Some(super::TYPESCRIPT)
                 && path
                     .extension()
-                    .is_some_and(|suffix| suffix == "ts" || suffix == "mts"));
+                    .is_some_and(|suffix| suffix == "ts" || suffix == "mts" || suffix == "cts"));
         Some(collect_module_facts(&tree, &source, stable_star_proof))
     } else {
         None
@@ -1158,6 +1158,9 @@ fn collect_module_facts(
     let mut star_omission_unprovable = !stable_star_proof;
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
+        if is_erased_export_capability_syntax(node) {
+            continue;
+        }
         star_omission_unprovable |= may_access_dynamic_exports(node, source);
         match node.kind() {
             "import_statement"
@@ -1308,6 +1311,41 @@ fn collect_module_facts(
         framework,
         exports_incomplete,
     }
+}
+
+/// Excludes erased TypeScript syntax without hiding runtime CommonJS export effects.
+fn is_erased_export_capability_syntax(node: Node<'_>) -> bool {
+    is_erased_assertion_type(node)
+        || match node.kind() {
+            "ambient_declaration"
+            | "implements_clause"
+            | "interface_declaration"
+            | "type_alias_declaration"
+            | "type_annotation"
+            | "type_arguments"
+            | "type_identifier"
+            | "type_parameters" => true,
+            "import_statement" | "export_statement" => is_type_only_declaration(node),
+            "import_specifier" | "export_specifier" => is_type_only_specifier(node),
+            _ => false,
+        }
+}
+
+/// Identifies only the type child of a well-formed assertion, leaving its runtime value visible.
+fn is_erased_assertion_type(node: Node<'_>) -> bool {
+    let Some(parent) = node
+        .parent()
+        .filter(|parent| matches!(parent.kind(), "as_expression" | "satisfies_expression"))
+    else {
+        return false;
+    };
+    let mut cursor = parent.walk();
+    let mut children = parent.named_children(&mut cursor);
+    let _runtime_expression = children.next();
+    children
+        .next()
+        .is_some_and(|erased_type| erased_type.id() == node.id())
+        && children.next().is_none()
 }
 
 /// An augmented CommonJS write can replace an export but cannot prove a stable name.

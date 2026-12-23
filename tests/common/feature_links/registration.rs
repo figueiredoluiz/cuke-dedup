@@ -1,6 +1,9 @@
 #[path = "registration/callback_free.rs"]
 mod callback_free;
 
+#[path = "registration/cts_entrypoints.rs"]
+mod cts_entrypoints;
+
 #[path = "registration/direct_missing_import.rs"]
 mod direct_missing_import;
 
