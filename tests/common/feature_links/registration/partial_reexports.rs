@@ -1,5 +1,8 @@
 use super::{checked_stderr, partial_inline_stderr, run_strict_changed, summary, write};
 
+#[path = "typescript_star_omissions.rs"]
+mod typescript_star_omissions;
+
 type ReexportCase = (bool, &'static str, &'static str, bool);
 
 /// Runtime precedence, uncertainty and stable omission outcomes shared by JavaScript and TypeScript.
@@ -135,7 +138,7 @@ const REEXPORT_CASES: &[ReexportCase] = &[
     (true, "", "export * from './chain';", true),
 ];
 
-/// Stable named omissions remain available in both grammars; single-star proof is JavaScript-only.
+/// Stable named and same-language star omissions remain available in both grammars.
 pub(super) fn assert_partial_reexport_boundaries(
     root: &std::path::Path,
     steps: &str,
@@ -156,7 +159,6 @@ pub(super) fn assert_partial_reexport_boundaries(
         "export { defineFeature as missingSuite } from './barrel';",
     );
     for &(star, local_override, middle, attributed) in REEXPORT_CASES {
-        let attributed = attributed && (extension == "js" || !star);
         assert_reexport_case(
             root,
             steps,
@@ -167,13 +169,13 @@ pub(super) fn assert_partial_reexport_boundaries(
         );
     }
     if extension == "ts" {
-        assert_ts_reexport_cases(root, steps, source, &forward, &middle_path);
+        typescript_star_omissions::assert_cases(root, steps, source, &forward, &middle_path);
     }
     assert_materialized_star(root, steps, extension, source, &forward, &middle_path);
     if extension == "js" {
         super::export_object_calls::assert_cases(root, steps, source, &forward, &middle_path);
         assert_escaped_reexport_dependency(root, steps, source, &forward, &middle_path);
-        assert_cross_language_star_is_uncertain(root, steps, source, &forward);
+        assert_cross_language_star_is_uncertain(root, steps, source, &forward, "typed.ts", "typed");
     }
     write(root, &forward, &previous);
 }
@@ -247,22 +249,24 @@ fn write_escaped_reexport(root: &std::path::Path, forward: &str, effect_path: &s
     );
 }
 
-/// A JavaScript star cannot use a TypeScript child's omission without type provenance.
+/// A star cannot transfer omission proof between different source grammars.
 fn assert_cross_language_star_is_uncertain(
     root: &std::path::Path,
     steps: &str,
     source: &str,
     forward: &str,
+    child_filename: &str,
+    child_specifier: &str,
 ) {
     write(
         root,
-        "typed.ts",
+        child_filename,
         "export { defineFeature as missingSuite } from './barrel';",
     );
     write(
         root,
         forward,
-        "export { defineFeature as liveSuite } from 'jest-cucumber'; export * from './typed';",
+        &format!("export {{ defineFeature as liveSuite }} from 'jest-cucumber'; export * from './{child_specifier}';"),
     );
     let stderr = partial_inline_stderr(
         root,
@@ -271,52 +275,7 @@ fn assert_cross_language_star_is_uncertain(
     );
     assert!(!stderr.contains("1 call(s) import"), "{stderr}");
     assert!(stderr.contains("look like step registrations"), "{stderr}");
-    std::fs::remove_file(root.join("typed.ts")).unwrap();
-}
-
-/// TypeScript star omissions remain generic until local type-only aliases have provenance.
-fn assert_ts_reexport_cases(
-    root: &std::path::Path,
-    steps: &str,
-    source: &str,
-    forward: &str,
-    middle: &str,
-) {
-    for declaration in [
-        " export interface missingSuite { value: string }",
-        " export enum missingSuite { A }",
-        " export namespace missingSuite { export const value = 1; }",
-        " interface Missing {} export { Missing as missingSuite };",
-        " export abstract class missingSuite {}",
-        " export = Missing;",
-    ] {
-        assert_reexport_case(
-            root,
-            steps,
-            source,
-            forward,
-            middle,
-            (
-                true,
-                declaration,
-                "export { defineFeature as missingSuite } from './barrel';",
-                false,
-            ),
-        );
-    }
-    assert_reexport_case(
-        root,
-        steps,
-        source,
-        forward,
-        middle,
-        (
-            true,
-            " type Missing = () => void; export type { Missing as missingSuite };",
-            "export { defineFeature as missingSuite } from './barrel';",
-            false,
-        ),
-    );
+    std::fs::remove_file(root.join(child_filename)).unwrap();
 }
 
 /// A materialized child supplies a registration through both star edges without an omission warning.

@@ -88,8 +88,10 @@ fn branching_diamond_reexports_are_memoized_by_path_and_remaining_depth() {
     }
 
     let (boundary, mut project, mut state) = export_graph_session(directory.path());
-    let resolved =
+    let (language, resolved) =
         resolve_exports(&importer, "./root", &boundary, &mut project, &mut state, 0).unwrap();
+
+    assert_eq!(language, Some(super::super::TYPESCRIPT));
 
     assert_eq!(
         resolved
@@ -113,7 +115,7 @@ fn branching_diamond_reexports_are_memoized_by_path_and_remaining_depth() {
         MAX_REEXPORT_DEPTH,
     )
     .unwrap();
-    let partial = resolve_exports(
+    let (_, partial) = resolve_exports(
         &importer,
         "./root",
         &boundary,
@@ -258,7 +260,7 @@ fn cached_partial_exports_preserve_depth_and_commonjs_reasons() {
     let mut project = ProjectResolution::for_root(root);
     let mut state = ResolutionState::default();
     for _ in 0..2 {
-        let resolved = resolve_exports(
+        let (_, resolved) = resolve_exports(
             &root.join("steps.ts"),
             "./barrel",
             root,
@@ -370,8 +372,10 @@ fn cycles_do_not_poison_context_dependent_export_results() {
     fs::write(directory.path().join("b.ts"), "export * from './a';\n").unwrap();
 
     let (boundary, mut project, mut state) = export_graph_session(directory.path());
-    let from_a = resolve_exports(&importer, "./a", &boundary, &mut project, &mut state, 0).unwrap();
-    let from_b = resolve_exports(&importer, "./b", &boundary, &mut project, &mut state, 0).unwrap();
+    let (_, from_a) =
+        resolve_exports(&importer, "./a", &boundary, &mut project, &mut state, 0).unwrap();
+    let (_, from_b) =
+        resolve_exports(&importer, "./b", &boundary, &mut project, &mut state, 0).unwrap();
 
     assert_eq!(
         from_a
