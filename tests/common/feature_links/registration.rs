@@ -7,6 +7,9 @@ mod direct_missing_import;
 #[path = "registration/export_object_calls.rs"]
 mod export_object_calls;
 
+#[path = "registration/missing_target.rs"]
+mod missing_target;
+
 #[path = "registration/partial_reexports.rs"]
 mod partial_reexports;
 

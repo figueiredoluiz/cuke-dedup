@@ -39,6 +39,8 @@ pub(super) struct RegistrationNames {
     namespaces: BTreeMap<String, RegistrationExports>,
     /// Why a specifier could not be resolved statically, keyed by module specifier.
     unresolved_reasons: BTreeMap<String, UnresolvedModuleReason>,
+    /// A missing star edge is explained only if a reached named import uses it.
+    partial_star_reasons: BTreeMap<String, String>,
     pub(super) framework: Framework,
     scoped: ScopedRegistrations,
     configured: BTreeSet<String>,
@@ -59,6 +61,8 @@ struct ScopedRegistrations {
     factories: BTreeSet<BindingKey>,
     /// Bindings that name a registration of a module that failed to resolve, with that module.
     unresolved_aliases: BTreeMap<BindingKey, String>,
+    /// Unmatched ESM names from a partial star, requiring a callback-shaped call.
+    partial_star_aliases: BTreeMap<BindingKey, String>,
     /// Bindings that name a namespace or default import of a module that failed to resolve.
     unresolved_namespaces: BTreeMap<BindingKey, String>,
 }
@@ -73,6 +77,7 @@ impl ScopedRegistrations {
             namespaces: BTreeMap::new(),
             factories: BTreeSet::new(),
             unresolved_aliases: BTreeMap::new(),
+            partial_star_aliases: BTreeMap::new(),
             unresolved_namespaces: BTreeMap::new(),
         }
     }
@@ -122,6 +127,12 @@ impl ScopedRegistrations {
     /// is an unresolved registration import or a local alias of one.
     fn unresolved_alias(&self, node: Node<'_>, name: &str) -> Option<&str> {
         self.evidence(&self.unresolved_aliases, node, name)
+            .map(String::as_str)
+    }
+
+    /// Returns an uncertain static-star source only for the nearest runtime binding.
+    fn partial_star_alias(&self, node: Node<'_>, name: &str) -> Option<&str> {
+        self.evidence(&self.partial_star_aliases, node, name)
             .map(String::as_str)
     }
 
@@ -216,12 +227,19 @@ struct RegistrationDiscovery<'tree> {
     namespace_aliases: Vec<(Node<'tree>, String, String)>,
     shadowed_defaults: BTreeSet<String>,
     unresolved_reasons: BTreeMap<String, UnresolvedModuleReason>,
+    partial_stars: BTreeMap<String, PartialStar>,
     /// Local identifiers proven to be Playwright-BDD's `createBdd` export.
     create_bdd_factories: BTreeSet<String>,
     /// Locally declared functions that may forward to a registration, resolved after imports.
     wrapper_candidates: Vec<WrapperCandidate>,
     wrapper_writes: BTreeSet<BindingKey>,
     scoped: ScopedRegistrations,
+}
+
+/// Missing star targets and known runtime names of one partially resolved ESM module.
+struct PartialStar {
+    targets: BTreeSet<String>,
+    runtime_names: BTreeSet<String>,
 }
 
 /// A local function that forwards its own leading parameters to `forwards_to`.
@@ -299,6 +317,17 @@ pub(super) fn unresolved_module_reason<'a>(
         .map(|recorded| recorded.reason.as_str())
 }
 
+/// Explains a reached named import from an ESM module with an uninspected star target.
+pub(super) fn partial_star_reason<'a>(
+    registrations: &'a RegistrationNames,
+    module: &str,
+) -> Option<&'a str> {
+    registrations
+        .partial_star_reasons
+        .get(module)
+        .map(String::as_str)
+}
+
 /// Returns every specifier that failed static resolution, with its cause.
 pub(super) fn unresolved_module_reasons(
     registrations: &RegistrationNames,
@@ -312,14 +341,24 @@ pub(super) fn unresolved_module_reasons(
 /// Returns the unresolved module behind an alias, a local alias of one, or a recognized
 /// registration member of an unresolved namespace, each at its nearest lexical binding.
 pub(super) fn unresolved_registration_module<'a>(
+    call: Node<'_>,
     function: Node<'_>,
     source: &[u8],
     registrations: &'a RegistrationNames,
 ) -> Option<&'a str> {
     match registration_callee(function, source)? {
-        RegistrationCallee::Identifier(name) => {
-            registrations.scoped.unresolved_alias(function, name)
-        }
+        RegistrationCallee::Identifier(name) => registrations
+            .scoped
+            .unresolved_alias(function, name)
+            .or_else(|| {
+                registration_arguments(call)
+                    .and_then(|arguments| arguments.get(1).copied())
+                    .and_then(unwrap_registration_callee)
+                    .filter(|callback| {
+                        matches!(callback.kind(), "arrow_function" | "function_expression")
+                    })
+                    .and_then(|_| registrations.scoped.partial_star_alias(function, name))
+            }),
         RegistrationCallee::Property { object, name } if REGISTRATIONS.contains(&name.as_ref()) => {
             registrations
                 .scoped
@@ -472,6 +511,17 @@ pub(super) fn detect_registrations(
                 } else if !is_type_only_declaration(node) && exports.is_none() {
                     if let Some(module) = module {
                         collect_unresolved_imports(node, source, module, &mut discovered);
+                    }
+                }
+                if let Some(module) = module {
+                    if let Some(partial) = discovered.partial_stars.get(module) {
+                        collect_partial_star_imports(
+                            node,
+                            source,
+                            module,
+                            partial,
+                            &mut discovered.scoped,
+                        );
                     }
                 }
                 // Every runtime import owns its local bindings, including unsupported exports
@@ -664,8 +714,24 @@ pub(super) fn detect_registrations(
                 changed |= discovered
                     .scoped
                     .unresolved_aliases
-                    .insert(key, module)
+                    .insert(key.clone(), module)
                     .is_none();
+            }
+            let target_key = discovered.scoped.key(*target, target_name);
+            if !discovered.wrapper_writes.contains(&key)
+                && !discovered.wrapper_writes.contains(&target_key)
+            {
+                if let Some(module) = discovered
+                    .scoped
+                    .partial_star_alias(*target, target_name)
+                    .map(str::to_owned)
+                {
+                    changed |= discovered
+                        .scoped
+                        .partial_star_aliases
+                        .insert(key, module)
+                        .is_none();
+                }
             }
         }
     }
@@ -701,6 +767,22 @@ pub(super) fn detect_registrations(
         fallback_aliases: discovered.fallback_aliases,
         namespaces: discovered.namespaces,
         unresolved_reasons: discovered.unresolved_reasons,
+        partial_star_reasons: discovered
+            .partial_stars
+            .into_iter()
+            .map(|(module, partial)| {
+                let targets = partial
+                    .targets
+                    .into_iter()
+                    .map(|target| format!("`{target}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    module,
+                    format!("static star target {targets} could not be resolved"),
+                )
+            })
+            .collect(),
         framework: effective_framework,
         scoped: discovered.scoped,
         configured: configured.clone(),
@@ -1025,6 +1107,25 @@ fn collect_unresolved_imports(
     });
 }
 
+/// Keeps only unmatched runtime named bindings from a partial ESM star for reached-call checks.
+fn collect_partial_star_imports(
+    import: Node<'_>,
+    source: &[u8],
+    module: &str,
+    partial: &PartialStar,
+    scoped: &mut ScopedRegistrations,
+) {
+    for_each_import_binding(import, source, |binding| {
+        if let ImportBinding::Named { exported, local } = binding {
+            if !partial.runtime_names.contains(exported) {
+                scoped
+                    .partial_star_aliases
+                    .insert((local.to_owned(), scoped.root), module.to_owned());
+            }
+        }
+    });
+}
+
 /// Binds an import's names to the registrations its module exports.
 ///
 /// A default import binds no registrations. No supported package has a default export: each
@@ -1152,6 +1253,19 @@ fn resolve_local_module_exports<'tree>(
     module_paths: &mut BTreeMap<String, std::path::PathBuf>,
 ) -> Result<Option<RegistrationExports>> {
     let outcome = resolver.registration_exports(file_path, module)?;
+    if !outcome.missing_star_targets.is_empty()
+        && outcome.resolution.as_ref().is_some_and(|resolution| {
+            super::framework_callbacks::uses_callbacks(resolution.framework)
+        })
+    {
+        discovered.partial_stars.insert(
+            module.to_owned(),
+            PartialStar {
+                targets: outcome.missing_star_targets,
+                runtime_names: outcome.runtime_names,
+            },
+        );
+    }
     if let Some(reason) = outcome.reason {
         if node.kind() == "import_statement" {
             let root = discovered.scoped.root;

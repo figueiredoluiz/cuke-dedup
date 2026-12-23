@@ -493,6 +493,7 @@ fn extract_detailed_with_regex_limit(
     let mut explained_modules = BTreeSet::new();
     for (module, (count, location)) in unresolved_registration_calls.modules {
         let cause = registrations::unresolved_module_reason(&registrations, &module)
+            .or_else(|| registrations::partial_star_reason(&registrations, &module))
             .or_else(|| {
                 framework_calls
                     .omitted_requires
@@ -783,7 +784,7 @@ fn unresolved_registration_call<'a>(
         return Some(UnresolvedRegistration::Passed);
     }
     if let Some(module) =
-        unresolved_registration_module(function, context.source, context.registrations)
+        unresolved_registration_module(call, function, context.source, context.registrations)
     {
         return Some(UnresolvedRegistration::Module(module));
     }
