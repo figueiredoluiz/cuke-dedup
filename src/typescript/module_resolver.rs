@@ -6,8 +6,8 @@ use super::ast::{
     string_literal,
 };
 use super::frameworks::{
-    framework_for_module, is_supported_module, registration_exports_for_framework,
-    registration_exports_for_module, RegistrationExports,
+    framework_for_module, is_supported_module, may_name_registration,
+    registration_exports_for_framework, registration_exports_for_module, RegistrationExports,
 };
 use super::node_text;
 use super::project_resolution::{
@@ -475,12 +475,6 @@ fn resolve_active_exports(
         omitted_link,
         depth_cutoff,
     })
-}
-
-/// Names that can denote a supported registration or callback entry point.
-fn may_name_registration(name: &str) -> bool {
-    super::frameworks::REGISTRATIONS.contains(&name)
-        || matches!(name, "defineFeature" | "autoBindSteps" | "createBdd")
 }
 
 /// Combines framework evidence: the input earlier in contract precedence wins, and the result is

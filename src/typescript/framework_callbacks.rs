@@ -12,8 +12,9 @@ use super::ast::{
     push_named_children_reverse,
 };
 use super::frameworks::{
-    callback_model, export, is_supported_module, registration_exports_for_module,
-    RegistrationExport, RegistrationExportKind, RegistrationExports, REGISTRATIONS,
+    callback_model, export, is_supported_module, may_name_registration,
+    registration_exports_for_module, RegistrationExport, RegistrationExportKind,
+    RegistrationExports,
 };
 use super::module_resolver::{require_specifier, RegistrationResolver, ResolutionResourceLimit};
 use super::node_text;
@@ -579,11 +580,7 @@ fn inline_registration_receiver<'tree, 'source>(
     if is_supported_module(module) {
         return None;
     }
-    let registration_like = REGISTRATIONS.contains(&name.as_ref())
-        || matches!(
-            name.as_ref(),
-            "defineFeature" | "autoBindSteps" | "createBdd"
-        )
+    let registration_like = may_name_registration(&name)
         || registration_arguments(call)
             .and_then(|arguments| arguments.get(1).copied())
             .and_then(unwrap_registration_callee)
