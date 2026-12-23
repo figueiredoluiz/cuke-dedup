@@ -19,6 +19,9 @@ mod partial_reexports;
 #[path = "registration/mts_entrypoints.rs"]
 mod mts_entrypoints;
 
+#[path = "registration/tsx_star_omissions.rs"]
+mod tsx_star_omissions;
+
 use super::{
     changed_report, checked_stderr, fixture_git_stdout, init_repository, run_on, stage_link,
     summary, write, READY_FEATURE,

@@ -20,6 +20,31 @@ pub(super) fn push_named_children_reverse<'tree>(node: Node<'tree>, stack: &mut 
     stack[start..].reverse();
 }
 
+/// Visits executable JSX children without treating static tag and attribute names as effects.
+pub(super) fn push_runtime_named_children_reverse<'tree>(
+    node: Node<'tree>,
+    source: &[u8],
+    stack: &mut Vec<Node<'tree>>,
+) {
+    if !matches!(
+        node.kind(),
+        "jsx_attribute"
+            | "jsx_opening_element"
+            | "jsx_closing_element"
+            | "jsx_self_closing_element"
+    ) {
+        push_named_children_reverse(node, stack);
+        return;
+    }
+    let mut cursor = node.walk();
+    let start = stack.len();
+    stack.extend(
+        node.named_children(&mut cursor)
+            .filter(|child| !static_jsx_name(node, *child, source)),
+    );
+    stack[start..].reverse();
+}
+
 /// Pushes a node's named children tagged with an enclosing-scope id, in source order, leaving out
 /// ambient declarations. They are erased at runtime and the scope index does not hold their scopes,
 /// so a walk that carries a scope must stay out of them.
@@ -60,6 +85,54 @@ pub(super) fn may_access_dynamic_exports(node: Node<'_>, source: &[u8]) -> bool 
         || name.contains('\\')
         || matches!(name, "module" | "exports" | "require")
         || matches!(name, "globalThis" | "global" | "eval" | "Function")
+}
+
+/// Static JSX tag and attribute names do not evaluate their spelling as an export object.
+fn static_jsx_name(parent: Node<'_>, child: Node<'_>, source: &[u8]) -> bool {
+    if parent.kind() == "jsx_attribute" {
+        matches!(child.kind(), "property_identifier" | "jsx_namespace_name")
+            && !node_text(child, source).contains('\\')
+    } else {
+        static_jsx_tag_name(parent, child, source)
+    }
+}
+
+/// An intrinsic or namespaced JSX tag spells a static name, unlike a member-expression tag.
+fn static_jsx_tag_name(parent: Node<'_>, child: Node<'_>, source: &[u8]) -> bool {
+    let kind = child.kind();
+    if kind != "jsx_namespace_name" && kind != "identifier" {
+        return false;
+    }
+    let name = node_text(child, source);
+    if name.contains('\\')
+        || (kind == "identifier" && !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase))
+    {
+        return false;
+    }
+    parent.child_by_field_name("name").is_some_and(|tag| {
+        tag.start_byte() == child.start_byte() && tag.end_byte() == child.end_byte()
+    })
+}
+
+/// Type-only syntax cannot execute a CommonJS access, while sibling runtime expressions still can.
+pub(super) fn is_erased_type_subtree(node: Node<'_>) -> bool {
+    match node.kind() {
+        "ambient_declaration"
+        | "interface_declaration"
+        | "type_alias_declaration"
+        | "object_type"
+        | "type_annotation"
+        | "type_identifier"
+        | "nested_type_identifier"
+        | "type_query"
+        | "type_parameters"
+        | "type_arguments"
+        | "extends_type_clause"
+        | "implements_clause" => true,
+        "import_statement" | "export_statement" => is_type_only_declaration(node),
+        "import_specifier" | "export_specifier" => is_type_only_specifier(node),
+        _ => false,
+    }
 }
 
 /// Returns whether an import or export declaration carries a top-level type-only modifier.

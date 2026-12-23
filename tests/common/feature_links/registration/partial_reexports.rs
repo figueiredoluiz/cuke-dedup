@@ -4,6 +4,7 @@ use super::{checked_stderr, partial_inline_stderr, run_strict_changed, summary, 
 mod typescript_star_omissions;
 
 type ReexportCase = (bool, &'static str, &'static str, bool);
+pub(super) type StarCase = (&'static str, &'static str, &'static str, bool);
 
 /// Runtime precedence, uncertainty and stable omission outcomes shared by JavaScript and TypeScript.
 const REEXPORT_CASES: &[ReexportCase] = &[
@@ -137,6 +138,36 @@ const REEXPORT_CASES: &[ReexportCase] = &[
     ),
     (true, "", "export * from './chain';", true),
 ];
+
+/// Check the final CLI outcome for each same-grammar star route and its contrary control.
+pub(super) fn assert_star_outcomes(
+    root: &std::path::Path,
+    steps: &str,
+    source: &str,
+    forward: &str,
+    middle: &str,
+    cases: &[StarCase],
+) {
+    let mut failures = Vec::new();
+    for &(label, local, child, attributed) in cases {
+        let stderr = reexport_case_stderr(
+            root,
+            steps,
+            source,
+            forward,
+            middle,
+            (true, local, child, attributed),
+        );
+        let actual = stderr.contains("1 call(s) import");
+        let generic = stderr.contains("look like step registrations");
+        if actual != attributed || generic == attributed {
+            failures.push(format!(
+                "{label}: expected attribution {attributed}, got {stderr}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
 
 /// Stable named and same-language star omissions remain available in both grammars.
 pub(super) fn assert_partial_reexport_boundaries(

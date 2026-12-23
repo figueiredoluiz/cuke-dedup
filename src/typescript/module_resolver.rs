@@ -1,9 +1,9 @@
 use super::assertions::RequireBindings;
 use super::ast::{
     call_string_argument, export_has_runtime_bindings, import_has_runtime_bindings, import_module,
-    import_requires_loader, is_star_export, is_top_level_variable, is_type_only_declaration,
-    is_type_only_specifier, may_access_dynamic_exports, push_named_children_reverse,
-    string_literal,
+    import_requires_loader, is_erased_type_subtree, is_star_export, is_top_level_variable,
+    is_type_only_declaration, is_type_only_specifier, may_access_dynamic_exports,
+    push_named_children_reverse, push_runtime_named_children_reverse, string_literal,
 };
 use super::frameworks::{
     framework_for_module, is_supported_module, may_name_registration,
@@ -836,8 +836,9 @@ fn read_module(path: &Path, state: &mut ResolutionState) -> Result<Option<Module
             );
         }
         let language = ecmascript_language(path);
-        // fail-closed: other TypeScript suffixes and TSX need separate proof.
+        // fail-closed: other TypeScript suffixes need separate proof.
         let stable_star_proof = language == Some(super::JAVASCRIPT)
+            || language == Some(super::TSX)
             || (language == Some(super::TYPESCRIPT)
                 && path
                     .extension()
@@ -1158,7 +1159,7 @@ fn collect_module_facts(
     let mut star_omission_unprovable = !stable_star_proof;
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        if is_erased_export_capability_syntax(node) {
+        if is_erased_export_capability_syntax(node) || is_erased_type_subtree(node) {
             continue;
         }
         star_omission_unprovable |= may_access_dynamic_exports(node, source);
@@ -1197,7 +1198,7 @@ fn collect_module_facts(
             }
             _ => {}
         }
-        push_named_children_reverse(node, &mut stack);
+        push_runtime_named_children_reverse(node, source, &mut stack);
     }
 
     let mut facts = ExportFacts {
