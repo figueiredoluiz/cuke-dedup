@@ -73,6 +73,11 @@ pub(crate) const REGISTRATIONS: [&str; 8] = [
     "then",
 ];
 
+/// Names that may denote a step registration or a framework callback entrypoint.
+pub(super) fn may_name_registration(name: &str) -> bool {
+    REGISTRATIONS.contains(&name) || matches!(name, "defineFeature" | "autoBindSteps" | "createBdd")
+}
+
 /// Registration names assumed to be globals when nothing in the file shadows them.
 ///
 /// The lowercase aliases are deliberately absent: `given` is a plausible identifier in ordinary

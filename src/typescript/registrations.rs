@@ -6,9 +6,9 @@ use super::ast::{
     is_type_only_specifier, push_named_children_reverse,
 };
 use super::frameworks::{
-    framework_for_module, is_supported_module, registration_exports_for_framework,
-    registration_exports_for_module, RegistrationExport, RegistrationExportKind,
-    RegistrationExports, DEFAULT_REGISTRATIONS, REGISTRATIONS,
+    framework_for_module, is_supported_module, may_name_registration,
+    registration_exports_for_framework, registration_exports_for_module, RegistrationExport,
+    RegistrationExportKind, RegistrationExports, DEFAULT_REGISTRATIONS, REGISTRATIONS,
 };
 use super::matcher::static_string_key;
 use super::module_resolver::{merge_framework, RegistrationResolver};
@@ -1006,7 +1006,7 @@ fn collect_unresolved_imports(
 ) {
     for_each_import_binding(import, source, |binding| match binding {
         ImportBinding::Named { exported, local } => {
-            if REGISTRATIONS.contains(&exported) {
+            if may_name_registration(exported) {
                 let root = discovered.scoped.root;
                 discovered
                     .scoped

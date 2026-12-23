@@ -1,6 +1,9 @@
 #[path = "registration/callback_free.rs"]
 mod callback_free;
 
+#[path = "registration/direct_missing_import.rs"]
+mod direct_missing_import;
+
 #[path = "registration/export_object_calls.rs"]
 mod export_object_calls;
 
