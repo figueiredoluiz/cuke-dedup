@@ -1123,7 +1123,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_pair_evidence_reports_similarity_paths_and_matcher_delta"
           },
-          "rationale": "Ruby findings for `the item is visible`/`the items are visible` report the diff `the item| is|s are| visible` with the handler source and the matcherDifference string; `the café is open`/`the cafè is open`, whose change sits inside a multibyte character sharing a leading byte, reports prefix `the caf`, changes `é`/`è` and suffix ` is open`.",
+          "rationale": "Ruby findings for `the item is visible`/`the items are visible` report the diff `the item| is|s are| visible` with the handler source and the matcherDifference string; `the caf\u00e9 is open`/`the caf\u00e8 is open`, whose change sits inside a multibyte character sharing a leading byte, reports prefix `the caf`, changes `\u00e9`/`\u00e8` and suffix ` is open`.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -3623,7 +3623,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_changed_since_decodes_paths_and_keeps_findings_that_reach_changed_files"
           },
-          "rationale": "From packages/e2e, a modified tracked \"träcked.rb\", an untracked \" new step.rb\" and an untracked \"café step.rb\" are each in the changed set, shown by their findings with subdirectory-relative paths; the unix trailing-space name is not representable because a Ruby source must end in \".rb\".",
+          "rationale": "From packages/e2e, a modified tracked \"tr\u00e4cked.rb\", an untracked \" new step.rb\" and an untracked \"caf\u00e9 step.rb\" are each in the changed set, shown by their findings with subdirectory-relative paths; the unix trailing-space name is not representable because a Ruby source must end in \".rb\".",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -3808,7 +3808,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_changed_since_decodes_paths_and_keeps_findings_that_reach_changed_files"
           },
-          "rationale": "The tracked step finding has the unchanged steps/base.rb as primary and the changed steps/träcked.rb only as related location, and is kept.",
+          "rationale": "The tracked step finding has the unchanged steps/base.rb as primary and the changed steps/tr\u00e4cked.rb only as related location, and is kept.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -4078,7 +4078,7 @@
           "name": "cucumber_expression_charges_hard_limit_refusals",
           "requiredStatus": "engine-invariant",
           "stage": "regex-compiler",
-          "rationale": "Adapter-independent stage `regex-compiler`: Work rejected by the absolute parser limit still reaches the caller’s work accounting.",
+          "rationale": "Adapter-independent stage `regex-compiler`: Work rejected by the absolute parser limit still reaches the caller\u2019s work accounting.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -5973,7 +5973,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_deep_handlers_and_unicode_locations_reach_final_analysis"
           },
-          "rationale": "A registration after the multibyte prefix `日本語` starts at column 17 in the extracted definition and in the final duplicate-matcher finding, proving code-point rather than UTF-8-byte columns.",
+          "rationale": "A registration after the multibyte prefix `\u65e5\u672c\u8a9e` starts at column 17 in the extracted definition and in the final duplicate-matcher finding, proving code-point rather than UTF-8-byte columns.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -6809,7 +6809,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_exit_policy_follows_severity_threshold_and_suppressions"
           },
-          "rationale": "Ruby duplicate pair plus a feature step under --threshold 100 exits 1 with \"threshold 100.00% — PASS\" and an ambiguous-step finding.",
+          "rationale": "Ruby duplicate pair plus a feature step under --threshold 100 exits 1 with \"threshold 100.00% \u2014 PASS\" and an ambiguous-step finding.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -6974,7 +6974,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_feature_corpus_requirements_and_empty_features_are_visible"
           },
-          "rationale": "Ruby steps with a step-less features/account.feature.md assert the stderr notice, no unused-definition, JSON/JSONL/HTML/SARIF featureFilesWithoutSteps 1 and incomplete true, SARIF executionSuccessful false, and exit 2 under --fail-on-incomplete — all four reporter-specific fields the parity oracle lacked.",
+          "rationale": "Ruby steps with a step-less features/account.feature.md assert the stderr notice, no unused-definition, JSON/JSONL/HTML/SARIF featureFilesWithoutSteps 1 and incomplete true, SARIF executionSuccessful false, and exit 2 under --fail-on-incomplete \u2014 all four reporter-specific fields the parity oracle lacked.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -7410,7 +7410,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_semantic_baseline_is_updated_moved_and_gated_by_new_findings"
           },
-          "rationale": "Updating writes a schema-3 baseline with total count 1; after moving to moved/renamed.rb the terminal run shows \"1 suppressed\" and \"Duplication: 0 of 2 definitions (0.00%), threshold 0.00% — PASS\"; a third copy fails --fail-on-new with exit 1.",
+          "rationale": "Updating writes a schema-3 baseline with total count 1; after moving to moved/renamed.rb the terminal run shows \"1 suppressed\" and \"Duplication: 0 of 2 definitions (0.00%), threshold 0.00% \u2014 PASS\"; a third copy fails --fail-on-new with exit 1.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -7450,7 +7450,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_changed_since_decodes_paths_and_keeps_findings_that_reach_changed_files"
           },
-          "rationale": "A staged \"steps/café changed.rb\" duplicating an unchanged Ruby definition exits 1 naming duplicate-matcher and the Unicode path, and passes with \"Duplication: 2 of 2 definitions (100.00%), threshold 100.00% — PASS\" at --threshold 100.",
+          "rationale": "A staged \"steps/caf\u00e9 changed.rb\" duplicating an unchanged Ruby definition exits 1 naming duplicate-matcher and the Unicode path, and passes with \"Duplication: 2 of 2 definitions (100.00%), threshold 100.00% \u2014 PASS\" at --threshold 100.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -7526,7 +7526,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_changed_since_decodes_paths_and_keeps_findings_that_reach_changed_files"
           },
-          "rationale": "Analyzing packages/e2e, the untracked \"steps/café step.rb\" duplicate is reported (path relative to the subdirectory) with exit 1.",
+          "rationale": "Analyzing packages/e2e, the untracked \"steps/caf\u00e9 step.rb\" duplicate is reported (path relative to the subdirectory) with exit 1.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -8157,7 +8157,7 @@
           "requiredStatus": "covered",
           "fixtureGroup": "regex-percent-delimiters-all",
           "oracleClause": "requiredFindings[0]",
-          "rationale": "`regression_191_ruby_percent_r_delimiters_are_recognized` registers one matcher through `/…/` and each `%r` delimiter (bang, parens, brackets, angle brackets, braces, pipes, an escaped delimiter, a class range, a flag) and requires a duplicate-matcher finding, with a distinct-pattern control and a rejected literal that stays incomplete. The `regex-percent-delimiters-all` and `regex-percent-delimiters-nested-pair` groups pin the bang, bracket, angle, pipe and brace delimiters and a nested pair with a distinct-pattern control; the escape and flag rows are pinned by this test and the `percent_r_*` unit tests.",
+          "rationale": "`regression_191_ruby_percent_r_delimiters_are_recognized` registers one matcher through `/\u2026/` and each `%r` delimiter (bang, parens, brackets, angle brackets, braces, pipes, an escaped delimiter, a class range, a flag) and requires a duplicate-matcher finding, with a distinct-pattern control and a rejected literal that stays incomplete. The `regex-percent-delimiters-all` and `regex-percent-delimiters-nested-pair` groups pin the bang, bracket, angle, pipe and brace delimiters and a nested pair with a distinct-pattern control; the escape and flag rows are pinned by this test and the `percent_r_*` unit tests.",
           "behaviorClass": "ruby-behavior"
         },
         {
@@ -9918,6 +9918,110 @@
           "stage": "bounded-io",
           "rationale": "Native Unix alias proof counts links, checks reached directory identity and preserves metadata access at the terminal component.",
           "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "tests/common/feature_links/registration/missing_target.rs": {
+      "tests": [
+        {
+          "name": "missing_forward_targets_report_only_reached_registration_calls",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Reached and unused ESM star-forwarded callback names preserve source-local incomplete status and known sibling findings. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "missing_star_targets_do_not_promote_unrelated_calls",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Runtime overrides, shadowed bindings and ordinary helper calls cannot inherit a missing ESM star cause. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "nested_missing_star_targets_remain_incomplete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A nested static ESM star route preserves a reached missing-target cause. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "erased_type_export_does_not_hide_missing_runtime_target",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: An erased TypeScript type export cannot supply a runtime name over a missing star. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "missing_star_named_import_follows_local_alias_without_leaking_scope",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: An ESM named import alias retains its uncertain origin only in the reached lexical scope. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "reassigned_local_alias_does_not_inherit_missing_star",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A later write invalidates the uncertain origin of a local ESM import alias. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "missing_star_without_framework_evidence_keeps_helper_complete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A partial ESM helper without callback-framework evidence remains complete. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "competing_stars_withhold_names_but_explicit_reexports_win",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A known ESM star name conflicts with an unresolved star, while an explicit re-export wins. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "one_outer_star_retains_child_explicit_registration",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A child explicit registration remains visible through one outer ESM star. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
+    "tests/common/feature_links/registration/missing_target/runtime.rs": {
+      "tests": [
+        {
+          "name": "export_aliases_require_runtime_value_provenance",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Unmarked TypeScript export aliases need emitted runtime values to defeat a missing star. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "star_collision_requires_proven_explicit_runtime_alias",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Only a proved emitted alias resolves a TypeScript star collision. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "enum_runtime_exports_defeat_missing_star_only_when_emitted",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Ordinary TypeScript enums emit values while const enums erase. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "competing_partial_stars_withhold_colliding_registration",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Two partial ESM stars cannot prove one colliding registration name. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "partial_star_inert_import_forms_remain_complete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Unused namespace and type-only imports of a partial ESM forwarder remain complete. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "namespace_runtime_exports_require_emitted_body",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Only a bounded emitted TypeScript namespace body supplies a runtime export proof. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "direct_declarations_require_emitted_values",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Direct TypeScript declarations override missing stars only when their values emit. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
         }
       ]
     }
