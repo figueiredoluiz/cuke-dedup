@@ -1,5 +1,5 @@
 use super::{
-    checked_stderr, partial_reexports::assert_reexport_case, run_strict_changed, summary, write,
+    checked_stderr, partial_reexports::reexport_case_stderr, run_strict_changed, summary, write,
 };
 
 /// Calls receiving the CommonJS export object make a child's star omissions uncertain.
@@ -14,6 +14,11 @@ const EXPORT_OBJECT_CALLS: &[(&str, bool)] = &[
     ),
     ("Object.assign(exports, { missingSuite: () => {} });", false),
     ("mutate(exports);", false),
+    ("mutate(module);", false),
+    ("const target = exports; mutate(target);", false),
+    ("const target = globalThis['exports']; mutate(target);", false),
+    ("new Mutator(exports);", false),
+    ("new Mutator(other);", true),
     (
         "if (flag) Object.defineProperty(exports, 'missingSuite', { value: () => {} });",
         false,
@@ -24,7 +29,7 @@ const EXPORT_OBJECT_CALLS: &[(&str, bool)] = &[
     ),
     (
         "function later() { Object.defineProperty(exports, 'missingSuite', { value: () => {} }); }",
-        true,
+        false,
     ),
     (
         "Object.defineProperty(other, 'missingSuite', { value: () => {} });",
@@ -40,9 +45,17 @@ const EXPORT_OBJECT_CALLS: &[(&str, bool)] = &[
     ),
     ("new (function () { mutate(exports); })();", false),
     ("const x = (() => mutate(exports))();", false),
-    ("const later = () => mutate(exports);", true),
-    ("const later = function () { mutate(exports); };", true),
-    ("function* later() { mutate(exports); } later();", true),
+    ("(function () { exports.missingSuite = () => {}; })();", false),
+    ("(function () { mutate(exports); }).call(null);", false),
+    ("(function () { mutate(exports); }).apply(null, []);", false),
+    ("function later() { mutate(exports); } later();", false),
+    ("['a'].forEach(function () { mutate(exports); });", false),
+    ("const later = () => mutate(exports);", false),
+    ("const later = function () { mutate(exports); };", false),
+    ("function* later() { mutate(exports); } later();", false),
+    ("function* later() { mutate(other); } later();", true),
+    ("const text = 'exports';", true),
+    ("// exports\nconst text = 'unrelated';", true),
 ];
 
 /// Exercise mutable export-object calls through the same final CLI outcome as stable star controls.
@@ -54,9 +67,10 @@ pub(super) fn assert_cases(
     middle_path: &str,
 ) {
     assert_initializer(root, steps, source, forward, middle_path);
+    let mut failures = Vec::new();
     for &(call, attributed) in EXPORT_OBJECT_CALLS {
         let middle = format!("export {{ defineFeature as missingSuite }} from './barrel'; {call}");
-        assert_reexport_case(
+        let stderr = reexport_case_stderr(
             root,
             steps,
             source,
@@ -64,7 +78,15 @@ pub(super) fn assert_cases(
             middle_path,
             (true, "", &middle, attributed),
         );
+        if stderr.contains("1 call(s) import") != attributed
+            || stderr.contains("look like step registrations") == attributed
+            || (!attributed
+                && !stderr.contains("module `./forward` could not be resolved statically"))
+        {
+            failures.push(format!("{call}: {stderr}"));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// An initializer executes at module load; only control flow makes its export effects incomplete.

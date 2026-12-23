@@ -2,7 +2,8 @@ use super::assertions::RequireBindings;
 use super::ast::{
     call_string_argument, export_has_runtime_bindings, import_has_runtime_bindings, import_module,
     import_requires_loader, is_star_export, is_top_level_variable, is_type_only_declaration,
-    is_type_only_specifier, push_named_children_reverse, string_literal,
+    is_type_only_specifier, may_access_dynamic_exports, push_named_children_reverse,
+    string_literal,
 };
 use super::frameworks::{
     framework_for_module, is_supported_module, registration_exports_for_framework,
@@ -742,8 +743,10 @@ fn collect_module_facts(
     let mut create_bdd_aliases = BTreeSet::new();
     let mut local_registrations = RegistrationExports::new();
     let mut imported_bindings = BTreeMap::new();
+    let mut star_omission_unprovable = !js_star_proof;
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
+        star_omission_unprovable |= may_access_dynamic_exports(node, source);
         match node.kind() {
             "import_statement"
                 if import_has_runtime_bindings(node)
@@ -783,7 +786,7 @@ fn collect_module_facts(
     }
 
     let mut facts = ExportFacts {
-        star_omission_uncertain: !js_star_proof,
+        star_omission_uncertain: star_omission_unprovable,
         ..ExportFacts::default()
     };
     let mut stack = vec![tree.root_node()];

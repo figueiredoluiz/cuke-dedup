@@ -48,6 +48,20 @@ pub(super) fn import_module<'a>(node: Node<'_>, source: &'a [u8]) -> Option<&'a 
     string_literal(node.child_by_field_name("source")?, source)
 }
 
+/// Refuses star absence proof when syntax can reach mutable CommonJS exports.
+pub(super) fn may_access_dynamic_exports(node: Node<'_>, source: &[u8]) -> bool {
+    let kind = node.kind();
+    if kind != "this" && !kind.contains("identifier") {
+        return false;
+    }
+    let name = node_text(node, source);
+    // fail-closed: CommonJS, dynamic-global and escaped names may alter exports at module load.
+    kind == "this"
+        || name.contains('\\')
+        || matches!(name, "module" | "exports" | "require")
+        || matches!(name, "globalThis" | "global" | "eval" | "Function")
+}
+
 /// Returns whether an import or export declaration carries a top-level type-only modifier.
 ///
 /// The modifier is an anonymous direct child in tree-sitter-typescript. Inspecting that token

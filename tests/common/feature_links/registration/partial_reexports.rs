@@ -64,7 +64,7 @@ const REEXPORT_CASES: &[ReexportCase] = &[
         true,
         " function later() { exports.missingSuite ??= require('jest-cucumber').defineFeature; }",
         "export { defineFeature as missingSuite } from './barrel';",
-        true,
+        false,
     ),
     (
         true,
@@ -426,6 +426,35 @@ pub(super) fn assert_reexport_case(
     case: (bool, &str, &str, bool),
 ) {
     let (star, local_override, middle, attributed) = case;
+    let stderr = reexport_case_stderr(root, steps, source, forward, middle_path, case);
+    assert_eq!(
+        stderr.contains("1 call(s) import"),
+        attributed,
+        "{local_override}: {middle}: {stderr}"
+    );
+    assert_eq!(
+        stderr.contains("look like step registrations"),
+        !attributed,
+        "{local_override}: {middle}: {stderr}"
+    );
+    if star && !attributed {
+        assert!(
+            stderr.contains("module `./forward` could not be resolved statically"),
+            "{local_override}: {middle}: {stderr}"
+        );
+    }
+}
+
+/// Run one re-export route so a table can check each independent final outcome.
+pub(super) fn reexport_case_stderr(
+    root: &std::path::Path,
+    steps: &str,
+    source: &str,
+    forward: &str,
+    middle_path: &str,
+    case: (bool, &str, &str, bool),
+) -> String {
+    let (star, local_override, middle, _) = case;
     let route = if star {
         "export * from './middle';"
     } else {
@@ -444,20 +473,5 @@ pub(super) fn assert_reexport_case(
         steps,
         &format!("{source}\nrequire('./forward').missingSuite(feature, () => {{}});"),
     );
-    assert_eq!(
-        stderr.contains("1 call(s) import"),
-        attributed,
-        "{local_override}: {middle}: {stderr}"
-    );
-    assert_eq!(
-        stderr.contains("look like step registrations"),
-        !attributed,
-        "{local_override}: {middle}: {stderr}"
-    );
-    if star && !attributed {
-        assert!(
-            stderr.contains("module `./forward` could not be resolved statically"),
-            "{local_override}: {middle}: {stderr}"
-        );
-    }
+    stderr
 }
