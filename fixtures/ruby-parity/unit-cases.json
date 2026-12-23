@@ -4843,6 +4843,12 @@
     "src/typescript/module_resolver/tests.rs": {
       "tests": [
         {
+          "name": "conditional_function_value_calls_preserve_export_diagnostics",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: JavaScript function-value call, apply and bind syntax changes module export diagnostics. Semantic residue: Ruby unresolved loads are covered by the load-* groups.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "cached_module_outcomes_share_the_count_limit",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: admitted successes and kept failures share the module count limit. Kept syntax errors replay at capacity, and the limit applies to new paths. Semantic residue: Ruby load failures are pinned by the `load-unresolved` group.",

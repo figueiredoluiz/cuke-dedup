@@ -838,6 +838,7 @@ fn collect_module_facts(
                 mark_export_object_exposure(node, source, &mut facts);
                 collect_object_assign_exports(node, source, &scope, &mut facts);
             }
+            "new_expression" => mark_export_object_exposure(node, source, &mut facts),
             _ => {}
         }
         push_named_children_reverse(node, &mut stack);
@@ -1060,7 +1061,7 @@ fn collect_commonjs_object_exports<'a>(
     }
 }
 
-/// A module-scope call receiving the export object may change names hidden by a star export.
+/// A module-scope call or construction receiving exports or the module may change exported names.
 fn mark_export_object_exposure(node: Node<'_>, source: &[u8], facts: &mut ExportFacts) {
     let has_export_argument = node
         .child_by_field_name("arguments")
@@ -1173,7 +1174,7 @@ fn is_export_object_argument(mut node: Node<'_>, source: &[u8]) -> bool {
     {
         node = inner;
     }
-    (node.kind() == "identifier" && node_text(node, source) == "exports")
+    (node.kind() == "identifier" && matches!(node_text(node, source), "exports" | "module"))
         || is_module_exports(node, source)
 }
 

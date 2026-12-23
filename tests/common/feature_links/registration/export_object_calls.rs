@@ -92,6 +92,10 @@ pub(super) fn assert_cases(
 /// Module-load exposure changes completeness only when control flow can skip the call.
 const INITIALIZER_CALLS: &[(&str, bool)] = &[
     ("const x = mutate(exports);", false),
+    ("mutate(module);", false),
+    ("new Mutator(exports);", false),
+    ("new Mutator(module);", false),
+    ("new Mutator(other);", false),
     ("if (mutate(exports)) {}", false),
     ("const x = mutate(exports) && flag;", false),
     ("const x = mutate(exports) ? true : false;", false),
@@ -103,6 +107,12 @@ const INITIALIZER_CALLS: &[(&str, bool)] = &[
         false,
     ),
     ("if (flag) mutate(exports);", true),
+    ("if (flag) new Mutator(exports);", true),
+    ("if (flag) mutate(module);", true),
+    ("if (flag) mutate((module));", true),
+    ("if (flag) new Mutator(module);", true),
+    ("if (flag) new Mutator((module));", true),
+    ("if (flag) new Mutator(other);", false),
     ("if (flag) (function () { mutate(exports); })();", true),
     (
         "if (flag) (function () { mutate(exports); }).call(null);",
@@ -156,6 +166,11 @@ fn assert_initializer(
 /// Check both the surviving registration and the independent strict-incomplete outcome.
 fn assert_initializer_result(root: &std::path::Path, call: &str, incomplete: bool) {
     let output = run_strict_changed(root);
+    assert_eq!(
+        output.status.code(),
+        Some(if incomplete { 2 } else { 1 }),
+        "{call}"
+    );
     let stderr = checked_stderr(&output, if incomplete { 2 } else { 1 });
     let report = summary(&output.stdout);
     assert_eq!(
