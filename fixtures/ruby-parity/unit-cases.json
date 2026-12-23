@@ -6624,6 +6624,16 @@
         }
       ]
     },
+    "tests/common/feature_links/registration/direct_missing_import.rs": {
+      "tests": [
+        {
+          "name": "direct_missing_registration_imports_preserve_final_outcomes",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A reached direct import of a missing local registration callback makes its definition source incomplete. Semantic residue: none; Ruby does not use ESM registration imports.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
     "tests/feature_link_changes/mixed.rs": {
       "tests": [
         {
