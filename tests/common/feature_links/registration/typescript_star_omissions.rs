@@ -76,6 +76,7 @@ const STAR_OUTCOMES: &[StarCase] = &[
     ),
 ];
 
+/// Checks TypeScript star omissions, runtime overrides, and conservative fallback in final CLI output.
 pub(super) fn assert_cases(
     root: &std::path::Path,
     steps: &str,
@@ -95,6 +96,7 @@ pub(super) fn assert_cases(
     );
 }
 
+/// Checks erased declarations and proven runtime names beside a star route.
 fn assert_local_declarations(
     root: &std::path::Path,
     steps: &str,

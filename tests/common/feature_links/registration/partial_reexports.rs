@@ -1,5 +1,6 @@
 use super::{checked_stderr, partial_inline_stderr, run_strict_changed, summary, write};
 
+#[path = "typescript_star_omissions.rs"]
 mod typescript_star_omissions;
 
 type ReexportCase = (bool, &'static str, &'static str, bool);
