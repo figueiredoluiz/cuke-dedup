@@ -310,18 +310,20 @@ fn resolve_exports(
     project: &mut ProjectResolution,
     state: &mut ResolutionState,
     depth: usize,
-) -> Result<ResolvedExports> {
+) -> Result<(Option<super::SourceLanguage>, ResolvedExports)> {
     let at_limit = depth >= MAX_REEXPORT_DEPTH;
     let path = match project.resolve(importer, specifier, boundary) {
         Ok(Some(path)) => path,
-        Ok(None) => return Ok(ResolvedExports::empty()),
+        Ok(None) => return Ok((None, ResolvedExports::empty())),
         // At the frontier a static resolution failure still leaves known sibling exports usable.
         Err(error) if at_limit && !is_io_failure(&error) => {
-            return Ok(ResolvedExports::cutoff(None))
+            return Ok((None, ResolvedExports::cutoff(None)))
         }
         Err(error) => return Err(error),
     };
+    let language = ecmascript_language(&path);
     resolve_path_exports(&path, boundary, project, state, depth)
+        .map(|resolved| (language, resolved))
 }
 
 /// Reads exports for the already-resolved path, avoiding a second filesystem lookup.
@@ -413,8 +415,11 @@ fn resolve_active_exports(
                     BTreeSet::new(),
                 )
             } else {
-                let resolved =
+                let (child_language, resolved) =
                     resolve_exports(path, &reexport.module, boundary, project, state, depth + 1)?;
+                // fail-closed: a star does not transfer absence proof between grammars.
+                star_omission_uncertain |=
+                    reexport.star && child_language != ecmascript_language(path);
                 let direct_placeholder = resolved.omitted_link && resolved.exports.is_none();
                 cacheable &= resolved.cacheable;
                 unmodeled_commonjs |= resolved.unmodeled_commonjs;
@@ -615,11 +620,12 @@ fn read_module(path: &Path, state: &mut ResolutionState) -> Result<Option<Module
                 path.display()
             );
         }
-        Some(collect_module_facts(
-            &tree,
-            &source,
-            ecmascript_language(path) == Some(super::JAVASCRIPT),
-        ))
+        let language = ecmascript_language(path);
+        // fail-closed: other TypeScript suffixes and TSX need their own final-outcome proof.
+        let stable_star_proof = language == Some(super::JAVASCRIPT)
+            || (language == Some(super::TYPESCRIPT)
+                && path.extension().is_some_and(|suffix| suffix == "ts"));
+        Some(collect_module_facts(&tree, &source, stable_star_proof))
     } else {
         None
     };
@@ -736,14 +742,14 @@ fn collect_variable_export_names(declaration: Node<'_>, source: &[u8], facts: &m
 fn collect_module_facts(
     tree: &tree_sitter::Tree,
     source: &str,
-    js_star_proof: bool,
+    stable_star_proof: bool,
 ) -> ModuleFacts {
     let source = source.as_bytes();
     let scope = ExportScope::new(tree.root_node(), source);
     let mut create_bdd_aliases = BTreeSet::new();
     let mut local_registrations = RegistrationExports::new();
     let mut imported_bindings = BTreeMap::new();
-    let mut star_omission_unprovable = !js_star_proof;
+    let mut star_omission_unprovable = !stable_star_proof;
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         star_omission_unprovable |= may_access_dynamic_exports(node, source);
