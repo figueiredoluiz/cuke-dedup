@@ -178,6 +178,8 @@ struct ResolvedExports {
     ambiguous_star_names: BTreeSet<String>,
     /// Static star edges that could not supply any inspected runtime exports.
     missing_star_targets: BTreeSet<String>,
+    /// Parent export names whose named child route could contain an uninspected runtime value.
+    missing_named_targets: BTreeMap<String, BTreeSet<String>>,
     omitted_named: BTreeSet<String>,
     framework: Framework,
     cacheable: bool,
@@ -196,6 +198,7 @@ impl ResolvedExports {
             runtime_names: BTreeSet::new(),
             ambiguous_star_names: BTreeSet::new(),
             missing_star_targets: BTreeSet::new(),
+            missing_named_targets: BTreeMap::new(),
             omitted_named: BTreeSet::new(),
             framework: Framework::UNKNOWN,
             cacheable: true,
@@ -252,6 +255,7 @@ pub(super) struct RegistrationOutcome {
     pub(super) reason: Option<String>,
     pub(super) runtime_names: BTreeSet<String>,
     pub(super) missing_star_targets: BTreeSet<String>,
+    pub(super) missing_named_targets: BTreeMap<String, BTreeSet<String>>,
     pub(super) omitted_link: bool,
     pub(super) omitted_named: BTreeSet<String>,
     pub(super) resource_limit: Option<ResolutionResourceLimit>,
@@ -305,6 +309,7 @@ impl RegistrationResolver {
                 reason,
                 runtime_names: resolved.runtime_names,
                 missing_star_targets: resolved.missing_star_targets,
+                missing_named_targets: resolved.missing_named_targets,
                 omitted_link: resolved.omitted_link,
                 omitted_named: resolved.omitted_named,
                 resource_limit: None,
@@ -322,6 +327,7 @@ impl RegistrationResolver {
                 reason: Some(format!("{error:#}")),
                 runtime_names: BTreeSet::new(),
                 missing_star_targets: BTreeSet::new(),
+                missing_named_targets: BTreeMap::new(),
                 omitted_link: false,
                 omitted_named: BTreeSet::new(),
                 resource_limit: resource_limit(&error),
@@ -438,6 +444,7 @@ fn resolve_active_exports(
     runtime_names.extend(exports.keys().cloned());
     let mut proven_explicit_runtime_names = runtime_names.clone();
     let mut missing_star_targets = BTreeSet::new();
+    let mut missing_named_targets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut names_from_partial_stars = BTreeSet::new();
     let mut names_from_complete_stars = BTreeSet::new();
     let mut explicit_bindings = direct_binding_names
@@ -463,6 +470,8 @@ fn resolve_active_exports(
             child_ambiguous_star_names,
             child_missing_targets,
             child_explicit_bindings,
+            child_missing_named_targets,
+            child_same_language,
         ) = if is_supported_module(&reexport.module) {
             let available = registration_exports_for_module(&reexport.module);
             let runtime_names = available.keys().cloned().collect();
@@ -484,6 +493,8 @@ fn resolve_active_exports(
                 BTreeSet::new(),
                 BTreeSet::new(),
                 bindings,
+                BTreeMap::new(),
+                true,
             )
         } else {
             let (child_language, resolved) =
@@ -508,6 +519,8 @@ fn resolve_active_exports(
                 resolved.ambiguous_star_names,
                 resolved.missing_star_targets,
                 resolved.explicit_bindings,
+                resolved.missing_named_targets,
+                child_language == ecmascript_language(path),
             )
         };
         framework = merge_framework(framework, available_framework);
@@ -533,8 +546,35 @@ fn resolve_active_exports(
                 runtime_names.insert(exported.clone());
                 proven_explicit_runtime_names.insert(exported.clone());
             }
+            if reexport.omission_stable
+                && child_same_language
+                && !available.contains_key(imported)
+                && !child_runtime_names.contains(imported)
+            {
+                let targets = missing_named_targets.entry(exported.clone()).or_default();
+                if imported != "default" {
+                    targets.extend(child_missing_targets.iter().cloned());
+                }
+                targets.extend(
+                    child_missing_named_targets
+                        .get(imported)
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
+            }
         }
         if reexport.star {
+            if reexport.omission_stable && child_same_language {
+                for (name, targets) in child_missing_named_targets {
+                    if name != "default" {
+                        missing_named_targets
+                            .entry(name)
+                            .or_default()
+                            .extend(targets);
+                    }
+                }
+            }
             let mut edge_names: BTreeSet<_> = child_runtime_names
                 .iter()
                 .filter(|name| name.as_str() != "default")
@@ -628,14 +668,26 @@ fn resolve_active_exports(
             .retain(|name| !explicit_runtime_names.contains(name) && !exports.contains_key(name));
         omitted_named.extend(star_omissions);
     }
+    // A star cannot prove a name supplied by a competing uninspected named route.
+    // Only a direct or explicit named runtime export wins over that uncertainty.
+    for name in missing_named_targets.keys() {
+        if !proven_explicit_runtime_names.contains(name) {
+            exports.remove(name);
+            runtime_names.remove(name);
+        }
+    }
     omitted_named.retain(|name| !exports.contains_key(name));
     explicit_bindings.retain(|name, _| exports.contains_key(name));
+    missing_named_targets.retain(|name, targets| {
+        !targets.is_empty() && !runtime_names.contains(name) && !exports.contains_key(name)
+    });
     Ok(ResolvedExports {
         exports: Some(exports),
         explicit_bindings,
         runtime_names,
         ambiguous_star_names,
         missing_star_targets,
+        missing_named_targets,
         omitted_named,
         framework,
         cacheable,

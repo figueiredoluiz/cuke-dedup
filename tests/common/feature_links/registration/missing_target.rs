@@ -367,6 +367,9 @@ mod runtime;
 #[path = "missing_target/ambiguity.rs"]
 mod ambiguity;
 
+#[path = "missing_target/named_child.rs"]
+mod named_child;
+
 /// Records a labeled matrix mismatch without stopping the remaining cases.
 fn collect_case_failure<T: std::fmt::Debug + PartialEq>(
     failures: &mut Vec<String>,

@@ -10100,6 +10100,58 @@
           "behaviorClass": "language-specific-api"
         }
       ]
+    },
+    "tests/common/feature_links/registration/missing_target/named_child.rs": {
+      "tests": [
+        {
+          "name": "direct_default_import_excludes_star_only_target",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A direct ESM default import ignores an unresolved star target unless an explicit named default route supplies that cause. Semantic residue: none; Ruby has no ESM import graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_default_routes_distinguish_star_and_explicit_sources",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM star forwarding excludes default, while an explicit named default can carry a missing target cause. Semantic residue: none; Ruby has no ESM export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_missing_stars_report_reached_calls",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Reached static ESM named re-exports retain a missing child-star cause through emitted TypeScript paths. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_missing_stars_leave_unrelated_inputs_complete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: An unused import or unrelated named export cannot inherit a child ESM star omission. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_missing_stars_do_not_promote_inert_calls",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Ordinary helpers, type-only imports and shadowed bindings do not gain registration trust from an ESM named route. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_runtime_and_collision_controls",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Emitted runtime exports and colliding ESM stars preserve their distinct final registration outcomes. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_missing_cause_survives_outer_star",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A named ESM omission stays uncertain through a later star, while explicit runtime exports win. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_diagnostic_names_only_reached_target",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A reached named import reports only its own missing ESM target cause. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
     }
   }
 }
