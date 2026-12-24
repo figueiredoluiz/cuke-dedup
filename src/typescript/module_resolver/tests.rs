@@ -863,6 +863,46 @@ fn commonjs_star_re_export_forms_follow_a_local_barrel() {
     }
 }
 
+/// Modeled CommonJS copies use source order when two suppliers export the same name.
+#[test]
+fn commonjs_copy_forms_keep_the_later_binding() {
+    let first = (
+        "first.js",
+        "const { Given } = require('@cucumber/cucumber'); exports.step = Given;",
+    );
+    let second = (
+        "second.js",
+        "const { When } = require('@cucumber/cucumber'); exports.step = When;",
+    );
+    for (label, forward, reverse) in [
+        (
+            "require",
+            "module.exports = require('./first'); module.exports = require('./second');",
+            "module.exports = require('./second'); module.exports = require('./first');",
+        ),
+        (
+            "spread",
+            "module.exports = { ...require('./first'), ...require('./second') };",
+            "module.exports = { ...require('./second'), ...require('./first') };",
+        ),
+        (
+            "assign",
+            "Object.assign(module.exports, require('./first'), require('./second'));",
+            "Object.assign(module.exports, require('./second'), require('./first'));",
+        ),
+    ] {
+        for (source, expected) in [(forward, "When"), (reverse, "Given")] {
+            let outcome = resolve_barrel(&[("barrel.js", source), first, second], "./barrel");
+            assert_eq!(
+                exported_names(&outcome),
+                [("step".to_owned(), expected.to_owned())],
+                "{label}"
+            );
+            assert_eq!(outcome.reason, None, "{label}");
+        }
+    }
+}
+
 /// A spread re-export merged with a named export keeps both.
 #[test]
 fn commonjs_spread_barrel_merges_a_re_export_with_a_named_export() {

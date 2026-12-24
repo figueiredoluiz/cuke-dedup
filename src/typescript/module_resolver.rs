@@ -84,6 +84,8 @@ enum ModuleFacts {
     Parsed {
         reexports: Vec<Reexport>,
         direct_exports: RegistrationExports,
+        /// Original local name for each directly exported registration.
+        direct_binding_names: BTreeMap<String, String>,
         explicit_runtime_names: BTreeSet<String>,
         /// Names whose local value or resolved re-export exists at runtime.
         proven_runtime_names: BTreeSet<String>,
@@ -93,6 +95,13 @@ enum ModuleFacts {
         /// exports may be a subset of what the module registers.
         exports_incomplete: bool,
     },
+}
+
+/// Identity of a modeled registration binding, independent of its export alias.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum BindingOrigin {
+    Package(String, String),
+    Local(PathBuf, String),
 }
 
 /// Resolution caches and work. The module limit counts both stored load outcomes.
@@ -161,8 +170,8 @@ impl DepthCutoff {
 #[derive(Clone, Debug)]
 struct ResolvedExports {
     exports: Option<RegistrationExports>,
-    /// Explicit named routes to a supported module's original export; metadata equality is not binding identity.
-    explicit_bindings: BTreeMap<String, (String, String)>,
+    /// Original bindings of modeled registrations; equal metadata alone is not identity.
+    explicit_bindings: BTreeMap<String, BindingOrigin>,
     /// Runtime names, including inert exports, which defeat a missing-star candidate.
     runtime_names: BTreeSet<String>,
     /// Names whose star routes cannot identify one runtime binding.
@@ -408,6 +417,7 @@ fn resolve_active_exports(
     let ModuleFacts::Parsed {
         reexports,
         direct_exports: mut exports,
+        direct_binding_names,
         explicit_runtime_names,
         proven_runtime_names,
         mut star_omission_uncertain,
@@ -430,7 +440,10 @@ fn resolve_active_exports(
     let mut missing_star_targets = BTreeSet::new();
     let mut names_from_partial_stars = BTreeSet::new();
     let mut names_from_complete_stars = BTreeSet::new();
-    let mut explicit_bindings = BTreeMap::new();
+    let mut explicit_bindings = direct_binding_names
+        .into_iter()
+        .map(|(exported, local)| (exported, BindingOrigin::Local(path.to_owned(), local)))
+        .collect::<BTreeMap<_, _>>();
     let mut ambiguous_star_names = BTreeSet::new();
     let mut star_edges = Vec::new();
     let mut partial_star_edges = 0usize;
@@ -455,7 +468,12 @@ fn resolve_active_exports(
             let runtime_names = available.keys().cloned().collect();
             let bindings = available
                 .keys()
-                .map(|name| (name.clone(), (reexport.module.clone(), name.clone())))
+                .map(|name| {
+                    (
+                        name.clone(),
+                        BindingOrigin::Package(reexport.module.clone(), name.clone()),
+                    )
+                })
                 .collect();
             (
                 available,
@@ -494,14 +512,17 @@ fn resolve_active_exports(
         };
         framework = merge_framework(framework, available_framework);
         for (imported, exported) in &reexport.specifiers {
-            if child_ambiguous_star_names.contains(imported) {
+            if reexport.omission_stable && child_ambiguous_star_names.contains(imported) {
                 ambiguous_star_names.insert(exported.clone());
             }
             if let Some(canonical) = available.get(imported) {
                 exports.insert(exported.clone(), canonical.clone());
-                if let Some(origin) = child_explicit_bindings.get(imported) {
-                    explicit_bindings.insert(exported.clone(), origin.clone());
-                }
+                explicit_bindings.remove(exported);
+                explicit_bindings.extend(
+                    child_explicit_bindings
+                        .get(imported)
+                        .map(|origin| (exported.clone(), origin.clone())),
+                );
             } else if reexport.omission_stable
                 && (child_omissions.contains(imported)
                     || (direct_placeholder && may_name_registration(imported)))
@@ -525,13 +546,15 @@ fn resolve_active_exports(
                     .filter(|name| name.as_str() != "default")
                     .cloned(),
             );
-            edge_names.extend(child_ambiguous_star_names.iter().cloned());
-            ambiguous_star_names.extend(child_ambiguous_star_names);
+            if reexport.omission_stable {
+                edge_names.extend(child_ambiguous_star_names.iter().cloned());
+                ambiguous_star_names.extend(child_ambiguous_star_names);
+            }
             let partial = reexport.omission_stable && !child_missing_targets.is_empty();
             if partial {
                 partial_star_edges += 1;
                 names_from_partial_stars.extend(edge_names.iter().cloned());
-            } else {
+            } else if reexport.omission_stable {
                 names_from_complete_stars.extend(edge_names.iter().cloned());
             }
             runtime_names.extend(
@@ -550,14 +573,18 @@ fn resolve_active_exports(
                 if explicit_runtime_names.contains(&name) {
                     continue;
                 }
-                if let Some(origin) = child_explicit_bindings.get(&name) {
-                    explicit_bindings.insert(name.clone(), origin.clone());
-                } else {
-                    explicit_bindings.remove(&name);
-                }
+                explicit_bindings.remove(&name);
+                explicit_bindings.extend(
+                    child_explicit_bindings
+                        .get(&name)
+                        .map(|origin| (name.clone(), origin.clone())),
+                );
                 exports.insert(name, canonical);
             }
-            star_edges.push((partial, child_explicit_bindings, edge_names));
+            // CommonJS copies overwrite in source order; only ESM stars can become ambiguous.
+            if reexport.omission_stable {
+                star_edges.push((partial, child_explicit_bindings, edge_names));
+            }
         }
     }
     // A complete star's binding can conflict with another complete supplier, and an ambiguous
@@ -1154,6 +1181,7 @@ fn collect_module_facts(
     }
 
     let mut direct_exports = RegistrationExports::new();
+    let mut direct_binding_names = BTreeMap::new();
     let ExportFacts {
         direct_export_names,
         mut reexports,
@@ -1172,6 +1200,7 @@ fn collect_module_facts(
         let registration = local_registrations.get(&local);
         if let Some(registration) = registration {
             direct_exports.insert(exported.clone(), registration.clone());
+            direct_binding_names.insert(exported.clone(), local.clone());
         }
         if registration.is_none() || omission_stable {
             if let Some((module, imported)) = imported_bindings.get(&local) {
@@ -1196,6 +1225,7 @@ fn collect_module_facts(
     ModuleFacts::Parsed {
         reexports,
         direct_exports,
+        direct_binding_names,
         explicit_runtime_names,
         proven_runtime_names,
         star_omission_uncertain,

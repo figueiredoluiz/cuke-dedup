@@ -4963,6 +4963,12 @@
           "behaviorClass": "language-specific-api"
         },
         {
+          "name": "commonjs_copy_forms_keep_the_later_binding",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: modeled CommonJS copy order determines the exported registration. Semantic residue: none; Ruby does not use CommonJS export objects.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "commonjs_spread_barrel_merges_a_re_export_with_a_named_export",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: tsconfig/JSONC, package maps and workspace resolution (`commonjs spread barrel merges a re export with a named export`). Semantic residue: Ruby load-path resolution and cycles are pinned by the `load-provider-root` and `load-cycle` groups.",
@@ -10049,6 +10055,30 @@
           "name": "ambiguous_complete_star_routes_do_not_prove_partial_registrations",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: Ambiguous ESM star bindings remain uncertain through a nested star or named re-export, while a parent explicit export wins. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "commonjs_copy_routes_keep_last_registration",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: modeled CommonJS copies retain the later exported registration. Semantic residue: none; Ruby has no CommonJS export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "commonjs_copy_ignores_ambiguous_esm_names",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: CommonJS copies cannot copy an ambiguous name omitted by an ESM namespace. Semantic residue: none; Ruby has no ESM or CommonJS export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "esm_star_diamonds_compare_original_local_bindings",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM stars compare original local binding identity across a module diamond. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "local_diamond_does_not_prove_missing_partial_star_binding",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: an unresolved ESM star cannot gain proof from an unrelated local binding. Semantic residue: none; Ruby has no ESM registration export graph.",
           "behaviorClass": "language-specific-api"
         }
       ]

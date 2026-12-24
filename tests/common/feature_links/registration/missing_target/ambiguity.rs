@@ -192,3 +192,185 @@ fn write_ambiguous_complete_route(
         ),
     );
 }
+
+/// CommonJS copies keep the last modeled registration when two sources export one name.
+#[test]
+fn commonjs_copy_routes_keep_last_registration() {
+    for_each_emitted_case(|root, esm, extension, _emitted| {
+        write(
+            root,
+            "first.cjs",
+            "const { Given } = require('@cucumber/cucumber'); exports.suite = Given;",
+        );
+        write(
+            root,
+            "second.cjs",
+            "const { When } = require('@cucumber/cucumber'); exports.suite = When;",
+        );
+        for (label, barrel) in [
+            ("require", "module.exports = require('./first.cjs'); module.exports = require('./second.cjs');"),
+            ("spread", "module.exports = { ...require('./first.cjs'), ...require('./second.cjs') };"),
+            ("assign", "Object.assign(module.exports, require('./first.cjs'), require('./second.cjs'));"),
+        ] {
+            write(root, "barrel.cjs", barrel);
+            assert_cucumber_forward(root, extension, "./barrel.cjs", 2, &format!("{label} esm={esm}"));
+        }
+    });
+}
+
+/// A name omitted by an ambiguous ESM namespace cannot overwrite a CommonJS copy.
+#[test]
+fn commonjs_copy_ignores_ambiguous_esm_names() {
+    for_each_emitted_case(|root, esm, extension, _emitted| {
+        write(
+            root,
+            "given.mjs",
+            "export { Given as suite } from '@cucumber/cucumber';",
+        );
+        write(
+            root,
+            "when.mjs",
+            "export { When as suite } from '@cucumber/cucumber';",
+        );
+        write(
+            root,
+            "ambiguous.mjs",
+            "export * from './given.mjs';\nexport * from './when.mjs';",
+        );
+        write(
+            root,
+            "known.cjs",
+            "const { When } = require('@cucumber/cucumber'); exports.suite = When;",
+        );
+        for (label, first, second) in [
+            ("ambiguous first", "./ambiguous.mjs", "./known.cjs"),
+            ("ambiguous last", "./known.cjs", "./ambiguous.mjs"),
+        ] {
+            write(
+                root,
+                "barrel.cjs",
+                &format!("Object.assign(module.exports, require('{first}'), require('{second}'));"),
+            );
+            assert_cucumber_forward(
+                root,
+                extension,
+                "./barrel.cjs",
+                2,
+                &format!("{label} esm={esm}"),
+            );
+        }
+    });
+}
+
+/// Equal metadata from different modules does not make an ESM star diamond unambiguous.
+#[test]
+fn esm_star_diamonds_compare_original_local_bindings() {
+    for_each_emitted_case(|root, esm, extension, _emitted| {
+        for (label, same_source, explicit_parent, expected) in [
+            ("same source", true, false, 2),
+            ("different source", false, false, 1),
+            ("explicit parent", false, true, 2),
+        ] {
+            for reversed in [false, true] {
+                write_local_cucumber_diamond(root, same_source, explicit_parent, reversed);
+                assert_cucumber_forward(
+                    root,
+                    extension,
+                    "./barrel.mjs",
+                    expected,
+                    &format!("{label} esm={esm} reversed={reversed}"),
+                );
+            }
+        }
+    });
+}
+
+/// Builds a two-route ESM diamond over one or two local CommonJS registrations.
+fn write_local_cucumber_diamond(
+    root: &std::path::Path,
+    same_source: bool,
+    explicit_parent: bool,
+    reversed: bool,
+) {
+    let source = "const { When } = require('@cucumber/cucumber'); exports.suite = When;";
+    write(root, "source.cjs", source);
+    write(root, "other.cjs", source);
+    write(root, "left.mjs", "export * from './source.cjs';");
+    let right = if same_source {
+        "./source.cjs"
+    } else {
+        "./other.cjs"
+    };
+    write(root, "right.mjs", &format!("export * from '{right}';"));
+    let stars = if reversed {
+        "export * from './right.mjs';\nexport * from './left.mjs';"
+    } else {
+        "export * from './left.mjs';\nexport * from './right.mjs';"
+    };
+    let explicit = if explicit_parent {
+        "export { When as suite } from '@cucumber/cucumber';\n"
+    } else {
+        ""
+    };
+    write(root, "barrel.mjs", &format!("{explicit}{stars}"));
+}
+
+/// Checks the final CLI outcome for a known Cucumber step and one forwarded alias.
+fn assert_cucumber_forward(
+    root: &std::path::Path,
+    extension: &str,
+    module: &str,
+    expected: u64,
+    context: &str,
+) {
+    write(root, &format!("steps.{extension}"), &format!("import {{ When }} from '@cucumber/cucumber';\nimport {{ suite }} from '{module}';\nWhen('ready', () => alpha());\nsuite('later', () => beta());"));
+    let observed = observe(root);
+    assert_eq!(
+        (
+            observed.status,
+            observed.definitions,
+            observed.incomplete,
+            observed.duplicate_handlers
+        ),
+        (Some(0), Some(expected), Some(false), None),
+        "{context}: {}",
+        observed.stderr
+    );
+}
+
+/// A local binding with equal registration metadata cannot prove an unresolved package star.
+#[test]
+fn local_diamond_does_not_prove_missing_partial_star_binding() {
+    for_each_emitted_case(|root, esm, extension, emitted| {
+        write(root, "source.cjs", "const { defineFeature } = require('jest-cucumber'); exports.missingSuite = defineFeature;");
+        for (label, right) in [("same", "./source.cjs"), ("different", "./other.cjs")] {
+            write(root, "other.cjs", "const { defineFeature } = require('jest-cucumber'); exports.missingSuite = defineFeature;");
+            write(root, "left.mjs", "export * from './source.cjs';");
+            write(root, "right.mjs", &format!("export * from '{right}';"));
+            write(
+                root,
+                "diamond.mjs",
+                "export * from './left.mjs';\nexport * from './right.mjs';",
+            );
+            write(root, &format!("partial.{extension}"), &format!("export {{ defineFeature as missingSuite }} from 'jest-cucumber';\nexport * from './absent{emitted}';"));
+            write(root, &format!("forward.{extension}"), &format!("export {{ defineFeature as liveSuite }} from 'jest-cucumber';\nexport * from './diamond.mjs';\nexport * from './partial{emitted}';"));
+            let observed = observe(root);
+            assert_eq!(
+                (
+                    observed.status,
+                    observed.definitions,
+                    observed.incomplete,
+                    observed.duplicate_handlers
+                ),
+                (Some(2), Some(1), Some(true), None),
+                "{label} esm={esm}: {}",
+                observed.stderr
+            );
+            assert!(
+                missing_diagnostic_matches(&observed.stderr, esm),
+                "{label} esm={esm}: {}",
+                observed.stderr
+            );
+        }
+    });
+}
