@@ -239,6 +239,12 @@ fn missing_star_named_import_follows_local_alias_without_leaking_scope() {
     let stderr = assert_incomplete(root);
     assert!(stderr.contains("steps.ts:6:3"), "{stderr}");
     assert!(stderr.contains("./absent"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "1 call(s) import a known registration through unresolved module `./forward`"
+        ),
+        "{stderr}"
+    );
     assert!(!stderr.contains("steps.ts:7:"), "{stderr}");
 }
 
@@ -303,6 +309,7 @@ fn competing_stars_withhold_names_but_explicit_reexports_win() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Builds competing star routes and an optional explicit runtime override.
 fn write_competing_star_case(
     root: &std::path::Path,
     esm: bool,
@@ -357,6 +364,7 @@ fn one_outer_star_retains_child_explicit_registration() {
 #[path = "missing_target/runtime.rs"]
 mod runtime;
 
+/// Records a labeled matrix mismatch without stopping the remaining cases.
 fn collect_case_failure<T: std::fmt::Debug + PartialEq>(
     failures: &mut Vec<String>,
     label: &str,
@@ -373,6 +381,7 @@ fn collect_case_failure<T: std::fmt::Debug + PartialEq>(
     }
 }
 
+/// Checks status, definition count, completeness and duplicate findings together.
 fn collect_four_field_failure(
     failures: &mut Vec<String>,
     label: &str,
@@ -407,6 +416,7 @@ struct ObservedOutcome {
     stderr: String,
 }
 
+/// Runs strict CLI analysis and reads its final outcome fields.
 fn observe(root: &std::path::Path) -> ObservedOutcome {
     let output = run_on(root, &["--reporters", "jsonl", "--fail-on-incomplete"]);
     let report = summary(&output.stdout);
@@ -419,11 +429,13 @@ fn observe(root: &std::path::Path) -> ObservedOutcome {
     }
 }
 
+/// Requires a missing-target diagnostic for a reached registration-shaped call.
 fn assert_reached_missing(root: &std::path::Path, esm: bool) {
     let stderr = assert_incomplete(root);
     assert!(missing_diagnostic_matches(&stderr, esm), "{stderr}");
 }
 
+/// Requires strict incompleteness while retaining the known sibling definition.
 fn assert_incomplete(root: &std::path::Path) -> String {
     let observed = observe(root);
     assert_eq!(observed.status, Some(2), "{}", observed.stderr);
@@ -432,6 +444,7 @@ fn assert_incomplete(root: &std::path::Path) -> String {
     observed.stderr
 }
 
+/// Requires a complete strict run with its known sibling definition.
 fn assert_complete(root: &std::path::Path) {
     let observed = observe(root);
     assert_eq!(observed.status, Some(0), "{}", observed.stderr);
@@ -446,6 +459,7 @@ fn assert_complete(root: &std::path::Path) {
     );
 }
 
+/// Runs each case with TypeScript and emitted MTS import spellings.
 fn for_each_emitted_case(mut check: impl FnMut(&std::path::Path, bool, &str, &str)) {
     for esm in [false, true] {
         let directory = tempfile::tempdir().unwrap();

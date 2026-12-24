@@ -34,6 +34,7 @@ fn export_aliases_require_runtime_value_provenance() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Builds a declaration and its optional remote export route.
 fn write_export_alias_case(root: &std::path::Path, esm: bool, declaration: &str, remote: bool) {
     let (extension, emitted) = if esm { ("mts", ".mjs") } else { ("ts", "") };
     write_case(root, esm, None, true);
@@ -96,6 +97,7 @@ fn star_collision_requires_proven_explicit_runtime_alias() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Builds a runtime export beside a potentially missing star route.
 fn write_collision_case(root: &std::path::Path, esm: bool, declaration: &str, reversed: bool) {
     let (extension, emitted) = if esm { ("mts", ".mjs") } else { ("ts", "") };
     write_case(root, esm, None, true);
@@ -125,6 +127,7 @@ fn enum_runtime_exports_defeat_missing_star_only_when_emitted() {
     ]);
 }
 
+/// Records a labeled runtime-export outcome mismatch.
 fn collect_runtime_case(
     failures: &mut Vec<String>,
     label: &str,
@@ -149,35 +152,135 @@ fn collect_runtime_case(
     );
 }
 
-/// Two incomplete stars cannot turn a colliding name into a proved registration.
+/// Partial stars preserve a shared explicit binding but withhold a conflicting or unknown one.
 #[test]
-fn competing_partial_stars_withhold_colliding_registration() {
-    for_each_emitted_case(|root, esm, extension, emitted| {
-        for (index, target) in ["first", "second"].into_iter().enumerate() {
-            write(
-                root,
-                &format!("child{index}.{extension}"),
-                &format!("export {{ defineFeature as missingSuite }} from 'jest-cucumber';\nexport * from './{target}{emitted}';"),
-            );
-        }
+fn competing_partial_stars_compare_explicit_bindings() {
+    let direct = "export { defineFeature as missingSuite } from 'jest-cucumber';";
+    let local =
+        "import { defineFeature } from 'jest-cucumber'; export { defineFeature as missingSuite };";
+    for_each_emitted_case(|root, _esm, extension, emitted| {
         write(
             root,
-            &format!("forward.{extension}"),
-            &format!("export {{ defineFeature as liveSuite }} from 'jest-cucumber';\nexport * from './child0{emitted}';\nexport * from './child1{emitted}';"),
+            &format!("present.{extension}"),
+            "export const helper = () => {};",
         );
-        let observed = observe(root);
-        assert_eq!(observed.status, Some(2), "{}", observed.stderr);
-        assert_eq!(observed.definitions, Some(1), "{}", observed.stderr);
-        assert_eq!(observed.incomplete, Some(true), "{}", observed.stderr);
-        assert_eq!(observed.duplicate_handlers, None, "{}", observed.stderr);
-        let source = if esm { "steps.mts" } else { "steps.ts" };
-        assert!(observed.stderr.contains(source), "{}", observed.stderr);
+        for (label, first, second, same) in [
+            ("same direct binding", direct, direct, true),
+            ("same local binding", local, local, true),
+            ("mixed binding routes", direct, local, true),
+            (
+                "different binding",
+                direct,
+                "export const missingSuite = () => {};",
+                false,
+            ),
+            ("unknown binding", direct, "", false),
+        ] {
+            write_partial_star_children(root, extension, emitted, first, second);
+            for (reversed, complete_sibling) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let children = if reversed { [1, 0] } else { [0, 1] };
+                let unrelated = if complete_sibling {
+                    format!("export * from './present{emitted}';\n")
+                } else {
+                    String::new()
+                };
+                write(root, &format!("forward.{extension}"), &format!("export {{ defineFeature as liveSuite }} from 'jest-cucumber';\n{unrelated}export * from './child{}{emitted}';\nexport * from './child{}{emitted}';", children[0], children[1]));
+                let observed = observe(root);
+                assert_partial_binding_outcome(
+                    &observed,
+                    &format!("{label} complete={complete_sibling}"),
+                    reversed,
+                    same,
+                );
+            }
+        }
+    });
+}
+
+/// Writes two children whose explicit exports compete beside unresolved star routes.
+fn write_partial_star_children(
+    root: &std::path::Path,
+    extension: &str,
+    emitted: &str,
+    first: &str,
+    second: &str,
+) {
+    write(
+        root,
+        &format!("child0.{extension}"),
+        &format!("{first}\nexport * from './first{emitted}';"),
+    );
+    write(
+        root,
+        &format!("child1.{extension}"),
+        &format!("{second}\nexport * from './second{emitted}';"),
+    );
+}
+
+/// Checks the retained binding and source-local uncertainty of competing star routes.
+fn assert_partial_binding_outcome(
+    observed: &ObservedOutcome,
+    label: &str,
+    reversed: bool,
+    same: bool,
+) {
+    let expected = if same {
+        (Some(1), Some(2), Some(false), Some(1))
+    } else {
+        (Some(2), Some(1), Some(true), None)
+    };
+    assert_eq!(
+        (
+            observed.status,
+            observed.definitions,
+            observed.incomplete,
+            observed.duplicate_handlers
+        ),
+        expected,
+        "{label} reversed={reversed}: {}",
+        observed.stderr
+    );
+    assert_eq!(
+        observed
+            .stderr
+            .contains("unresolved step-registration calls"),
+        !same,
+        "{}",
+        observed.stderr
+    );
+    if !same {
         assert!(
             observed.stderr.contains("./first") || observed.stderr.contains("./second"),
             "{}",
             observed.stderr
         );
+    }
+}
+
+/// Type-only export clauses cannot prove an emitted local value.
+#[test]
+fn erased_export_clauses_do_not_hide_missing_star_target() {
+    let mut failures = Vec::new();
+    for_each_emitted_case(|root, esm, extension, emitted| {
+        for (clause, runtime) in [
+            ("export type { Missing as missingSuite };", false),
+            ("export { type Missing as missingSuite };", false),
+            ("export { Missing as missingSuite };", true),
+        ] {
+            write(root, &format!("forward.{extension}"), &format!("class Missing {{}}\n{clause}\nexport {{ defineFeature as liveSuite }} from 'jest-cucumber';\nexport * from './absent{emitted}';"));
+            let observed = observe(root);
+            collect_runtime_case(&mut failures, clause, esm, runtime, &observed);
+            if observed.duplicate_handlers.is_some() {
+                failures.push(format!(
+                    "{clause}: unexpected duplicate finding; {}",
+                    observed.stderr
+                ));
+            }
+        }
     });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// Type-only and unused namespace imports do not make a partial forwarder incomplete.
@@ -287,6 +390,7 @@ fn direct_declarations_require_emitted_values() {
     ]);
 }
 
+/// Checks emitted runtime exports with complete and incomplete controls.
 fn check_runtime_export_cases(cases: &[(&str, &str, bool)]) {
     let mut failures = Vec::new();
     for_each_emitted_case(|root, esm, extension, emitted| {
