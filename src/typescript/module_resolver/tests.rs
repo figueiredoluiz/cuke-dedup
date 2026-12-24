@@ -903,6 +903,41 @@ fn commonjs_copy_forms_keep_the_later_binding() {
     }
 }
 
+/// An ambiguous ESM star name is absent from the copied namespace in either source order.
+#[test]
+fn commonjs_copy_skips_ambiguous_esm_names() {
+    let known = (
+        "known.cjs",
+        "const { When } = require('@cucumber/cucumber'); exports.suite = When;",
+    );
+    let inert = ("inert.mjs", "export const suite = () => {};");
+    let registration = (
+        "given.mjs",
+        "export { Given as suite } from '@cucumber/cucumber';",
+    );
+    for (first, second) in [("inert", "given"), ("given", "inert")] {
+        let ambiguous = (
+            "ambiguous.mjs",
+            format!("export * from './{first}.mjs';\nexport * from './{second}.mjs';"),
+        );
+        for (label, barrel) in [
+            ("ambiguous first", "Object.assign(module.exports, require('./ambiguous.mjs'), require('./known.cjs'));"),
+            ("ambiguous last", "Object.assign(module.exports, require('./known.cjs'), require('./ambiguous.mjs'));"),
+        ] {
+            let outcome = resolve_barrel(
+                &[known, inert, registration, (ambiguous.0, &ambiguous.1), ("barrel.cjs", barrel)],
+                "./barrel.cjs",
+            );
+            assert_eq!(
+                exported_names(&outcome),
+                [("suite".to_owned(), "When".to_owned())],
+                "{label}, inner={first}: {outcome:?}"
+            );
+            assert_eq!(outcome.reason, None, "{label}, inner={first}");
+        }
+    }
+}
+
 /// A spread re-export merged with a named export keeps both.
 #[test]
 fn commonjs_spread_barrel_merges_a_re_export_with_a_named_export() {

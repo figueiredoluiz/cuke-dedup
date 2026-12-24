@@ -1,6 +1,139 @@
 use super::runtime::assert_partial_binding_outcome;
 use super::*;
 
+/// A named forwarding hop retains an unresolved star cause only for a reached name.
+#[test]
+fn named_forwarding_preserves_reached_missing_star_cause() {
+    for_each_emitted_case(|root, esm, extension, emitted| {
+        write(
+            root,
+            &format!("named.{extension}"),
+            &format!("export {{ liveSuite, missingSuite }} from './forward{emitted}';"),
+        );
+        assert_forwarded_target_outcomes(
+            root,
+            extension,
+            emitted,
+            &format!("./named{emitted}"),
+            &format!("esm={esm}"),
+        );
+    });
+}
+
+/// A CommonJS copy keeps missing-target uncertainty without turning an unused name into a warning.
+#[test]
+fn commonjs_copies_preserve_reached_missing_star_cause() {
+    for_each_emitted_case(|root, esm, extension, emitted| {
+        for (label, body) in [
+            (
+                "require",
+                format!("module.exports = require('./forward.{extension}');"),
+            ),
+            (
+                "spread",
+                format!("module.exports = {{ ...require('./forward.{extension}') }};"),
+            ),
+            (
+                "assign",
+                format!("Object.assign(module.exports, require('./forward.{extension}'));"),
+            ),
+        ] {
+            write(root, "barrel.cjs", &body);
+            assert_forwarded_target_outcomes(
+                root,
+                extension,
+                emitted,
+                "./barrel.cjs",
+                &format!("{label} esm={esm}"),
+            );
+        }
+    });
+}
+
+/// Checks missing, unused and materialized outcomes through one static forwarding route.
+fn assert_forwarded_target_outcomes(
+    root: &std::path::Path,
+    extension: &str,
+    emitted: &str,
+    module: &str,
+    context: &str,
+) {
+    assert_missing_forwarded_call(root, extension, emitted, module, context);
+
+    write_reached_forwarded_call(root, extension, module, false);
+    let unused = observe(root);
+    assert_eq!(
+        (unused.status, unused.definitions, unused.incomplete),
+        (Some(0), Some(1), Some(false)),
+        "{context}: {}",
+        unused.stderr
+    );
+
+    write(
+        root,
+        &format!("absent.{extension}"),
+        "export { defineFeature as missingSuite } from 'jest-cucumber';",
+    );
+    write_reached_forwarded_call(root, extension, module, true);
+    let present = observe(root);
+    assert_eq!(
+        (
+            present.status,
+            present.definitions,
+            present.incomplete,
+            present.duplicate_handlers
+        ),
+        (Some(1), Some(2), Some(false), Some(1)),
+        "{context}: {}",
+        present.stderr
+    );
+    std::fs::remove_file(root.join(format!("absent.{extension}"))).unwrap();
+}
+
+/// Checks the source location, importing module and missing edge for a reached call.
+fn assert_missing_forwarded_call(
+    root: &std::path::Path,
+    extension: &str,
+    emitted: &str,
+    module: &str,
+    context: &str,
+) {
+    write_reached_forwarded_call(root, extension, module, true);
+    let reached = observe(root);
+    assert_eq!(
+        (reached.status, reached.definitions, reached.incomplete),
+        (Some(2), Some(1), Some(true)),
+        "{context}: {}",
+        reached.stderr
+    );
+    for cause in [
+        format!("steps.{extension}:5:3"),
+        format!("module `{module}`"),
+        format!("./absent{emitted}"),
+    ] {
+        assert!(
+            reached.stderr.contains(&cause),
+            "{context}: {}",
+            reached.stderr
+        );
+    }
+}
+
+/// Writes one known callback and an optional reached alias through the selected forwarder.
+fn write_reached_forwarded_call(
+    root: &std::path::Path,
+    extension: &str,
+    module: &str,
+    reached: bool,
+) {
+    let extra = if reached {
+        "\n  missingSuite(feature, test => test('two', steps => steps.given('ready', () => work())));"
+    } else {
+        ""
+    };
+    write(root, &format!("steps.{extension}"), &format!("import {{ loadFeature }} from 'jest-cucumber';\nimport {{ liveSuite, missingSuite }} from '{module}';\nconst feature = loadFeature('login.feature');\nliveSuite(feature, test => test('one', steps => steps.given('ready', () => work())));{extra}"));
+}
+
 /// Conflicting complete stars cannot turn the last supplier into a proven registration.
 #[test]
 fn complete_star_binding_collisions_withhold_unproven_registrations() {
@@ -222,42 +355,44 @@ fn commonjs_copy_routes_keep_last_registration() {
 #[test]
 fn commonjs_copy_ignores_ambiguous_esm_names() {
     for_each_emitted_case(|root, esm, extension, _emitted| {
-        write(
-            root,
-            "given.mjs",
-            "export { Given as suite } from '@cucumber/cucumber';",
-        );
+        write(root, "inert.mjs", "export const suite = () => {};");
         write(
             root,
             "when.mjs",
-            "export { When as suite } from '@cucumber/cucumber';",
-        );
-        write(
-            root,
-            "ambiguous.mjs",
-            "export * from './given.mjs';\nexport * from './when.mjs';",
+            "export { Given as suite } from '@cucumber/cucumber';",
         );
         write(
             root,
             "known.cjs",
             "const { When } = require('@cucumber/cucumber'); exports.suite = When;",
         );
-        for (label, first, second) in [
-            ("ambiguous first", "./ambiguous.mjs", "./known.cjs"),
-            ("ambiguous last", "./known.cjs", "./ambiguous.mjs"),
-        ] {
+        for (inner_first, inner_second) in [("inert", "when"), ("when", "inert")] {
             write(
                 root,
-                "barrel.cjs",
-                &format!("Object.assign(module.exports, require('{first}'), require('{second}'));"),
+                "ambiguous.mjs",
+                &format!(
+                    "export * from './{inner_first}.mjs';\nexport * from './{inner_second}.mjs';"
+                ),
             );
-            assert_cucumber_forward(
-                root,
-                extension,
-                "./barrel.cjs",
-                2,
-                &format!("{label} esm={esm}"),
-            );
+            for (label, first, second) in [
+                ("ambiguous first", "./ambiguous.mjs", "./known.cjs"),
+                ("ambiguous last", "./known.cjs", "./ambiguous.mjs"),
+            ] {
+                write(
+                    root,
+                    "barrel.cjs",
+                    &format!(
+                        "Object.assign(module.exports, require('{first}'), require('{second}'));"
+                    ),
+                );
+                assert_cucumber_forward(
+                    root,
+                    extension,
+                    "./barrel.cjs",
+                    2,
+                    &format!("{label} {inner_first} esm={esm}"),
+                );
+            }
         }
     });
 }

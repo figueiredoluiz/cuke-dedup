@@ -4969,6 +4969,12 @@
           "behaviorClass": "language-specific-api"
         },
         {
+          "name": "commonjs_copy_skips_ambiguous_esm_names",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: a copied ESM namespace omits a name with conflicting star suppliers, preserving the known CommonJS registration. Semantic residue: none; Ruby has no ESM or CommonJS export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "commonjs_spread_barrel_merges_a_re_export_with_a_named_export",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: tsconfig/JSONC, package maps and workspace resolution (`commonjs spread barrel merges a re export with a named export`). Semantic residue: Ruby load-path resolution and cycles are pinned by the `load-provider-root` and `load-cycle` groups.",
@@ -10045,6 +10051,18 @@
     },
     "tests/common/feature_links/registration/missing_target/ambiguity.rs": {
       "tests": [
+        {
+          "name": "named_forwarding_preserves_reached_missing_star_cause",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: a reached static named forwarding hop preserves an unresolved ESM star cause without warning for an unused import. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "commonjs_copies_preserve_reached_missing_star_cause",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: modeled CommonJS copies carry unresolved ESM star uncertainty to a reached import without warning for an unused import. Semantic residue: none; Ruby has no CommonJS or ESM export graph.",
+          "behaviorClass": "language-specific-api"
+        },
         {
           "name": "complete_star_binding_collisions_withhold_unproven_registrations",
           "requiredStatus": "language-inapplicable",
