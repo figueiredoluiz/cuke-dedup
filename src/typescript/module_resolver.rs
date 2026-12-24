@@ -615,10 +615,12 @@ fn read_module(path: &Path, state: &mut ResolutionState) -> Result<Option<Module
             );
         }
         let language = ecmascript_language(path);
-        // fail-closed: other TypeScript suffixes and TSX need their own final-outcome proof.
+        // fail-closed: .cts and TSX need their own final-outcome proof.
         let stable_star_proof = language == Some(super::JAVASCRIPT)
             || (language == Some(super::TYPESCRIPT)
-                && path.extension().is_some_and(|suffix| suffix == "ts"));
+                && path
+                    .extension()
+                    .is_some_and(|suffix| suffix == "ts" || suffix == "mts"));
         Some(collect_module_facts(&tree, &source, stable_star_proof))
     } else {
         None

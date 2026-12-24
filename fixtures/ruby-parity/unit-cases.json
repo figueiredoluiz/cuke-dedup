@@ -6634,6 +6634,58 @@
         }
       ]
     },
+    "tests/common/feature_links/registration/mts_entrypoints.rs": {
+      "tests": [
+        {
+          "name": "mts_named_omission_is_attributed",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM registration imports. An emitted .mjs named route retains stable omission evidence. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "mts_star_omission_is_attributed",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM registration imports. An emitted .mjs star route retains stable omission evidence. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "mts_materialized_registration_is_counted",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM registration imports. A materialized registration stays visible through an emitted .mjs route. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "mts_cross_language_forwarder_stays_generic",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM registration imports. A mixed-language star route withholds name-specific omission proof. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "mts_aliased_omission_is_attributed",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM registration imports. A local alias of an omitted named registration retains its attribution. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "mts_type_only_import_does_not_gain_registration_trust",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM registration imports. An erased type-only import cannot grant runtime registration trust. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "mts_shadowed_import_does_not_gain_registration_trust",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM registration imports. A shadowed import cannot grant runtime registration trust. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "ts_partial_named_import_is_attributed",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM registration imports. A partial named import retains stable omission attribution. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
     "tests/feature_link_changes/mixed.rs": {
       "tests": [
         {

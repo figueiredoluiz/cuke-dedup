@@ -444,7 +444,7 @@ pub(super) fn detect_registrations(
                     }
                     Some(module) => {
                         let resolved = resolve_local_module_exports(
-                            node,
+                            (node, source),
                             module,
                             file_path,
                             resolver,
@@ -1143,7 +1143,7 @@ fn collect_shadowing_imports(
 /// the ESM import path does, recording an unresolved reason and merging framework/module-path
 /// provenance. Returns the resolved exports, or `None` when the specifier is unresolvable.
 fn resolve_local_module_exports<'tree>(
-    node: Node<'tree>,
+    (node, source): (Node<'tree>, &[u8]),
     module: &str,
     file_path: &Path,
     resolver: &mut RegistrationResolver,
@@ -1153,6 +1153,19 @@ fn resolve_local_module_exports<'tree>(
 ) -> Result<Option<RegistrationExports>> {
     let outcome = resolver.registration_exports(file_path, module)?;
     if let Some(reason) = outcome.reason {
+        if node.kind() == "import_statement" {
+            let root = discovered.scoped.root;
+            for_each_import_binding(node, source, |binding| {
+                if let ImportBinding::Named { exported, local } = binding {
+                    if outcome.omitted_named.contains(exported) {
+                        discovered
+                            .scoped
+                            .unresolved_aliases
+                            .insert((local.to_owned(), root), module.to_owned());
+                    }
+                }
+            });
+        }
         discovered
             .unresolved_reasons
             .entry(module.to_owned())
@@ -1215,7 +1228,7 @@ fn collect_variable_registration<'tree>(
                     }
                     Some(module) => {
                         let resolved = resolve_local_module_exports(
-                            value,
+                            (value, source),
                             module,
                             file_path,
                             resolver,
