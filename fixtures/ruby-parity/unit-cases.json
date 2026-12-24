@@ -6720,6 +6720,16 @@
         }
       ]
     },
+    "tests/common/feature_links/registration/tsx_star_omissions.rs": {
+      "tests": [
+        {
+          "name": "tsx_star_omissions_preserve_runtime_precedence",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Same-grammar TSX star routes attribute a missing registration only when runtime precedence is proved; erased names and cross-grammar routes remain conservative. Semantic residue: none; Ruby has no TSX or ESM export graph.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
     "tests/feature_link_changes/mixed.rs": {
       "tests": [
         {
