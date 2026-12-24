@@ -522,7 +522,6 @@ fn resolve_active_exports(
             } else {
                 names_from_complete_stars.extend(edge_names.iter().cloned());
             }
-            star_edges.push((partial, child_explicit_bindings, edge_names));
             runtime_names.extend(
                 child_runtime_names
                     .into_iter()
@@ -535,11 +534,18 @@ fn resolve_active_exports(
                 star_omissions.extend(child_omissions.into_iter().filter(|name| name != "default"));
             }
             // Explicit ESM names win regardless of the source order of star declarations.
-            exports.extend(
-                available
-                    .into_iter()
-                    .filter(|(name, _)| !explicit_runtime_names.contains(name)),
-            );
+            for (name, canonical) in available {
+                if explicit_runtime_names.contains(&name) {
+                    continue;
+                }
+                if let Some(origin) = child_explicit_bindings.get(&name) {
+                    explicit_bindings.insert(name.clone(), origin.clone());
+                } else {
+                    explicit_bindings.remove(&name);
+                }
+                exports.insert(name, canonical);
+            }
+            star_edges.push((partial, child_explicit_bindings, edge_names));
         }
     }
     if partial_star_edges > 0 {

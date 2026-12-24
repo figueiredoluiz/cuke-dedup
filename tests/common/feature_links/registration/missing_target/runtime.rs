@@ -199,6 +199,63 @@ fn competing_partial_stars_compare_explicit_bindings() {
     });
 }
 
+/// A complete star forwards a proven binding through another module before a partial star collides.
+#[test]
+fn complete_star_routes_preserve_proven_registration_bindings() {
+    for_each_emitted_case(|root, _esm, extension, emitted| {
+        for (label, leaf, same) in [
+            (
+                "same direct binding",
+                "export { defineFeature as missingSuite } from 'jest-cucumber';",
+                true,
+            ),
+            (
+                "same local binding",
+                "import { defineFeature } from 'jest-cucumber'; export { defineFeature as missingSuite };",
+                true,
+            ),
+            ("unproved local value", "export const missingSuite = () => {};", false),
+        ] {
+            for reversed in [false, true] {
+                write_complete_star_route(root, extension, emitted, leaf, reversed);
+                let observed = observe(root);
+                assert_partial_binding_outcome(&observed, label, reversed, same);
+            }
+        }
+    });
+}
+
+/// Builds the complete and partial star routes for one registration-binding control.
+fn write_complete_star_route(
+    root: &std::path::Path,
+    extension: &str,
+    emitted: &str,
+    leaf: &str,
+    reversed: bool,
+) {
+    write(root, &format!("leaf.{extension}"), leaf);
+    write(
+        root,
+        &format!("complete.{extension}"),
+        &format!("export * from './leaf{emitted}';"),
+    );
+    write(
+        root,
+        &format!("partial.{extension}"),
+        &format!("export {{ defineFeature as missingSuite }} from 'jest-cucumber';\nexport * from './first{emitted}';"),
+    );
+    let stars = if reversed {
+        format!("export * from './partial{emitted}';\nexport * from './complete{emitted}';")
+    } else {
+        format!("export * from './complete{emitted}';\nexport * from './partial{emitted}';")
+    };
+    write(
+        root,
+        &format!("forward.{extension}"),
+        &format!("export {{ defineFeature as liveSuite }} from 'jest-cucumber';\n{stars}"),
+    );
+}
+
 /// Writes two children whose explicit exports compete beside unresolved star routes.
 fn write_partial_star_children(
     root: &std::path::Path,
