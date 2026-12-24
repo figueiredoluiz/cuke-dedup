@@ -813,6 +813,80 @@ fn exported_names(outcome: &RegistrationOutcome) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Named forwarding keeps only unresolved star causes and excludes star-only defaults.
+#[test]
+fn named_forwarding_tracks_multiple_missing_stars_until_runtime_is_proven() {
+    let cases = [
+        ("both missing", None, None, vec!["./a", "./z"], false, false),
+        (
+            "one missing",
+            Some("export const unrelated = 1;"),
+            None,
+            vec!["./z"],
+            false,
+            false,
+        ),
+        (
+            "registration available",
+            Some("export const unrelated = 1;"),
+            Some("export { Given as unresolved } from '@cucumber/cucumber';"),
+            vec![],
+            true,
+            true,
+        ),
+        (
+            "inert runtime available",
+            Some("export const unrelated = 1;"),
+            Some("export const unresolved = () => {};"),
+            vec![],
+            true,
+            false,
+        ),
+    ];
+    for (label, a, z, targets, has_runtime, has_registration) in cases {
+        let mut files = vec![
+            (
+                "barrel.ts",
+                "export { Given as known } from '@cucumber/cucumber';\nexport { unresolved as suite, default as defaultSuite } from './middle';",
+            ),
+            (
+                "middle.ts",
+                "export * from './z';\nexport * from './a';\nexport * from './a';",
+            ),
+        ];
+        if let Some(source) = a {
+            files.push(("a.ts", source));
+        }
+        if let Some(source) = z {
+            files.push(("z.ts", source));
+        }
+        let outcome = resolve_barrel(&files, "./barrel.ts");
+        let mut expected_exports = vec![("known".to_owned(), "Given".to_owned())];
+        if has_registration {
+            expected_exports.push(("suite".to_owned(), "Given".to_owned()));
+        }
+        assert_eq!(exported_names(&outcome), expected_exports, "{label}");
+        assert!(outcome.runtime_names.contains("known"), "{label}");
+        assert_eq!(
+            outcome.runtime_names.contains("suite"),
+            has_runtime,
+            "{label}"
+        );
+        assert!(!outcome.runtime_names.contains("defaultSuite"), "{label}");
+        let expected_targets = if targets.is_empty() {
+            BTreeMap::new()
+        } else {
+            BTreeMap::from([(
+                "suite".to_owned(),
+                targets.into_iter().map(str::to_owned).collect(),
+            )])
+        };
+        assert_eq!(outcome.missing_named_targets, expected_targets, "{label}");
+        assert!(outcome.missing_star_targets.is_empty(), "{label}");
+        assert_eq!(outcome.reason, None, "{label}");
+    }
+}
+
 /// `module.exports = { X }`, `{ X: local }`, and `exports.X = local` each re-export a registration.
 #[test]
 fn commonjs_module_exports_barrels_resolve_every_modeled_form() {

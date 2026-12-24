@@ -124,6 +124,51 @@ fn missing_forward_targets_report_only_reached_registration_calls() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Multiple missing stars are reported once each and disappear as their files resolve.
+#[test]
+fn missing_star_diagnostic_tracks_each_distinct_target() {
+    for_each_emitted_case(|root, _esm, extension, emitted| {
+        write(
+            root,
+            &format!("forward.{extension}"),
+            &format!(
+                "export {{ defineFeature as liveSuite }} from 'jest-cucumber';\nexport * from './absentB{emitted}';\nexport * from './absentA{emitted}';\nexport * from './absentA{emitted}';"
+            ),
+        );
+        let stderr = assert_incomplete(root);
+        let both = format!(
+            "static star target `./absentA{emitted}`, `./absentB{emitted}` could not be resolved"
+        );
+        assert!(stderr.contains(&both), "{stderr}");
+
+        write(
+            root,
+            &format!("absentA.{extension}"),
+            "export const unrelated = 1;",
+        );
+        let stderr = assert_incomplete(root);
+        let remaining = format!("static star target `./absentB{emitted}` could not be resolved");
+        assert!(stderr.contains(&remaining), "{stderr}");
+        assert!(!stderr.contains("./absentA"), "{stderr}");
+
+        write(
+            root,
+            &format!("absentB.{extension}"),
+            "export { defineFeature as missingSuite } from 'jest-cucumber';",
+        );
+        let observed = observe(root);
+        assert_eq!(observed.status, Some(1), "{}", observed.stderr);
+        assert_eq!(observed.definitions, Some(2), "{}", observed.stderr);
+        assert_eq!(observed.incomplete, Some(false), "{}", observed.stderr);
+        assert_eq!(observed.duplicate_handlers, Some(1), "{}", observed.stderr);
+        assert!(
+            !observed.stderr.contains("static star target"),
+            "{}",
+            observed.stderr
+        );
+    });
+}
+
 /// Requires one source-local cause and the exact absent emitted target.
 fn missing_diagnostic_matches(stderr: &str, esm: bool) -> bool {
     let target = if esm { "./absent.mjs" } else { "./absent" };
