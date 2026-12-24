@@ -94,41 +94,49 @@ const CASES: &[Case] = &[
     ),
 ];
 
+/// Attribute a stable named omission through an emitted `.mjs` import.
 #[test]
 fn mts_named_omission_is_attributed() {
     assert_case(CASES[0]);
 }
 
+/// Attribute a stable star omission through emitted `.mjs` modules.
 #[test]
 fn mts_star_omission_is_attributed() {
     assert_case(CASES[1]);
 }
 
+/// Keep a materialized registration visible when the star route supplies it.
 #[test]
 fn mts_materialized_registration_is_counted() {
     assert_case(CASES[2]);
 }
 
+/// Keep a cross-language star route generic when omission proof cannot transfer.
 #[test]
 fn mts_cross_language_forwarder_stays_generic() {
     assert_case(CASES[3]);
 }
 
+/// Attribute the omitted target when the imported name is aliased locally.
 #[test]
 fn mts_aliased_omission_is_attributed() {
     assert_case(CASES[4]);
 }
 
+/// Exclude erased type-only imports from runtime registration trust.
 #[test]
 fn mts_type_only_import_does_not_gain_registration_trust() {
     assert_case(CASES[5]);
 }
 
+/// Keep a shadowed imported name from granting registration trust.
 #[test]
 fn mts_shadowed_import_does_not_gain_registration_trust() {
     assert_case(CASES[6]);
 }
 
+/// Preserve attribution for a partial named import through ordinary `.ts` sources.
 #[test]
 fn ts_partial_named_import_is_attributed() {
     let dir = tempfile::tempdir().unwrap();
