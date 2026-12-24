@@ -10052,15 +10052,15 @@
     "tests/common/feature_links/registration/missing_target/ambiguity.rs": {
       "tests": [
         {
-          "name": "named_forwarding_preserves_reached_missing_star_cause",
-          "requiredStatus": "language-inapplicable",
-          "rationale": "JS/TS-only: a reached static named forwarding hop preserves an unresolved ESM star cause without warning for an unused import. Semantic residue: none; Ruby has no ESM registration export graph.",
-          "behaviorClass": "language-specific-api"
-        },
-        {
           "name": "commonjs_copies_preserve_reached_missing_star_cause",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: modeled CommonJS copies carry unresolved ESM star uncertainty to a reached import without warning for an unused import. Semantic residue: none; Ruby has no CommonJS or ESM export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_target_does_not_leak_to_unrelated_import",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: one named ESM child's missing target cannot explain a reached unrelated absent export. Semantic residue: none; Ruby has no ESM registration export graph.",
           "behaviorClass": "language-specific-api"
         },
         {

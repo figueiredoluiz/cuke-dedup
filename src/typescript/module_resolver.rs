@@ -529,12 +529,6 @@ fn resolve_active_exports(
             {
                 omitted_named.insert(exported.clone());
             }
-            if reexport.omission_stable
-                && !available.contains_key(imported)
-                && !child_runtime_names.contains(imported)
-            {
-                missing_star_targets.extend(child_missing_targets.iter().cloned());
-            }
             if child_runtime_names.contains(imported) {
                 runtime_names.insert(exported.clone());
                 proven_explicit_runtime_names.insert(exported.clone());

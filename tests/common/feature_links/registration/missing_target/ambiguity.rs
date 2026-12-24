@@ -1,25 +1,6 @@
 use super::runtime::assert_partial_binding_outcome;
 use super::*;
 
-/// A named forwarding hop retains an unresolved star cause only for a reached name.
-#[test]
-fn named_forwarding_preserves_reached_missing_star_cause() {
-    for_each_emitted_case(|root, esm, extension, emitted| {
-        write(
-            root,
-            &format!("named.{extension}"),
-            &format!("export {{ liveSuite, missingSuite }} from './forward{emitted}';"),
-        );
-        assert_forwarded_target_outcomes(
-            root,
-            extension,
-            emitted,
-            &format!("./named{emitted}"),
-            &format!("esm={esm}"),
-        );
-    });
-}
-
 /// A CommonJS copy keeps missing-target uncertainty without turning an unused name into a warning.
 #[test]
 fn commonjs_copies_preserve_reached_missing_star_cause() {
@@ -47,6 +28,32 @@ fn commonjs_copies_preserve_reached_missing_star_cause() {
                 &format!("{label} esm={esm}"),
             );
         }
+    });
+}
+
+/// A named child cannot attach its missing target to a different absent export.
+#[test]
+fn named_child_target_does_not_leak_to_unrelated_import() {
+    for_each_emitted_case(|root, esm, extension, emitted| {
+        write(
+            root,
+            &format!("middle.{extension}"),
+            &format!("export * from './absent{emitted}';"),
+        );
+        write(root, &format!("forward.{extension}"), &format!("export {{ defineFeature as liveSuite }} from 'jest-cucumber';\nexport {{ unknown as missingSuite }} from './middle{emitted}';"));
+        write(root, &format!("steps.{extension}"), &format!("import {{ loadFeature }} from 'jest-cucumber';\nimport {{ liveSuite, other }} from './forward{emitted}';\nconst feature = loadFeature('login.feature');\nliveSuite(feature, test => test('one', steps => steps.given('ready', () => work())));\nother(feature, test => test('two', steps => steps.given('ready', () => work())));"));
+        let observed = observe(root);
+        assert_eq!(
+            (observed.status, observed.definitions, observed.incomplete),
+            (Some(0), Some(1), Some(false)),
+            "esm={esm}: {}",
+            observed.stderr
+        );
+        assert!(
+            !observed.stderr.contains("./absent"),
+            "esm={esm}: {}",
+            observed.stderr
+        );
     });
 }
 
