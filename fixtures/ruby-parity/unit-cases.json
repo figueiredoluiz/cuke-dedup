@@ -4843,6 +4843,12 @@
     "src/typescript/module_resolver/tests.rs": {
       "tests": [
         {
+          "name": "named_forwarding_tracks_multiple_missing_stars_until_runtime_is_proven",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Named ESM re-exports retain each unresolved star target until runtime export provenance is established and exclude star-only defaults. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "conditional_function_value_calls_preserve_export_diagnostics",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: JavaScript function-value call, apply and bind syntax changes module export diagnostics. Semantic residue: Ruby unresolved loads are covered by the load-* groups.",
@@ -9935,6 +9941,12 @@
     },
     "tests/common/feature_links/registration/missing_target.rs": {
       "tests": [
+        {
+          "name": "missing_star_diagnostic_tracks_each_distinct_target",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Missing ESM star targets are deduplicated in diagnostics and removed as emitted modules resolve, retaining known registration findings. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
         {
           "name": "missing_forward_targets_report_only_reached_registration_calls",
           "requiredStatus": "language-inapplicable",
