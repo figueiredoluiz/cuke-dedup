@@ -165,6 +165,8 @@ struct ResolvedExports {
     explicit_bindings: BTreeMap<String, (String, String)>,
     /// Runtime names, including inert exports, which defeat a missing-star candidate.
     runtime_names: BTreeSet<String>,
+    /// Names whose star routes cannot identify one runtime binding.
+    ambiguous_star_names: BTreeSet<String>,
     /// Static star edges that could not supply any inspected runtime exports.
     missing_star_targets: BTreeSet<String>,
     omitted_named: BTreeSet<String>,
@@ -183,6 +185,7 @@ impl ResolvedExports {
             exports: None,
             explicit_bindings: BTreeMap::new(),
             runtime_names: BTreeSet::new(),
+            ambiguous_star_names: BTreeSet::new(),
             missing_star_targets: BTreeSet::new(),
             omitted_named: BTreeSet::new(),
             framework: Framework::UNKNOWN,
@@ -428,6 +431,7 @@ fn resolve_active_exports(
     let mut names_from_partial_stars = BTreeSet::new();
     let mut names_from_complete_stars = BTreeSet::new();
     let mut explicit_bindings = BTreeMap::new();
+    let mut ambiguous_star_names = BTreeSet::new();
     let mut star_edges = Vec::new();
     let mut partial_star_edges = 0usize;
     let stable_star_count = reexports
@@ -443,6 +447,7 @@ fn resolve_active_exports(
             direct_placeholder,
             child_omissions,
             child_runtime_names,
+            child_ambiguous_star_names,
             child_missing_targets,
             child_explicit_bindings,
         ) = if is_supported_module(&reexport.module) {
@@ -458,6 +463,7 @@ fn resolve_active_exports(
                 false,
                 BTreeSet::new(),
                 runtime_names,
+                BTreeSet::new(),
                 BTreeSet::new(),
                 bindings,
             )
@@ -481,12 +487,16 @@ fn resolve_active_exports(
                 direct_placeholder,
                 resolved.omitted_named,
                 resolved.runtime_names,
+                resolved.ambiguous_star_names,
                 resolved.missing_star_targets,
                 resolved.explicit_bindings,
             )
         };
         framework = merge_framework(framework, available_framework);
         for (imported, exported) in &reexport.specifiers {
+            if child_ambiguous_star_names.contains(imported) {
+                ambiguous_star_names.insert(exported.clone());
+            }
             if let Some(canonical) = available.get(imported) {
                 exports.insert(exported.clone(), canonical.clone());
                 if let Some(origin) = child_explicit_bindings.get(imported) {
@@ -515,6 +525,8 @@ fn resolve_active_exports(
                     .filter(|name| name.as_str() != "default")
                     .cloned(),
             );
+            edge_names.extend(child_ambiguous_star_names.iter().cloned());
+            ambiguous_star_names.extend(child_ambiguous_star_names);
             let partial = reexport.omission_stable && !child_missing_targets.is_empty();
             if partial {
                 partial_star_edges += 1;
@@ -548,14 +560,19 @@ fn resolve_active_exports(
             star_edges.push((partial, child_explicit_bindings, edge_names));
         }
     }
-    if partial_star_edges > 0 {
-        // A known name from another star can collide with an uninspected star. A name
-        // explicitly exported here still wins, and a child protects its own explicit name.
-        let mut conflicting = names_from_complete_stars;
-        if partial_star_edges > 1 {
-            conflicting.extend(names_from_partial_stars);
-        }
-        for name in conflicting {
+    // A complete star's binding can conflict with another complete supplier, and an ambiguous
+    // child remains ambiguous through further stars. An explicit parent name still wins.
+    let mut conflicting = names_from_complete_stars;
+    if partial_star_edges > 1 {
+        conflicting.extend(names_from_partial_stars);
+    }
+    conflicting.extend(ambiguous_star_names.iter().cloned());
+    for name in conflicting {
+        let suppliers = star_edges
+            .iter()
+            .filter(|(_, _, names)| names.contains(&name))
+            .count();
+        if partial_star_edges > 0 || suppliers > 1 || ambiguous_star_names.contains(&name) {
             let mut common_binding = None;
             let same_explicit_binding = star_edges.iter().all(|(partial, bindings, names)| {
                 if !partial && !names.contains(&name) {
@@ -571,12 +588,16 @@ fn resolve_active_exports(
                     true
                 }
             }) && common_binding.is_some();
-            if !proven_explicit_runtime_names.contains(&name) && !same_explicit_binding {
+            if !proven_explicit_runtime_names.contains(&name)
+                && (ambiguous_star_names.contains(&name) || !same_explicit_binding)
+            {
                 exports.remove(&name);
                 runtime_names.remove(&name);
+                ambiguous_star_names.insert(name);
             }
         }
     }
+    ambiguous_star_names.retain(|name| !proven_explicit_runtime_names.contains(name));
     if !star_omission_uncertain && !unmodeled_commonjs {
         star_omissions
             .retain(|name| !explicit_runtime_names.contains(name) && !exports.contains_key(name));
@@ -588,6 +609,7 @@ fn resolve_active_exports(
         exports: Some(exports),
         explicit_bindings,
         runtime_names,
+        ambiguous_star_names,
         missing_star_targets,
         omitted_named,
         framework,

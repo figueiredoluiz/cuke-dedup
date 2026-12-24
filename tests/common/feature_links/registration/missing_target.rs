@@ -364,6 +364,9 @@ fn one_outer_star_retains_child_explicit_registration() {
 #[path = "missing_target/runtime.rs"]
 mod runtime;
 
+#[path = "missing_target/ambiguity.rs"]
+mod ambiguity;
+
 /// Records a labeled matrix mismatch without stopping the remaining cases.
 fn collect_case_failure<T: std::fmt::Debug + PartialEq>(
     failures: &mut Vec<String>,

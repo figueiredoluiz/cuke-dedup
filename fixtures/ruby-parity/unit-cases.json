@@ -10036,6 +10036,22 @@
           "behaviorClass": "language-specific-api"
         }
       ]
+    },
+    "tests/common/feature_links/registration/missing_target/ambiguity.rs": {
+      "tests": [
+        {
+          "name": "complete_star_binding_collisions_withhold_unproven_registrations",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Competing complete ESM stars must agree on one original binding before a registration can be trusted. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "ambiguous_complete_star_routes_do_not_prove_partial_registrations",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Ambiguous ESM star bindings remain uncertain through a nested star or named re-export, while a parent explicit export wins. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
     }
   }
 }

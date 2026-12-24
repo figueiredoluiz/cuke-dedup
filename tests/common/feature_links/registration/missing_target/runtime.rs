@@ -277,7 +277,7 @@ fn write_partial_star_children(
 }
 
 /// Checks the retained binding and source-local uncertainty of competing star routes.
-fn assert_partial_binding_outcome(
+pub(super) fn assert_partial_binding_outcome(
     observed: &ObservedOutcome,
     label: &str,
     reversed: bool,
