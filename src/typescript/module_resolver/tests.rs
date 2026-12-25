@@ -813,6 +813,65 @@ fn exported_names(outcome: &RegistrationOutcome) -> Vec<(String, String)> {
         .collect()
 }
 
+const NATIVE_DEFAULT_VALUES: &[(&str, bool)] = &[
+    ("export default () => {};", true),
+    ("export default function() {}", true),
+    ("export default function named() {}", true),
+    ("export default function* named() {}", true),
+    ("export default class {}", true),
+    ("export default class Named {}", true),
+    ("export default abstract class Named {}", true),
+    ("const value = 1; export default value;", true),
+    ("export default interface Named {}", false),
+    ("interface Named {} export default Named;", false),
+    ("declare const value: unknown; export default value;", false),
+    ("export const value = 1;", false),
+    ("const value = 1; export = value;", false),
+];
+
+const DEFAULT_VALUE_WRAPPERS: &[&str] = &[
+    "(value)",
+    "((value))",
+    "value as unknown",
+    "value satisfies unknown",
+    "value!",
+    "<unknown>value",
+    "value<unknown>",
+    "((value as unknown)!)",
+];
+
+/// Default-value presence does not turn an inert value or an erased declaration into a registration.
+#[test]
+fn native_default_presence_requires_a_runtime_value() {
+    let wrapped = DEFAULT_VALUE_WRAPPERS.iter().flat_map(|value| {
+        [
+            (format!("const value = 1; export default {value};"), true),
+            (
+                format!("interface value {{}} export default {value};"),
+                false,
+            ),
+        ]
+    });
+    let plain = NATIVE_DEFAULT_VALUES
+        .iter()
+        .map(|&(body, present)| (body.to_owned(), present));
+    for (body, present) in plain.chain(wrapped) {
+        let source = format!("export {{ Given }} from '@cucumber/cucumber';\n{body}");
+        let outcome = resolve_barrel(&[("barrel.ts", &source)], "./barrel");
+        assert_eq!(
+            outcome.runtime_names.contains("default"),
+            present,
+            "{body}: {outcome:?}"
+        );
+        assert_eq!(
+            exported_names(&outcome),
+            [("Given".to_owned(), "Given".to_owned())],
+            "{body}"
+        );
+        assert_eq!(outcome.reason, None, "{body}");
+    }
+}
+
 /// Named forwarding keeps only unresolved star causes and excludes star-only defaults.
 #[test]
 fn named_forwarding_tracks_multiple_missing_stars_until_runtime_is_proven() {
@@ -989,6 +1048,21 @@ fn commonjs_copy_skips_ambiguous_esm_names() {
         "given.mjs",
         "export { Given as suite } from '@cucumber/cucumber';",
     );
+    let copied = resolve_barrel(
+        &[
+            registration,
+            (
+                "barrel.cjs",
+                "Object.assign(module.exports, require('./given.mjs'));",
+            ),
+        ],
+        "./barrel.cjs",
+    );
+    assert_eq!(
+        exported_names(&copied),
+        [("suite".to_owned(), "Given".to_owned())]
+    );
+    assert_eq!(copied.reason, None);
     for (first, second) in [("inert", "given"), ("given", "inert")] {
         let ambiguous = (
             "ambiguous.mjs",

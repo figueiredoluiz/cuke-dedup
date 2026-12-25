@@ -373,6 +373,7 @@ fn commonjs_copy_ignores_ambiguous_esm_names() {
             "known.cjs",
             "const { When } = require('@cucumber/cucumber'); exports.suite = When;",
         );
+        assert_unambiguous_mjs_copy(root, extension, esm);
         for (inner_first, inner_second) in [("inert", "when"), ("when", "inert")] {
             write(
                 root,
@@ -402,6 +403,22 @@ fn commonjs_copy_ignores_ambiguous_esm_names() {
             }
         }
     });
+}
+
+/// A namespace copy must retain a registration supplied only by an unambiguous ESM module.
+fn assert_unambiguous_mjs_copy(root: &std::path::Path, extension: &str, esm: bool) {
+    write(
+        root,
+        "barrel.cjs",
+        "Object.assign(module.exports, require('./when.mjs'));",
+    );
+    assert_cucumber_forward(
+        root,
+        extension,
+        "./barrel.cjs",
+        2,
+        &format!("unambiguous mjs esm={esm}"),
+    );
 }
 
 /// Equal metadata from different modules does not make an ESM star diamond unambiguous.
