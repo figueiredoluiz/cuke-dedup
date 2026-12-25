@@ -836,14 +836,20 @@ fn read_module(path: &Path, state: &mut ResolutionState) -> Result<Option<Module
             );
         }
         let language = ecmascript_language(path);
+        let tsx_runtime_walk = language == Some(super::TSX);
         // fail-closed: other TypeScript suffixes need separate proof.
         let stable_star_proof = language == Some(super::JAVASCRIPT)
-            || language == Some(super::TSX)
+            || tsx_runtime_walk
             || (language == Some(super::TYPESCRIPT)
                 && path
                     .extension()
                     .is_some_and(|suffix| suffix == "ts" || suffix == "mts" || suffix == "cts"));
-        Some(collect_module_facts(&tree, &source, stable_star_proof))
+        Some(collect_module_facts(
+            &tree,
+            &source,
+            stable_star_proof,
+            tsx_runtime_walk,
+        ))
     } else {
         None
     };
@@ -1150,6 +1156,7 @@ fn collect_module_facts(
     tree: &tree_sitter::Tree,
     source: &str,
     stable_star_proof: bool,
+    tsx_runtime_walk: bool,
 ) -> ModuleFacts {
     let source = source.as_bytes();
     let scope = ExportScope::new(tree.root_node(), source);
@@ -1159,7 +1166,9 @@ fn collect_module_facts(
     let mut star_omission_unprovable = !stable_star_proof;
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        if is_erased_export_capability_syntax(node) || is_erased_type_subtree(node) {
+        if is_erased_export_capability_syntax(node)
+            || (tsx_runtime_walk && is_erased_type_subtree(node))
+        {
             continue;
         }
         star_omission_unprovable |= may_access_dynamic_exports(node, source);
@@ -1198,7 +1207,11 @@ fn collect_module_facts(
             }
             _ => {}
         }
-        push_runtime_named_children_reverse(node, source, &mut stack);
+        if tsx_runtime_walk {
+            push_runtime_named_children_reverse(node, source, &mut stack);
+        } else {
+            push_named_children_reverse(node, &mut stack);
+        }
     }
 
     let mut facts = ExportFacts {

@@ -255,3 +255,44 @@ fn assert_cross_grammar_routes() {
         );
     }
 }
+
+/// The TSX-specific walk does not alter existing JavaScript or TypeScript uncertainty.
+#[test]
+fn non_tsx_star_routes_preserve_legacy_uncertainty() {
+    for (extension, local) in [
+        ("js", " export const view = <exports />;"),
+        ("jsx", " export const view = <exports />;"),
+        ("ts", " type T = typeof exports;"),
+        ("ts", " interface require { value: string }"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let barrel = format!("barrel.{extension}");
+        write(root, "login.feature", READY_FEATURE);
+        write(
+            root,
+            &barrel,
+            "export { defineFeature as liveSuite, loadFeature } from 'jest-cucumber';",
+        );
+        init_repository(root);
+        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+        stage_link(root, &barrel);
+        let source = "const feature = require('jest-cucumber').loadFeature('login.feature');\nrequire('jest-cucumber').defineFeature(feature, test => test('one', steps => steps.given('ready', () => work())));";
+        assert_star_outcomes(
+            root,
+            &format!("steps.{extension}"),
+            source,
+            &format!("forward.{extension}"),
+            &format!("middle.{extension}"),
+            &[
+                ("ordinary star retains attribution", "", NAMED_FORWARD, true),
+                (
+                    "legacy uncertainty is preserved",
+                    local,
+                    NAMED_FORWARD,
+                    false,
+                ),
+            ],
+        );
+    }
+}
