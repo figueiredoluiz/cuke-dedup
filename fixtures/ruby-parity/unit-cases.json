@@ -4843,6 +4843,12 @@
     "src/typescript/module_resolver/tests.rs": {
       "tests": [
         {
+          "name": "named_forwarding_tracks_multiple_missing_stars_until_runtime_is_proven",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Named ESM re-exports retain each unresolved star target until runtime export provenance is established and exclude star-only defaults. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "conditional_function_value_calls_preserve_export_diagnostics",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: JavaScript function-value call, apply and bind syntax changes module export diagnostics. Semantic residue: Ruby unresolved loads are covered by the load-* groups.",
@@ -4960,6 +4966,18 @@
           "name": "commonjs_star_re_export_forms_follow_a_local_barrel",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: tsconfig/JSONC, package maps and workspace resolution (`commonjs star re export forms follow a local barrel`). Semantic residue: Ruby load-path resolution and cycles are pinned by the `load-provider-root` and `load-cycle` groups.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "commonjs_copy_forms_keep_the_later_binding",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: modeled CommonJS copy order determines the exported registration. Semantic residue: none; Ruby does not use CommonJS export objects.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "commonjs_copy_skips_ambiguous_esm_names",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: a copied ESM namespace omits a name with conflicting star suppliers, preserving the known CommonJS registration. Semantic residue: none; Ruby has no ESM or CommonJS export graph.",
           "behaviorClass": "language-specific-api"
         },
         {
@@ -9918,6 +9936,232 @@
           "stage": "bounded-io",
           "rationale": "Native Unix alias proof counts links, checks reached directory identity and preserves metadata access at the terminal component.",
           "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "tests/common/feature_links/registration/missing_target.rs": {
+      "tests": [
+        {
+          "name": "missing_star_diagnostic_tracks_each_distinct_target",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Missing ESM star targets are deduplicated in diagnostics and removed as emitted modules resolve, retaining known registration findings. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "missing_forward_targets_report_only_reached_registration_calls",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Reached and unused ESM star-forwarded callback names preserve source-local incomplete status and known sibling findings. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "missing_star_targets_do_not_promote_unrelated_calls",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Runtime overrides, shadowed bindings and ordinary helper calls cannot inherit a missing ESM star cause. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "nested_missing_star_targets_remain_incomplete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A nested static ESM star route preserves a reached missing-target cause. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "erased_type_export_does_not_hide_missing_runtime_target",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: An erased TypeScript type export cannot supply a runtime name over a missing star. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "missing_star_named_import_follows_local_alias_without_leaking_scope",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: An ESM named import alias retains its uncertain origin only in the reached lexical scope. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "reassigned_local_alias_does_not_inherit_missing_star",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A later write invalidates the uncertain origin of a local ESM import alias. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "missing_star_without_framework_evidence_keeps_helper_complete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A partial ESM helper without callback-framework evidence remains complete. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "competing_stars_withhold_names_but_explicit_reexports_win",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A known ESM star name conflicts with an unresolved star, while an explicit re-export wins. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "one_outer_star_retains_child_explicit_registration",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A child explicit registration remains visible through one outer ESM star. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
+    "tests/common/feature_links/registration/missing_target/runtime.rs": {
+      "tests": [
+        {
+          "name": "export_aliases_require_runtime_value_provenance",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Unmarked TypeScript export aliases need emitted runtime values to defeat a missing star. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "star_collision_requires_proven_explicit_runtime_alias",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Only a proved emitted alias resolves a TypeScript star collision. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "enum_runtime_exports_defeat_missing_star_only_when_emitted",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Ordinary TypeScript enums emit values while const enums erase. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "competing_partial_stars_compare_explicit_bindings",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Identical explicit package bindings survive partial ESM stars, while different or unknown bindings remain incomplete. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "complete_star_routes_preserve_proven_registration_bindings",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Complete ESM star chains retain a proven registration binding when a partial star supplies the same binding; unproved values remain incomplete. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "erased_export_clauses_do_not_hide_missing_star_target",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: TypeScript type-only export clauses cannot prove runtime names that suppress missing-star diagnostics. Semantic residue: none; Ruby has no TypeScript erasure or ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "partial_star_inert_import_forms_remain_complete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Unused namespace and type-only imports of a partial ESM forwarder remain complete. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "namespace_runtime_exports_require_emitted_body",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Only a bounded emitted TypeScript namespace body supplies a runtime export proof. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "direct_declarations_require_emitted_values",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Direct TypeScript declarations override missing stars only when their values emit. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
+    "tests/common/feature_links/registration/missing_target/ambiguity.rs": {
+      "tests": [
+        {
+          "name": "commonjs_copies_preserve_reached_missing_star_cause",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: modeled CommonJS copies carry unresolved ESM star uncertainty to a reached import without warning for an unused import. Semantic residue: none; Ruby has no CommonJS or ESM export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_target_does_not_leak_to_unrelated_import",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: one named ESM child's missing target cannot explain a reached unrelated absent export. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "complete_star_binding_collisions_withhold_unproven_registrations",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Competing complete ESM stars must agree on one original binding before a registration can be trusted. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "ambiguous_complete_star_routes_do_not_prove_partial_registrations",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Ambiguous ESM star bindings remain uncertain through a nested star or named re-export, while a parent explicit export wins. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "commonjs_copy_routes_keep_last_registration",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: modeled CommonJS copies retain the later exported registration. Semantic residue: none; Ruby has no CommonJS export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "commonjs_copy_ignores_ambiguous_esm_names",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: CommonJS copies cannot copy an ambiguous name omitted by an ESM namespace. Semantic residue: none; Ruby has no ESM or CommonJS export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "esm_star_diamonds_compare_original_local_bindings",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM stars compare original local binding identity across a module diamond. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "local_diamond_does_not_prove_missing_partial_star_binding",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: an unresolved ESM star cannot gain proof from an unrelated local binding. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
+    "tests/common/feature_links/registration/missing_target/named_child.rs": {
+      "tests": [
+        {
+          "name": "direct_default_import_excludes_star_only_target",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A direct ESM default import ignores an unresolved star target unless an explicit named default route supplies that cause. Semantic residue: none; Ruby has no ESM import graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_default_routes_distinguish_star_and_explicit_sources",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM star forwarding excludes default, while an explicit named default can carry a missing target cause. Semantic residue: none; Ruby has no ESM export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_missing_stars_report_reached_calls",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Reached static ESM named re-exports retain a missing child-star cause through emitted TypeScript paths. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_missing_stars_leave_unrelated_inputs_complete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: An unused import or unrelated named export cannot inherit a child ESM star omission. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_missing_stars_do_not_promote_inert_calls",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Ordinary helpers, type-only imports and shadowed bindings do not gain registration trust from an ESM named route. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_runtime_and_collision_controls",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Emitted runtime exports and colliding ESM stars preserve their distinct final registration outcomes. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_missing_cause_survives_outer_star",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A named ESM omission stays uncertain through a later star, while explicit runtime exports win. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "named_child_diagnostic_names_only_reached_target",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A reached named import reports only its own missing ESM target cause. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
         }
       ]
     }

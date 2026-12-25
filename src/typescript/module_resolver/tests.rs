@@ -813,6 +813,80 @@ fn exported_names(outcome: &RegistrationOutcome) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Named forwarding keeps only unresolved star causes and excludes star-only defaults.
+#[test]
+fn named_forwarding_tracks_multiple_missing_stars_until_runtime_is_proven() {
+    let cases = [
+        ("both missing", None, None, vec!["./a", "./z"], false, false),
+        (
+            "one missing",
+            Some("export const unrelated = 1;"),
+            None,
+            vec!["./z"],
+            false,
+            false,
+        ),
+        (
+            "registration available",
+            Some("export const unrelated = 1;"),
+            Some("export { Given as unresolved } from '@cucumber/cucumber';"),
+            vec![],
+            true,
+            true,
+        ),
+        (
+            "inert runtime available",
+            Some("export const unrelated = 1;"),
+            Some("export const unresolved = () => {};"),
+            vec![],
+            true,
+            false,
+        ),
+    ];
+    for (label, a, z, targets, has_runtime, has_registration) in cases {
+        let mut files = vec![
+            (
+                "barrel.ts",
+                "export { Given as known } from '@cucumber/cucumber';\nexport { unresolved as suite, default as defaultSuite } from './middle';",
+            ),
+            (
+                "middle.ts",
+                "export * from './z';\nexport * from './a';\nexport * from './a';",
+            ),
+        ];
+        if let Some(source) = a {
+            files.push(("a.ts", source));
+        }
+        if let Some(source) = z {
+            files.push(("z.ts", source));
+        }
+        let outcome = resolve_barrel(&files, "./barrel.ts");
+        let mut expected_exports = vec![("known".to_owned(), "Given".to_owned())];
+        if has_registration {
+            expected_exports.push(("suite".to_owned(), "Given".to_owned()));
+        }
+        assert_eq!(exported_names(&outcome), expected_exports, "{label}");
+        assert!(outcome.runtime_names.contains("known"), "{label}");
+        assert_eq!(
+            outcome.runtime_names.contains("suite"),
+            has_runtime,
+            "{label}"
+        );
+        assert!(!outcome.runtime_names.contains("defaultSuite"), "{label}");
+        let expected_targets = if targets.is_empty() {
+            BTreeMap::new()
+        } else {
+            BTreeMap::from([(
+                "suite".to_owned(),
+                targets.into_iter().map(str::to_owned).collect(),
+            )])
+        };
+        assert_eq!(outcome.missing_named_targets, expected_targets, "{label}");
+        assert!(outcome.missing_star_targets.is_empty(), "{label}");
+        assert_eq!(outcome.reason, None, "{label}");
+    }
+}
+
 /// `module.exports = { X }`, `{ X: local }`, and `exports.X = local` each re-export a registration.
 #[test]
 fn commonjs_module_exports_barrels_resolve_every_modeled_form() {
@@ -860,6 +934,81 @@ fn commonjs_star_re_export_forms_follow_a_local_barrel() {
             "{label}"
         );
         assert_eq!(outcome.reason, None, "{label}");
+    }
+}
+
+/// Modeled CommonJS copies use source order when two suppliers export the same name.
+#[test]
+fn commonjs_copy_forms_keep_the_later_binding() {
+    let first = (
+        "first.js",
+        "const { Given } = require('@cucumber/cucumber'); exports.step = Given;",
+    );
+    let second = (
+        "second.js",
+        "const { When } = require('@cucumber/cucumber'); exports.step = When;",
+    );
+    for (label, forward, reverse) in [
+        (
+            "require",
+            "module.exports = require('./first'); module.exports = require('./second');",
+            "module.exports = require('./second'); module.exports = require('./first');",
+        ),
+        (
+            "spread",
+            "module.exports = { ...require('./first'), ...require('./second') };",
+            "module.exports = { ...require('./second'), ...require('./first') };",
+        ),
+        (
+            "assign",
+            "Object.assign(module.exports, require('./first'), require('./second'));",
+            "Object.assign(module.exports, require('./second'), require('./first'));",
+        ),
+    ] {
+        for (source, expected) in [(forward, "When"), (reverse, "Given")] {
+            let outcome = resolve_barrel(&[("barrel.js", source), first, second], "./barrel");
+            assert_eq!(
+                exported_names(&outcome),
+                [("step".to_owned(), expected.to_owned())],
+                "{label}"
+            );
+            assert_eq!(outcome.reason, None, "{label}");
+        }
+    }
+}
+
+/// An ambiguous ESM star name is absent from the copied namespace in either source order.
+#[test]
+fn commonjs_copy_skips_ambiguous_esm_names() {
+    let known = (
+        "known.cjs",
+        "const { When } = require('@cucumber/cucumber'); exports.suite = When;",
+    );
+    let inert = ("inert.mjs", "export const suite = () => {};");
+    let registration = (
+        "given.mjs",
+        "export { Given as suite } from '@cucumber/cucumber';",
+    );
+    for (first, second) in [("inert", "given"), ("given", "inert")] {
+        let ambiguous = (
+            "ambiguous.mjs",
+            format!("export * from './{first}.mjs';\nexport * from './{second}.mjs';"),
+        );
+        for (label, barrel) in [
+            ("ambiguous first", "Object.assign(module.exports, require('./ambiguous.mjs'), require('./known.cjs'));"),
+            ("ambiguous last", "Object.assign(module.exports, require('./known.cjs'), require('./ambiguous.mjs'));"),
+        ] {
+            let outcome = resolve_barrel(
+                &[known, inert, registration, (ambiguous.0, &ambiguous.1), ("barrel.cjs", barrel)],
+                "./barrel.cjs",
+            );
+            assert_eq!(
+                exported_names(&outcome),
+                [("suite".to_owned(), "When".to_owned())],
+                "{label}, inner={first}: {outcome:?}"
+            );
+            assert_eq!(outcome.reason, None, "{label}, inner={first}");
+        }
     }
 }
 

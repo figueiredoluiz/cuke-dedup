@@ -84,13 +84,24 @@ enum ModuleFacts {
     Parsed {
         reexports: Vec<Reexport>,
         direct_exports: RegistrationExports,
+        /// Original local name for each directly exported registration.
+        direct_binding_names: BTreeMap<String, String>,
         explicit_runtime_names: BTreeSet<String>,
+        /// Names whose local value or resolved re-export exists at runtime.
+        proven_runtime_names: BTreeSet<String>,
         star_omission_uncertain: bool,
         framework: Framework,
         /// A CommonJS export assignment used a form the analyzer does not model, so the resolved
         /// exports may be a subset of what the module registers.
         exports_incomplete: bool,
     },
+}
+
+/// Identity of a modeled registration binding, independent of its export alias.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum BindingOrigin {
+    Package(String, String),
+    Local(PathBuf, String),
 }
 
 /// Resolution caches and work. The module limit counts both stored load outcomes.
@@ -159,6 +170,16 @@ impl DepthCutoff {
 #[derive(Clone, Debug)]
 struct ResolvedExports {
     exports: Option<RegistrationExports>,
+    /// Original bindings of modeled registrations; equal metadata alone is not identity.
+    explicit_bindings: BTreeMap<String, BindingOrigin>,
+    /// Runtime names, including inert exports, which defeat a missing-star candidate.
+    runtime_names: BTreeSet<String>,
+    /// Names whose star routes cannot identify one runtime binding.
+    ambiguous_star_names: BTreeSet<String>,
+    /// Static star edges that could not supply any inspected runtime exports.
+    missing_star_targets: BTreeSet<String>,
+    /// Parent export names whose named child route could contain an uninspected runtime value.
+    missing_named_targets: BTreeMap<String, BTreeSet<String>>,
     omitted_named: BTreeSet<String>,
     framework: Framework,
     cacheable: bool,
@@ -173,6 +194,11 @@ impl ResolvedExports {
     fn empty() -> Self {
         Self {
             exports: None,
+            explicit_bindings: BTreeMap::new(),
+            runtime_names: BTreeSet::new(),
+            ambiguous_star_names: BTreeSet::new(),
+            missing_star_targets: BTreeSet::new(),
+            missing_named_targets: BTreeMap::new(),
             omitted_named: BTreeSet::new(),
             framework: Framework::UNKNOWN,
             cacheable: true,
@@ -227,6 +253,9 @@ pub(super) struct RegistrationResolution {
 pub(super) struct RegistrationOutcome {
     pub(super) resolution: Option<RegistrationResolution>,
     pub(super) reason: Option<String>,
+    pub(super) runtime_names: BTreeSet<String>,
+    pub(super) missing_star_targets: BTreeSet<String>,
+    pub(super) missing_named_targets: BTreeMap<String, BTreeSet<String>>,
     pub(super) omitted_link: bool,
     pub(super) omitted_named: BTreeSet<String>,
     pub(super) resource_limit: Option<ResolutionResourceLimit>,
@@ -278,6 +307,9 @@ impl RegistrationResolver {
                     framework: resolved.framework,
                 }),
                 reason,
+                runtime_names: resolved.runtime_names,
+                missing_star_targets: resolved.missing_star_targets,
+                missing_named_targets: resolved.missing_named_targets,
                 omitted_link: resolved.omitted_link,
                 omitted_named: resolved.omitted_named,
                 resource_limit: None,
@@ -293,6 +325,9 @@ impl RegistrationResolver {
             Err(error) if !is_io_failure(&error) => Ok(RegistrationOutcome {
                 resolution: None,
                 reason: Some(format!("{error:#}")),
+                runtime_names: BTreeSet::new(),
+                missing_star_targets: BTreeSet::new(),
+                missing_named_targets: BTreeMap::new(),
                 omitted_link: false,
                 omitted_named: BTreeSet::new(),
                 resource_limit: resource_limit(&error),
@@ -314,7 +349,11 @@ fn resolve_exports(
     let at_limit = depth >= MAX_REEXPORT_DEPTH;
     let path = match project.resolve(importer, specifier, boundary) {
         Ok(Some(path)) => path,
-        Ok(None) => return Ok((None, ResolvedExports::empty())),
+        Ok(None) => {
+            let mut missing = ResolvedExports::empty();
+            missing.missing_star_targets.insert(specifier.to_owned());
+            return Ok((None, missing));
+        }
         // At the frontier a static resolution failure still leaves known sibling exports usable.
         Err(error) if at_limit && !is_io_failure(&error) => {
             return Ok((None, ResolvedExports::cutoff(None)))
@@ -384,7 +423,9 @@ fn resolve_active_exports(
     let ModuleFacts::Parsed {
         reexports,
         direct_exports: mut exports,
+        direct_binding_names,
         explicit_runtime_names,
+        proven_runtime_names,
         mut star_omission_uncertain,
         mut framework,
         exports_incomplete: mut unmodeled_commonjs,
@@ -399,6 +440,20 @@ fn resolve_active_exports(
     let mut omitted_link = false;
     let mut omitted_named = BTreeSet::new();
     let mut star_omissions = BTreeSet::new();
+    let mut runtime_names = proven_runtime_names;
+    runtime_names.extend(exports.keys().cloned());
+    let mut proven_explicit_runtime_names = runtime_names.clone();
+    let mut missing_star_targets = BTreeSet::new();
+    let mut missing_named_targets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut names_from_partial_stars = BTreeSet::new();
+    let mut names_from_complete_stars = BTreeSet::new();
+    let mut explicit_bindings = direct_binding_names
+        .into_iter()
+        .map(|(exported, local)| (exported, BindingOrigin::Local(path.to_owned(), local)))
+        .collect::<BTreeMap<_, _>>();
+    let mut ambiguous_star_names = BTreeSet::new();
+    let mut star_edges = Vec::new();
+    let mut partial_star_edges = 0usize;
     let stable_star_count = reexports
         .iter()
         .filter(|reexport| reexport.star && reexport.omission_stable)
@@ -406,67 +461,233 @@ fn resolve_active_exports(
     star_omission_uncertain |= stable_star_count > 1;
     let mut depth_cutoff = None;
     for reexport in reexports {
-        let (available, available_framework, direct_placeholder, child_omissions) =
-            if is_supported_module(&reexport.module) {
-                (
-                    registration_exports_for_module(&reexport.module),
-                    framework_for_module(&reexport.module),
-                    false,
-                    BTreeSet::new(),
-                )
-            } else {
-                let (child_language, resolved) =
-                    resolve_exports(path, &reexport.module, boundary, project, state, depth + 1)?;
-                // fail-closed: a star does not transfer absence proof between grammars.
-                star_omission_uncertain |=
-                    reexport.star && child_language != ecmascript_language(path);
-                let direct_placeholder = resolved.omitted_link && resolved.exports.is_none();
-                cacheable &= resolved.cacheable;
-                unmodeled_commonjs |= resolved.unmodeled_commonjs;
-                star_omission_uncertain |=
-                    resolved.star_omission_uncertain || resolved.depth_cutoff.is_some();
-                omitted_link |= resolved.omitted_link;
-                if let Some(child) = resolved.depth_cutoff {
-                    child.merge(slot, &mut depth_cutoff);
-                }
-                (
-                    resolved.exports.unwrap_or_default(),
-                    resolved.framework,
-                    direct_placeholder,
-                    resolved.omitted_named,
-                )
-            };
+        let (
+            available,
+            available_framework,
+            direct_placeholder,
+            child_omissions,
+            child_runtime_names,
+            child_ambiguous_star_names,
+            child_missing_targets,
+            child_explicit_bindings,
+            child_missing_named_targets,
+            child_same_language,
+        ) = if is_supported_module(&reexport.module) {
+            let available = registration_exports_for_module(&reexport.module);
+            let runtime_names = available.keys().cloned().collect();
+            let bindings = available
+                .keys()
+                .map(|name| {
+                    (
+                        name.clone(),
+                        BindingOrigin::Package(reexport.module.clone(), name.clone()),
+                    )
+                })
+                .collect();
+            (
+                available,
+                framework_for_module(&reexport.module),
+                false,
+                BTreeSet::new(),
+                runtime_names,
+                BTreeSet::new(),
+                BTreeSet::new(),
+                bindings,
+                BTreeMap::new(),
+                true,
+            )
+        } else {
+            let (child_language, resolved) =
+                resolve_exports(path, &reexport.module, boundary, project, state, depth + 1)?;
+            // fail-closed: a star does not transfer absence proof between grammars.
+            star_omission_uncertain |= reexport.star && child_language != ecmascript_language(path);
+            let direct_placeholder = resolved.omitted_link && resolved.exports.is_none();
+            cacheable &= resolved.cacheable;
+            unmodeled_commonjs |= resolved.unmodeled_commonjs;
+            star_omission_uncertain |=
+                resolved.star_omission_uncertain || resolved.depth_cutoff.is_some();
+            omitted_link |= resolved.omitted_link;
+            if let Some(child) = resolved.depth_cutoff {
+                child.merge(slot, &mut depth_cutoff);
+            }
+            (
+                resolved.exports.unwrap_or_default(),
+                resolved.framework,
+                direct_placeholder,
+                resolved.omitted_named,
+                resolved.runtime_names,
+                resolved.ambiguous_star_names,
+                resolved.missing_star_targets,
+                resolved.explicit_bindings,
+                resolved.missing_named_targets,
+                child_language == ecmascript_language(path),
+            )
+        };
         framework = merge_framework(framework, available_framework);
         for (imported, exported) in &reexport.specifiers {
+            if reexport.omission_stable && child_ambiguous_star_names.contains(imported) {
+                ambiguous_star_names.insert(exported.clone());
+            }
             if let Some(canonical) = available.get(imported) {
                 exports.insert(exported.clone(), canonical.clone());
+                explicit_bindings.remove(exported);
+                explicit_bindings.extend(
+                    child_explicit_bindings
+                        .get(imported)
+                        .map(|origin| (exported.clone(), origin.clone())),
+                );
             } else if reexport.omission_stable
                 && (child_omissions.contains(imported)
                     || (direct_placeholder && may_name_registration(imported)))
             {
                 omitted_named.insert(exported.clone());
             }
+            if child_runtime_names.contains(imported) {
+                runtime_names.insert(exported.clone());
+                proven_explicit_runtime_names.insert(exported.clone());
+            }
+            if reexport.omission_stable
+                && child_same_language
+                && !available.contains_key(imported)
+                && !child_runtime_names.contains(imported)
+            {
+                let targets = missing_named_targets.entry(exported.clone()).or_default();
+                if imported != "default" {
+                    targets.extend(child_missing_targets.iter().cloned());
+                }
+                targets.extend(
+                    child_missing_named_targets
+                        .get(imported)
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
+            }
         }
         if reexport.star {
+            if reexport.omission_stable && child_same_language {
+                for (name, targets) in child_missing_named_targets {
+                    if name != "default" {
+                        missing_named_targets
+                            .entry(name)
+                            .or_default()
+                            .extend(targets);
+                    }
+                }
+            }
+            let mut edge_names: BTreeSet<_> = child_runtime_names
+                .iter()
+                .filter(|name| name.as_str() != "default")
+                .cloned()
+                .collect();
+            edge_names.extend(
+                available
+                    .keys()
+                    .filter(|name| name.as_str() != "default")
+                    .cloned(),
+            );
+            if reexport.omission_stable {
+                edge_names.extend(child_ambiguous_star_names.iter().cloned());
+                ambiguous_star_names.extend(child_ambiguous_star_names);
+            }
+            let partial = reexport.omission_stable && !child_missing_targets.is_empty();
+            if partial {
+                partial_star_edges += 1;
+                names_from_partial_stars.extend(edge_names.iter().cloned());
+            } else if reexport.omission_stable {
+                names_from_complete_stars.extend(edge_names.iter().cloned());
+            }
+            runtime_names.extend(
+                child_runtime_names
+                    .into_iter()
+                    .filter(|name| name != "default"),
+            );
+            missing_star_targets.extend(child_missing_targets);
             if reexport.omission_stable && stable_star_count == 1 {
                 star_omissions.extend(child_omissions.into_iter().filter(|name| name != "default"));
             }
             // Explicit ESM names win regardless of the source order of star declarations.
-            exports.extend(
-                available
-                    .into_iter()
-                    .filter(|(name, _)| !explicit_runtime_names.contains(name)),
-            );
+            for (name, canonical) in available {
+                if explicit_runtime_names.contains(&name) {
+                    continue;
+                }
+                explicit_bindings.remove(&name);
+                explicit_bindings.extend(
+                    child_explicit_bindings
+                        .get(&name)
+                        .map(|origin| (name.clone(), origin.clone())),
+                );
+                exports.insert(name, canonical);
+            }
+            // CommonJS copies overwrite in source order; only ESM stars can become ambiguous.
+            if reexport.omission_stable {
+                star_edges.push((partial, child_explicit_bindings, edge_names));
+            }
         }
     }
+    // A complete star's binding can conflict with another complete supplier, and an ambiguous
+    // child remains ambiguous through further stars. An explicit parent name still wins.
+    let mut conflicting = names_from_complete_stars;
+    if partial_star_edges > 1 {
+        conflicting.extend(names_from_partial_stars);
+    }
+    conflicting.extend(ambiguous_star_names.iter().cloned());
+    for name in conflicting {
+        let suppliers = star_edges
+            .iter()
+            .filter(|(_, _, names)| names.contains(&name))
+            .count();
+        if partial_star_edges > 0 || suppliers > 1 || ambiguous_star_names.contains(&name) {
+            let mut common_binding = None;
+            let same_explicit_binding = star_edges.iter().all(|(partial, bindings, names)| {
+                if !partial && !names.contains(&name) {
+                    return true;
+                }
+                let Some(binding) = bindings.get(&name) else {
+                    return false;
+                };
+                if let Some(existing) = &common_binding {
+                    *existing == binding
+                } else {
+                    common_binding = Some(binding);
+                    true
+                }
+            }) && common_binding.is_some();
+            if !proven_explicit_runtime_names.contains(&name)
+                && (ambiguous_star_names.contains(&name) || !same_explicit_binding)
+            {
+                exports.remove(&name);
+                runtime_names.remove(&name);
+                ambiguous_star_names.insert(name);
+            }
+        }
+    }
+    ambiguous_star_names.retain(|name| !proven_explicit_runtime_names.contains(name));
     if !star_omission_uncertain && !unmodeled_commonjs {
         star_omissions
             .retain(|name| !explicit_runtime_names.contains(name) && !exports.contains_key(name));
         omitted_named.extend(star_omissions);
     }
+    // A star cannot prove a name supplied by a competing uninspected named route.
+    // Only a direct or explicit named runtime export wins over that uncertainty.
+    for name in missing_named_targets.keys() {
+        if !proven_explicit_runtime_names.contains(name) {
+            exports.remove(name);
+            runtime_names.remove(name);
+        }
+    }
     omitted_named.retain(|name| !exports.contains_key(name));
+    explicit_bindings.retain(|name, _| exports.contains_key(name));
+    missing_named_targets.retain(|name, targets| {
+        !targets.is_empty() && !runtime_names.contains(name) && !exports.contains_key(name)
+    });
     Ok(ResolvedExports {
         exports: Some(exports),
+        explicit_bindings,
+        runtime_names,
+        ambiguous_star_names,
+        missing_star_targets,
+        missing_named_targets,
         omitted_named,
         framework,
         cacheable,
@@ -675,7 +896,7 @@ fn record_runtime_name(name: Option<Node<'_>>, source: &[u8], facts: &mut Export
 /// Returns an export name only when its source spelling is statically exact.
 fn static_export_name<'a>(name: Node<'_>, source: &'a [u8]) -> Option<&'a str> {
     match name.kind() {
-        "identifier" | "property_identifier" => {
+        "identifier" | "property_identifier" | "type_identifier" => {
             Some(node_text(name, source)).filter(|value| !value.contains('\\'))
         }
         "string" => string_literal(name, source).filter(|value| !value.contains('\\')),
@@ -710,8 +931,10 @@ fn collect_declaration_names(declaration: Node<'_>, source: &[u8], facts: &mut E
         "function_declaration"
         | "generator_function_declaration"
         | "class_declaration"
+        | "abstract_class_declaration"
         | "enum_declaration"
-        | "internal_module" => {
+        | "internal_module"
+        | "module" => {
             record_runtime_name(declaration.child_by_field_name("name"), source, facts);
         }
         _ => facts.star_omission_uncertain = true,
@@ -732,6 +955,167 @@ fn collect_variable_export_names(declaration: Node<'_>, source: &[u8], facts: &m
             _ => facts.star_omission_uncertain = true,
         }
     }
+}
+
+/// Collects top-level value declarations; erased declarations and imports need separate proof.
+fn collect_runtime_declaration_names(
+    declaration: Node<'_>,
+    source: &[u8],
+    names: &mut BTreeSet<String>,
+) {
+    match declaration.kind() {
+        "lexical_declaration" | "variable_declaration" => {
+            let mut cursor = declaration.walk();
+            for declarator in declaration
+                .named_children(&mut cursor)
+                .filter(|node| node.kind() == "variable_declarator")
+            {
+                if let Some(name) = declarator
+                    .child_by_field_name("name")
+                    .filter(|name| name.kind() == "identifier")
+                {
+                    names.insert(node_text(name, source).to_owned());
+                }
+            }
+        }
+        "function_declaration"
+        | "generator_function_declaration"
+        | "class_declaration"
+        | "abstract_class_declaration" => {
+            names.extend(
+                declaration
+                    .child_by_field_name("name")
+                    .map(|name| node_text(name, source).to_owned()),
+            );
+        }
+        "enum_declaration" => names.extend(runtime_enum_name(declaration, source)),
+        "internal_module" | "module" => names.extend(runtime_namespace_name(declaration, source)),
+        _ => {}
+    }
+}
+
+/// An ordinary enum emits a value; a const enum is erased by the supported TypeScript emitter.
+fn runtime_enum_name(declaration: Node<'_>, source: &[u8]) -> Option<String> {
+    let mut cursor = declaration.walk();
+    if declaration
+        .children(&mut cursor)
+        .any(|child| child.kind() == "const")
+    {
+        return None;
+    }
+    declaration
+        .child_by_field_name("name")
+        .map(|name| node_text(name, source).to_owned())
+}
+
+/// Proves only identifier-named namespaces with an emitted direct value in their body.
+fn runtime_namespace_name(declaration: Node<'_>, source: &[u8]) -> Option<String> {
+    let name = declaration
+        .child_by_field_name("name")
+        .filter(|name| name.kind() == "identifier")
+        .and_then(|name| static_export_name(name, source))?;
+    let body = declaration.child_by_field_name("body")?;
+    let mut cursor = body.walk();
+    let emits = body
+        .named_children(&mut cursor)
+        .any(|member| namespace_member_emits(member, source));
+    emits.then(|| name.to_owned())
+}
+
+/// Nested and unmodeled namespace statements remain uncertain instead of granting runtime proof.
+fn namespace_member_emits(member: Node<'_>, source: &[u8]) -> bool {
+    let declaration = if member.kind() == "export_statement" {
+        member.child_by_field_name("declaration").unwrap_or(member)
+    } else {
+        member
+    };
+    if matches!(declaration.kind(), "internal_module" | "module") {
+        return false;
+    }
+    let mut names = BTreeSet::new();
+    collect_runtime_declaration_names(declaration, source, &mut names);
+    !names.is_empty()
+}
+
+/// Finds local value declarations that can back an unmarked export clause.
+fn local_runtime_names(root: Node<'_>, source: &[u8]) -> BTreeSet<String> {
+    let mut locals = BTreeSet::new();
+    let mut cursor = root.walk();
+    for statement in root.named_children(&mut cursor) {
+        let declaration = match statement.kind() {
+            "export_statement" => statement.child_by_field_name("declaration"),
+            "expression_statement" => statement
+                .named_child(0)
+                .filter(|child| matches!(child.kind(), "internal_module" | "module")),
+            _ => Some(statement),
+        };
+        if let Some(declaration) = declaration {
+            collect_runtime_declaration_names(declaration, source, &mut locals);
+        }
+    }
+    locals
+}
+
+/// A local export clause is a runtime override only if its source is a local value declaration.
+fn collect_proven_export_clause(
+    export: Node<'_>,
+    source: &[u8],
+    locals: &BTreeSet<String>,
+    proven: &mut BTreeSet<String>,
+) {
+    if import_module(export, source).is_some() {
+        return;
+    }
+    let mut cursor = export.walk();
+    let clause = export
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "export_clause");
+    let Some(clause) = clause else { return };
+    let mut cursor = clause.walk();
+    for specifier in clause
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() == "export_specifier" && !is_type_only_specifier(*child))
+    {
+        let local = specifier
+            .child_by_field_name("name")
+            .and_then(|name| static_export_name(name, source));
+        if let Some(local) = local.filter(|name| locals.contains(*name)) {
+            let exported = specifier
+                .child_by_field_name("alias")
+                .map_or(Some(local), |alias| static_export_name(alias, source));
+            if let Some(exported) = exported {
+                proven.insert(exported.to_owned());
+            }
+        }
+    }
+}
+
+/// Proves explicit ESM names from local values; named source re-exports are proved during resolution.
+fn collect_proven_runtime_exports(
+    root: Node<'_>,
+    source: &[u8],
+    explicit_runtime_names: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let locals = local_runtime_names(root, source);
+    let mut proven = BTreeSet::new();
+    let mut cursor = root.walk();
+    for export in root
+        .named_children(&mut cursor)
+        .filter(|node| node.kind() == "export_statement" && !is_type_only_declaration(*node))
+    {
+        if let Some(declaration) = export.child_by_field_name("declaration") {
+            let mut declared = BTreeSet::new();
+            collect_runtime_declaration_names(declaration, source, &mut declared);
+            proven.extend(
+                declared
+                    .into_iter()
+                    .filter(|name| explicit_runtime_names.contains(name)),
+            );
+        } else {
+            collect_proven_export_clause(export, source, &locals, &mut proven);
+        }
+    }
+    proven
 }
 
 /// Collects supported local registrations and ESM/CommonJS export edges, retaining unmodeled-export incompleteness.
@@ -847,6 +1231,7 @@ fn collect_module_facts(
     }
 
     let mut direct_exports = RegistrationExports::new();
+    let mut direct_binding_names = BTreeMap::new();
     let ExportFacts {
         direct_export_names,
         mut reexports,
@@ -854,24 +1239,32 @@ fn collect_module_facts(
         star_omission_uncertain,
         incomplete: mut exports_incomplete,
     } = facts;
+    let proven_runtime_names =
+        collect_proven_runtime_exports(tree.root_node(), source, &explicit_runtime_names);
     for DirectExportName {
         local,
         exported,
         omission_stable,
     } in direct_export_names
     {
-        if let Some(registration) = local_registrations.get(&local).cloned() {
-            direct_exports.insert(exported, registration);
-        } else if let Some((module, imported)) = imported_bindings.get(&local) {
-            // A local alias of an imported binding remains a re-export; only a stable runtime export edge can prove an omitted name.
-            reexports.push(Reexport {
-                module: module.clone(),
-                specifiers: vec![(imported.clone(), exported)],
-                star: false,
-                omission_stable,
-            });
-        } else if scope.rejected_loader_dependencies.contains(&local) {
-            exports_incomplete = true;
+        let registration = local_registrations.get(&local);
+        if let Some(registration) = registration {
+            direct_exports.insert(exported.clone(), registration.clone());
+            direct_binding_names.insert(exported.clone(), local.clone());
+        }
+        if registration.is_none() || omission_stable {
+            if let Some((module, imported)) = imported_bindings.get(&local) {
+                // A stable local export of a package import also retains its original binding identity.
+                reexports.push(Reexport {
+                    module: module.clone(),
+                    specifiers: vec![(imported.clone(), exported)],
+                    star: false,
+                    omission_stable,
+                });
+            } else if registration.is_none() && scope.rejected_loader_dependencies.contains(&local)
+            {
+                exports_incomplete = true;
+            }
         }
     }
     let framework = direct_exports
@@ -882,7 +1275,9 @@ fn collect_module_facts(
     ModuleFacts::Parsed {
         reexports,
         direct_exports,
+        direct_binding_names,
         explicit_runtime_names,
+        proven_runtime_names,
         star_omission_uncertain,
         framework,
         exports_incomplete,

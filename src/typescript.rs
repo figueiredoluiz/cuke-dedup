@@ -332,7 +332,7 @@ impl<'tree> AdapterContext<'_, 'tree> {
 struct UnresolvedRegistrationCalls {
     count: usize,
     first_location: Option<SourceLocation>,
-    modules: BTreeMap<String, (usize, SourceLocation)>,
+    modules: BTreeMap<(String, Option<String>), (usize, SourceLocation)>,
     /// Calls that hand a registration to a function the analyzer does not model.
     passed: usize,
     first_passed: Option<SourceLocation>,
@@ -352,10 +352,10 @@ impl UnresolvedRegistrationCalls {
     }
 
     /// Counts unresolved calls per module while retaining each module's first location.
-    fn record_module(&mut self, module: &str, location: SourceLocation) {
+    fn record_module(&mut self, module: &str, reason: Option<&str>, location: SourceLocation) {
         let entry = self
             .modules
-            .entry(module.to_owned())
+            .entry((module.to_owned(), reason.map(str::to_owned)))
             .or_insert_with(|| (0, location));
         entry.0 = entry.0.saturating_add(1);
     }
@@ -491,8 +491,10 @@ fn extract_detailed_with_regex_limit(
         });
     }
     let mut explained_modules = BTreeSet::new();
-    for (module, (count, location)) in unresolved_registration_calls.modules {
-        let cause = registrations::unresolved_module_reason(&registrations, &module)
+    for ((module, binding_reason), (count, location)) in unresolved_registration_calls.modules {
+        let cause = binding_reason
+            .as_deref()
+            .or_else(|| registrations::unresolved_module_reason(&registrations, &module))
             .or_else(|| {
                 framework_calls
                     .omitted_requires
@@ -562,8 +564,8 @@ fn collect_calls<'tree>(
                     UnresolvedRegistration::Generic => {
                         unresolved_registration_calls.record(location)
                     }
-                    UnresolvedRegistration::Module(module) => {
-                        unresolved_registration_calls.record_module(module, location)
+                    UnresolvedRegistration::Module(module, reason) => {
+                        unresolved_registration_calls.record_module(module, reason, location)
                     }
                     UnresolvedRegistration::Passed => {
                         unresolved_registration_calls.record_passed(location)
@@ -590,7 +592,7 @@ fn collect_calls<'tree>(
 
 enum UnresolvedRegistration<'a> {
     Generic,
-    Module(&'a str),
+    Module(&'a str, Option<&'a str>),
     /// `helper(Given, 'a step', fn)`: a registration handed to another function, which may call it.
     Passed,
 }
@@ -742,7 +744,7 @@ fn unresolved_registration_call<'a>(
         return Some(if passes_registration_to_unmodeled(call, context) {
             UnresolvedRegistration::Passed
         } else {
-            UnresolvedRegistration::Module(module)
+            UnresolvedRegistration::Module(module, None)
         });
     }
     if context
@@ -785,7 +787,15 @@ fn unresolved_registration_call<'a>(
     if let Some(module) =
         unresolved_registration_module(function, context.source, context.registrations)
     {
-        return Some(UnresolvedRegistration::Module(module));
+        return Some(UnresolvedRegistration::Module(module, None));
+    }
+    if let Some((module, reason)) = registrations::partial_star_registration(
+        call,
+        function,
+        context.source,
+        context.registrations,
+    ) {
+        return Some(UnresolvedRegistration::Module(module, Some(reason)));
     }
     if context
         .framework_calls
