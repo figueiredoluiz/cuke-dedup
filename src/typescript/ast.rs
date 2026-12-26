@@ -114,27 +114,6 @@ fn static_jsx_tag_name(parent: Node<'_>, child: Node<'_>, source: &[u8]) -> bool
     })
 }
 
-/// Type-only syntax cannot execute a CommonJS access, while sibling runtime expressions still can.
-pub(super) fn is_erased_type_subtree(node: Node<'_>) -> bool {
-    match node.kind() {
-        "ambient_declaration"
-        | "interface_declaration"
-        | "type_alias_declaration"
-        | "object_type"
-        | "type_annotation"
-        | "type_identifier"
-        | "nested_type_identifier"
-        | "type_query"
-        | "type_parameters"
-        | "type_arguments"
-        | "extends_type_clause"
-        | "implements_clause" => true,
-        "import_statement" | "export_statement" => is_type_only_declaration(node),
-        "import_specifier" | "export_specifier" => is_type_only_specifier(node),
-        _ => false,
-    }
-}
-
 /// Returns whether an import or export declaration carries a top-level type-only modifier.
 ///
 /// The modifier is an anonymous direct child in tree-sitter-typescript. Inspecting that token

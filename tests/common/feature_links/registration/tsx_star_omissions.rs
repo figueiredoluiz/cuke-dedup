@@ -256,14 +256,14 @@ fn assert_cross_grammar_routes() {
     }
 }
 
-/// The TSX-specific walk does not alter existing JavaScript or TypeScript uncertainty.
+/// The TSX-specific walk preserves current JavaScript and TypeScript outcomes.
 #[test]
-fn non_tsx_star_routes_preserve_legacy_uncertainty() {
-    for (extension, local) in [
-        ("js", " export const view = <exports />;"),
-        ("jsx", " export const view = <exports />;"),
-        ("ts", " type T = typeof exports;"),
-        ("ts", " interface require { value: string }"),
+fn non_tsx_star_routes_preserve_current_outcomes() {
+    for (extension, local, attributed) in [
+        ("js", " export const view = <exports />;", false),
+        ("jsx", " export const view = <exports />;", false),
+        ("ts", " type T = typeof exports;", true),
+        ("ts", " interface require { value: string }", true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -287,10 +287,10 @@ fn non_tsx_star_routes_preserve_legacy_uncertainty() {
             &[
                 ("ordinary star retains attribution", "", NAMED_FORWARD, true),
                 (
-                    "legacy uncertainty is preserved",
+                    "current dialect outcome is preserved",
                     local,
                     NAMED_FORWARD,
-                    false,
+                    attributed,
                 ),
             ],
         );

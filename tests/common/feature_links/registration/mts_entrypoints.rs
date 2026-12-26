@@ -105,12 +105,12 @@ fn mts_named_omission_is_attributed() {
 fn mts_star_omission_is_attributed() {
     assert_case(CASES[1]);
     assert_case((
-        "erased type query keeps existing uncertainty",
+        "erased type query preserves omission proof",
         "export * from './middle.mjs'; type T = typeof exports;",
         BARREL_WITHOUT_NAME,
         STEPS,
         2,
-        false,
+        true,
         1,
         true,
     ));
