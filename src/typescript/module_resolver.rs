@@ -1206,6 +1206,9 @@ fn collect_module_facts(
     };
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
+        if is_erased_export_capability_syntax(node) {
+            continue;
+        }
         match node.kind() {
             "variable_declarator" if is_top_level_variable(node) => {
                 collect_create_bdd_bindings(

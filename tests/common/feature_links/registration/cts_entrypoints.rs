@@ -8,7 +8,7 @@ type Case = (
     i32,
     u64,
     bool,
-    bool,
+    usize,
 );
 
 const STEPS: &str = "const { loadFeature } = require('jest-cucumber');\nconst feature = loadFeature('login.feature');\nrequire('./forward.cjs').liveSuite(feature, test => test('one', steps => steps.given('ready', () => work())));\nrequire('./forward.cjs').missingSuite(feature, test => test('two', steps => steps.given('other', () => work())));";
@@ -24,7 +24,7 @@ const CASES: &[Case] = &[
         1,
         2,
         false,
-        false,
+        0,
     ),
     (
         "named omission",
@@ -33,7 +33,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "single star omission",
@@ -42,7 +42,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "chained star omission",
@@ -51,7 +51,16 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
+    ),
+    (
+        "ambient star is not a runtime export",
+        "declare module 'virtual' { export * from './middle.cjs'; }",
+        BARREL_WITHOUT_NAME,
+        2,
+        1,
+        false,
+        2,
     ),
     (
         "erased type alias",
@@ -60,7 +69,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased CommonJS type name",
@@ -69,7 +78,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased interface property",
@@ -78,7 +87,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased imported type",
@@ -87,7 +96,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased ambient declaration",
@@ -96,7 +105,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased type annotation",
@@ -105,7 +114,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased type parameter",
@@ -114,7 +123,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased type argument",
@@ -123,7 +132,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased as assertion",
@@ -132,7 +141,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased satisfies assertion",
@@ -141,7 +150,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased angle assertion",
@@ -150,7 +159,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased object assertion",
@@ -159,7 +168,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased implements name",
@@ -168,7 +177,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "runtime eval inside assertion",
@@ -177,7 +186,7 @@ const CASES: &[Case] = &[
         2,
         1,
         false,
-        true,
+        1,
     ),
     (
         "erased import specifier",
@@ -186,7 +195,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "erased export specifier",
@@ -195,7 +204,7 @@ const CASES: &[Case] = &[
         2,
         1,
         true,
-        true,
+        0,
     ),
     (
         "CommonJS write before star",
@@ -204,7 +213,7 @@ const CASES: &[Case] = &[
         2,
         1,
         false,
-        true,
+        1,
     ),
     (
         "CommonJS replacement after star",
@@ -213,7 +222,7 @@ const CASES: &[Case] = &[
         2,
         1,
         false,
-        true,
+        1,
     ),
     (
         "multiple star sources",
@@ -222,7 +231,7 @@ const CASES: &[Case] = &[
         2,
         1,
         false,
-        true,
+        1,
     ),
     (
         "mixed-grammar source",
@@ -231,7 +240,7 @@ const CASES: &[Case] = &[
         2,
         1,
         false,
-        true,
+        1,
     ),
     (
         "named materialized registration",
@@ -240,7 +249,7 @@ const CASES: &[Case] = &[
         1,
         2,
         false,
-        false,
+        0,
     ),
     (
         "materialized registration",
@@ -249,7 +258,7 @@ const CASES: &[Case] = &[
         1,
         2,
         false,
-        false,
+        0,
     ),
 ];
 
@@ -257,41 +266,48 @@ const CASES: &[Case] = &[
 #[test]
 fn cts_registration_entrypoints_preserve_final_outcomes() {
     let mut failures = Vec::new();
-    for &(label, forward, barrel, status, definitions, attributed, incomplete) in CASES {
+    for &(label, forward, barrel, status, definitions, attributed, generic_calls) in CASES {
+        let incomplete = attributed || generic_calls > 0;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write_cts_fixture(root, label, forward, barrel);
         let output = run_strict_changed(root);
         let stderr = std::str::from_utf8(&output.stderr).unwrap();
         let report = summary(&output.stdout);
+        let has_duplicate_handler = report["summary"]["byRule"]["duplicate-handler"] == 1;
         let actual = (
             output.status.code(),
             report["summary"]["definitionsAnalyzed"].as_u64(),
             stderr.contains("1 call(s) import"),
             report["corpus"]["incomplete"].as_bool(),
+            generic_call_count_matches(stderr, generic_calls),
+            has_duplicate_handler,
         );
         let expected = (
             Some(status),
             Some(definitions),
             attributed,
             Some(incomplete),
+            true,
+            status == 1,
         );
         if actual != expected {
             failures.push(format!(
                 "{label}: expected {expected:?}, got {actual:?}; {stderr}"
             ));
         }
-        let generic = incomplete && !attributed;
-        if stderr.contains("1 call(s) look like step registrations") != generic {
-            failures.push(format!("{label}: expected generic {generic}; {stderr}"));
-        }
-        if (report["summary"]["byRule"]["duplicate-handler"] == 1) != (status == 1) {
-            failures.push(format!(
-                "{label}: unexpected duplicate-handler result; {stderr}"
-            ));
-        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Checks the exact generic call count, including its complete absence when none are expected.
+fn generic_call_count_matches(stderr: &str, expected: usize) -> bool {
+    if expected == 0 {
+        return !stderr.contains("look like step registrations");
+    }
+    stderr.contains(&format!(
+        "unresolved step-registration calls: {expected} call(s) look like step registrations"
+    ))
 }
 
 /// Supplies one placeholder or materialized CommonJS-emitted export graph.
