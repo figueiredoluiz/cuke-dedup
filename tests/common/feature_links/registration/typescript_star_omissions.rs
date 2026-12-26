@@ -45,6 +45,12 @@ const STAR_OUTCOMES: &[StarCase] = &[
         true,
     ),
     (
+        "erased CommonJS type name",
+        " type exports = unknown; export type { exports as missingSuite };",
+        NAMED_FORWARD,
+        true,
+    ),
+    (
         "runtime value",
         " export const missingSuite = () => {};",
         NAMED_FORWARD,
