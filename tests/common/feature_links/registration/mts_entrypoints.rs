@@ -104,6 +104,16 @@ fn mts_named_omission_is_attributed() {
 #[test]
 fn mts_star_omission_is_attributed() {
     assert_case(CASES[1]);
+    assert_case((
+        "erased type query preserves omission proof",
+        "export * from './middle.mjs'; type T = typeof exports;",
+        BARREL_WITHOUT_NAME,
+        STEPS,
+        2,
+        true,
+        1,
+        true,
+    ));
 }
 
 /// Keep a materialized registration visible when the star route supplies it.

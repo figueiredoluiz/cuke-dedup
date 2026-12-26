@@ -1,5 +1,5 @@
 use super::super::write;
-use super::{assert_reexport_case, reexport_case_stderr};
+use super::{assert_reexport_case, StarCase};
 
 const NAMED_FORWARD: &str = "export { defineFeature as missingSuite } from './barrel';";
 
@@ -26,8 +26,6 @@ const LOCAL_DECLARATIONS: &[(&str, bool)] = &[
         true,
     ),
 ];
-
-type StarCase = (&'static str, &'static str, &'static str, bool);
 
 const STAR_OUTCOMES: &[StarCase] = &[
     ("single star", "", NAMED_FORWARD, true),
@@ -91,7 +89,7 @@ pub(super) fn assert_cases(
     middle: &str,
 ) {
     assert_local_declarations(root, steps, source, forward, middle);
-    assert_star_outcomes(root, steps, source, forward, middle);
+    super::assert_star_outcomes(root, steps, source, forward, middle, STAR_OUTCOMES);
     super::assert_cross_language_star_is_uncertain(
         root,
         steps,
@@ -126,33 +124,4 @@ fn assert_local_declarations(
         );
     }
     std::fs::remove_file(root.join("types.ts")).unwrap();
-}
-
-/// A star route needs a proven runtime absence; type-only and unknown aliases differ.
-fn assert_star_outcomes(
-    root: &std::path::Path,
-    steps: &str,
-    source: &str,
-    forward: &str,
-    middle: &str,
-) {
-    let mut failures = Vec::new();
-    for &(label, local, child, attributed) in STAR_OUTCOMES {
-        let stderr = reexport_case_stderr(
-            root,
-            steps,
-            source,
-            forward,
-            middle,
-            (true, local, child, attributed),
-        );
-        let actual = stderr.contains("1 call(s) import");
-        let generic = stderr.contains("look like step registrations");
-        if actual != attributed || generic == attributed {
-            failures.push(format!(
-                "{label}: expected attribution {attributed}, got {stderr}"
-            ));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
