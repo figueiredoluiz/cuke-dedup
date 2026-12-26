@@ -51,6 +51,9 @@ fn direct_default_import_excludes_star_only_target() {
     assert_default_routes(true);
 }
 
+#[path = "named_child/native_default.rs"]
+mod native_default;
+
 type DefaultRouteCase = (
     &'static str,
     &'static str,

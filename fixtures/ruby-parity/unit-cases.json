@@ -4843,6 +4843,12 @@
     "src/typescript/module_resolver/tests.rs": {
       "tests": [
         {
+          "name": "native_default_presence_requires_a_runtime_value",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Native ESM default runtime names preserve known registration bindings without trusting erased declarations or export-equals. Semantic residue: none; Ruby has no ESM default export graph.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "named_forwarding_tracks_multiple_missing_stars_until_runtime_is_proven",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: Named ESM re-exports retain each unresolved star target until runtime export provenance is established and exclude star-only defaults. Semantic residue: none; Ruby has no ESM registration export graph.",
@@ -10109,6 +10115,22 @@
           "name": "local_diamond_does_not_prove_missing_partial_star_binding",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: an unresolved ESM star cannot gain proof from an unrelated local binding. Semantic residue: none; Ruby has no ESM registration export graph.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
+    "tests/common/feature_links/registration/missing_target/named_child/native_default.rs": {
+      "tests": [
+        {
+          "name": "wrapped_default_exports_preserve_local_value_proof",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Transparent TypeScript expression wrappers preserve ESM default local-value proof and uncertainty for erased or unknown identifiers. Semantic residue: none; Ruby has no erased TypeScript expression wrappers.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "native_default_exports_shadow_unrelated_missing_stars",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Native ESM default values shadow an unrelated unresolved star through a named route while erased declarations remain uncertain. Semantic residue: none; Ruby has no ESM default exports.",
           "behaviorClass": "language-specific-api"
         }
       ]

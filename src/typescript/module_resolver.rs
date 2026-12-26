@@ -1090,6 +1090,29 @@ fn collect_proven_export_clause(
     }
 }
 
+/// Proves a native default value without treating erased declarations or unknown identifiers as values.
+fn proven_native_default(export: Node<'_>, source: &[u8], locals: &BTreeSet<String>) -> bool {
+    let mut cursor = export.walk();
+    if !export
+        .children(&mut cursor)
+        .any(|child| child.kind() == "default")
+    {
+        return false;
+    }
+    if let Some(value) = export.child_by_field_name("value") {
+        return super::registrations::unwrap_registration_callee(value).is_some_and(|value| {
+            value.kind() != "identifier" || locals.contains(node_text(value, source))
+        });
+    }
+    export
+        .child_by_field_name("declaration")
+        .is_some_and(|declaration| {
+            let mut names = BTreeSet::new();
+            collect_runtime_declaration_names(declaration, source, &mut names);
+            !names.is_empty()
+        })
+}
+
 /// Proves explicit ESM names from local values; named source re-exports are proved during resolution.
 fn collect_proven_runtime_exports(
     root: Node<'_>,
@@ -1103,6 +1126,9 @@ fn collect_proven_runtime_exports(
         .named_children(&mut cursor)
         .filter(|node| node.kind() == "export_statement" && !is_type_only_declaration(*node))
     {
+        if proven_native_default(export, source, &locals) {
+            proven.insert("default".to_owned());
+        }
         if let Some(declaration) = export.child_by_field_name("declaration") {
             let mut declared = BTreeSet::new();
             collect_runtime_declaration_names(declaration, source, &mut declared);
