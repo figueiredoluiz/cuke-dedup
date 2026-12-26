@@ -6648,6 +6648,16 @@
         }
       ]
     },
+    "tests/common/feature_links/registration/cts_entrypoints.rs": {
+      "tests": [
+        {
+          "name": "cts_registration_entrypoints_preserve_final_outcomes",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: CommonJS-emitted TypeScript registration imports. Stable .cjs star routes retain omitted-name evidence while runtime export effects withhold it. Semantic residue: none.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
     "tests/common/feature_links/registration/direct_missing_import.rs": {
       "tests": [
         {
