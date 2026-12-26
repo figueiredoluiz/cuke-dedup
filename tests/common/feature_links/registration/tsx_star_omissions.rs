@@ -215,7 +215,7 @@ fn tsx_star_omissions_preserve_runtime_precedence() {
     assert_cross_grammar_routes();
 }
 
-/// A star does not transfer omission proof across TSX, TypeScript and JavaScript grammars.
+/// Mixed grammars withhold omission proof but retain materialized registrations.
 fn assert_cross_grammar_routes() {
     for (parent, child) in [("tsx", "ts"), ("ts", "tsx"), ("tsx", "js"), ("js", "tsx")] {
         let dir = tempfile::tempdir().unwrap();
@@ -253,6 +253,7 @@ fn assert_cross_grammar_routes() {
             stderr.contains("look like step registrations"),
             "{parent}/{child}: {stderr}"
         );
+        super::assert_materialized_inline_module(root, &steps, parent, source);
     }
 }
 
