@@ -348,13 +348,11 @@ impl RegistrationResolver {
         match outcome {
             // A module the filesystem refused to hand over is an operational failure, exactly as
             // it is for a definition source: the analyzer could not read input it was told to
-            // read, and silently continuing would understate the corpus. Everything else here
-            // means "this specifier is not statically resolvable" — outside the analysis root, a
-            // malformed or cyclic project config, or a resolution resource limit — which bounds
-            // recall without making any surviving finding wrong, so it degrades to a warning.
+            // read, and silently continuing would understate the corpus. Other refusal keeps a
+            // warning and unknown effects: the unread required module may mutate any framework object.
             Err(error) if !is_io_failure(&error) => Ok(RegistrationOutcome {
                 object_identities: Arc::default(),
-                effects: Arc::default(),
+                effects: Arc::new(BTreeSet::from([ModuleIdentity::Unknown])),
                 authority_sources: Arc::default(),
                 resolution: None,
                 reason: Some(format!("{error:#}")),

@@ -420,6 +420,9 @@ pub(super) fn detect_framework(
     let mut stack = vec![root];
     let mut framework = Framework::UNKNOWN;
     while let Some(node) = stack.pop() {
+        if node.kind() == "ambient_declaration" {
+            continue;
+        }
         let runtime_module_reference = match node.kind() {
             "import_statement" => import_has_runtime_module_reference(node),
             "export_statement" => export_has_runtime_bindings(node),
@@ -470,6 +473,9 @@ pub(super) fn detect_registrations(
     let mut stack = vec![root];
 
     while let Some(node) = stack.pop() {
+        if node.kind() == "ambient_declaration" {
+            continue;
+        }
         match node.kind() {
             "import_statement" if import_has_runtime_bindings(node) => {
                 let module = (!import_requires_loader(node)
@@ -1430,6 +1436,9 @@ fn collect_create_bdd_factories(
     let mut factories = BTreeSet::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
+        if node.kind() == "ambient_declaration" {
+            continue;
+        }
         match node.kind() {
             "import_statement"
                 if import_has_runtime_bindings(node)

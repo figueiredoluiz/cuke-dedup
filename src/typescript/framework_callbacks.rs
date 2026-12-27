@@ -8,8 +8,8 @@ use super::assertions::{
     ScopeParents,
 };
 use super::ast::{
-    import_has_runtime_module_reference, import_requires_loader, import_statement_module,
-    is_const_declaration, push_named_children_reverse,
+    import_has_runtime_bindings, import_has_runtime_module_reference, import_requires_loader,
+    import_statement_module, is_const_declaration, push_named_children_reverse,
 };
 use super::frameworks::{
     callback_model, export, is_supported_module, may_name_registration,
@@ -639,6 +639,18 @@ fn inline_callback_alias(
     }))
 }
 
+/// Selects bindingless runtime imports without changing contextual CommonJS call selection.
+fn bare_runtime_import_module<'source>(
+    node: Node<'_>,
+    source: &'source [u8],
+) -> Option<&'source str> {
+    (node.kind() == "import_statement"
+        && import_has_runtime_module_reference(node)
+        && !import_has_runtime_bindings(node))
+    .then(|| import_statement_module(node, source))
+    .flatten()
+}
+
 /// Discovers callback-scoped registrations and incomplete calls after resolving imports, bindings, mutations and escapes.
 pub(super) fn discover<'tree>(
     root: Node<'tree>,
@@ -658,6 +670,12 @@ pub(super) fn discover<'tree>(
     let mut inline_callbacks = false;
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
+        if let Some(module) =
+            bare_runtime_import_module(node, source).filter(|module| !is_supported_module(module))
+        {
+            let outcome = resolver.registration_exports(file, module)?;
+            result.record_omission(registrations, node, module, outcome.reason);
+        }
         match node.kind() {
             "ambient_declaration" => continue,
             "object" => has_object = true,
@@ -884,7 +902,10 @@ pub(super) fn discover<'tree>(
                                 .or_default()
                                 .extend(outcome.omitted_named);
                         }
-                        if outcome.omitted_link || inline.contains(&node.id()) {
+                        if outcome.omitted_link
+                            || outcome.resource_limit.is_some()
+                            || inline.contains(&node.id())
+                        {
                             result.record_omission(registrations, node, module, outcome.reason);
                         }
                         outcome

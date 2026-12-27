@@ -171,7 +171,16 @@ pub(super) fn import_has_runtime_module_reference(node: Node<'_>) -> bool {
     if is_type_only_declaration(node) {
         return false;
     }
-    direct_named_child(node, "import_clause").is_none() || import_has_runtime_bindings(node)
+    let clause = direct_named_child(node, "import_clause");
+    clause.is_none()
+        || import_has_runtime_bindings(node)
+        || clause.is_some_and(|clause| {
+            direct_named_child(clause, "named_imports").is_some_and(|bindings| {
+                !bindings
+                    .named_children(&mut bindings.walk())
+                    .any(|child| child.kind() == "import_specifier")
+            })
+        })
 }
 
 /// Returns whether an export forwards at least one runtime binding.

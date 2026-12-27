@@ -82,6 +82,7 @@ pub(super) struct ModuleEffects<'tree> {
     invalidated: BTreeMap<ModuleIdentity, usize>,
     generation: usize,
     work: std::cell::Cell<usize>,
+    refused: std::cell::Cell<bool>,
 }
 
 impl<'tree> Bindings<'tree, '_> {
@@ -255,12 +256,15 @@ impl<'tree> Bindings<'tree, '_> {
             .unwrap_or(usize::MAX)
     }
 
-    /// A refusal is an unknown beginning effect and cannot leave partial callback authority.
+    /// Ordered unknown loads affect module identities; exhausted proof invalidates all provenance.
     fn identities_invalidated(&self, identities: &BTreeSet<ModuleIdentity>, at: usize) -> bool {
-        self.effects
-            .invalidated
-            .get(&ModuleIdentity::Unknown)
-            .is_some_and(|time| *time <= at)
+        self.effects.refused.get()
+            || (!identities.is_empty()
+                && self
+                    .effects
+                    .invalidated
+                    .get(&ModuleIdentity::Unknown)
+                    .is_some_and(|time| *time <= at))
             || identities.iter().any(|identity| {
                 self.effects
                     .invalidated
@@ -284,6 +288,9 @@ impl<'tree> Bindings<'tree, '_> {
         key: &Key,
         value: &Value,
     ) -> bool {
+        if self.effects.refused.get() {
+            return true;
+        }
         if self.effects.invalidated.is_empty() {
             return false;
         }
@@ -323,6 +330,7 @@ impl<'tree> Bindings<'tree, '_> {
         result: &mut BTreeSet<ModuleIdentity>,
     ) {
         if depth > 32 || !self.module_work_available() {
+            self.effects.refused.set(true);
             result.insert(ModuleIdentity::Unknown);
         } else if member_depth.is_none()
             && matches!(
@@ -342,7 +350,11 @@ impl<'tree> Bindings<'tree, '_> {
     fn module_work_available(&self) -> bool {
         let work = self.effects.work.get().saturating_add(1);
         self.effects.work.set(work);
-        work <= self.source.len().saturating_mul(8).max(1024)
+        let available = work <= self.source.len().saturating_mul(8).max(1024);
+        if !available {
+            self.effects.refused.set(true);
+        }
+        available
     }
 
     /// Own-property writes do not reach spread sources; deeper writes and escapes can.

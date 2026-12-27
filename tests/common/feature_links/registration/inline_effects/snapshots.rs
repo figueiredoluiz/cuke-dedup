@@ -6,6 +6,9 @@ mod load_boundaries;
 #[path = "snapshots/refusal_boundaries.rs"]
 mod refusal_boundaries;
 
+#[path = "snapshots/initializer_boundaries.rs"]
+mod initializer_boundaries;
+
 /// Passive transitive loads contribute effects without granting callback exports.
 #[test]
 fn callback_transitive_initializer_effects() {

@@ -245,25 +245,27 @@ fn inline_callbacks_mixed_barrel_import_protocols() {
 /// Exceeding the structural identity bound cannot publish partial callback authority.
 #[test]
 fn inline_callbacks_alias_refusal_is_incomplete() {
-    let dir = fixture("js");
-    for (depth, expected) in [(4, 2), (40, 0)] {
-        let mut aliases = "const a0 = require('./forward');".to_owned();
-        for index in 1..depth {
-            aliases.push_str(&format!("const a{index} = [a{}];", index - 1));
+    for extension in ["js", "ts"] {
+        let dir = fixture(extension);
+        for (depth, expected) in [(4, 2), (40, 0)] {
+            let mut aliases = "const a0 = require('./forward');".to_owned();
+            for index in 1..depth {
+                aliases.push_str(&format!("const a{index} = [a{}];", index - 1));
+            }
+            write(dir.path(), &format!("steps.{extension}"), &format!("const feature = require('./forward').loadFeature('login.feature'); require('./forward').defineFeature({CALLBACK}); {aliases} unknown(a{}); require('./forward').defineFeature(feature, setup);", depth-1));
+            let output = run_on(
+                dir.path(),
+                &["--reporters", "jsonl", "--fail-on-incomplete"],
+            );
+            let report = summary(&output.stdout);
+            assert_eq!(
+                report["summary"]["definitionsAnalyzed"],
+                expected,
+                "{extension} depth={depth}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(report["corpus"]["incomplete"], true);
         }
-        write(dir.path(), "steps.js", &format!("const feature = require('./forward').loadFeature('login.feature'); require('./forward').defineFeature({CALLBACK}); {aliases} unknown(a{}); require('./forward').defineFeature(feature, setup);", depth-1));
-        let output = run_on(
-            dir.path(),
-            &["--reporters", "jsonl", "--fail-on-incomplete"],
-        );
-        let report = summary(&output.stdout);
-        assert_eq!(
-            report["summary"]["definitionsAnalyzed"],
-            expected,
-            "depth={depth}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(report["corpus"]["incomplete"], true);
     }
 }
 

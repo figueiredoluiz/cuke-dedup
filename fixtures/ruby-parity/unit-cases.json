@@ -4775,6 +4775,12 @@
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: TypeScript AST token classification (`typescript namespace parse shapes are pinned`). Semantic residue: none; Ruby load specifiers are string literals with no token classes.",
           "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "empty_runtime_imports_remain_required_but_type_only_imports_are_erased",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Empty ESM imports execute dependencies without bindings, while explicit type-only imports are erased. Semantic residue: none; Ruby has no ESM import clauses.",
+          "behaviorClass": "language-specific-api"
         }
       ]
     },
@@ -10391,15 +10397,33 @@
       "tests": [
         {
           "name": "callback_required_dependency_link_completeness",
-          "requiredStatus": "language-inapplicable",
-          "rationale": "JS/TS-only: Runtime dependency-only loads preserve required-source link incompleteness without supplying callback exports. Semantic residue: none; Ruby has no ESM or CommonJS export bindings.",
-          "behaviorClass": "language-specific-api"
+          "requiredStatus": "partial",
+          "rationale": "Required skipped sources retain strict incompleteness while independent findings remain available; eligible materialization restores completeness. Shared Ruby evidence is tracked by feature_symlinks_verify_promoted_ruby_sources in tests/common/feature_links/index.rs. Completion still needs runnable Ruby evidence for this nested CLI test.",
+          "behaviorClass": "shared-engine-invariant"
         },
         {
           "name": "callback_import_equals_loader_provenance",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: Import-equals effects require an available CommonJS loader; ordinary ESM loads retain independent loader semantics. Semantic residue: none; Ruby has no ESM or CommonJS export bindings.",
           "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_consumer_bare_link_completeness",
+          "requiredStatus": "partial",
+          "rationale": "Required skipped sources retain strict incompleteness while independent findings remain available; eligible materialization restores completeness. Shared Ruby evidence is tracked by feature_symlinks_verify_promoted_ruby_sources in tests/common/feature_links/index.rs. Completion still needs runnable Ruby evidence for this nested CLI test.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "required_imports_without_callback_evidence",
+          "requiredStatus": "partial",
+          "rationale": "Required skipped sources retain strict incompleteness without callback evidence and keep independent findings. Shared Ruby evidence is tracked by feature_symlinks_verify_promoted_ruby_sources in tests/common/feature_links/index.rs. Completion still needs runnable Ruby evidence for this nested CLI test.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "required_imports_without_callbacks_preserve_refusal",
+          "requiredStatus": "partial",
+          "rationale": "Required loads retain resource incompleteness and operational read errors without callback evidence while independent findings remain available. Shared Ruby loader behavior needs runnable evidence for this nested CLI test.",
+          "behaviorClass": "shared-engine-invariant"
         }
       ]
     },
@@ -10451,6 +10475,40 @@
           "name": "callback_escape_closure_refusal",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: Static CommonJS and ESM module identity, copied callbacks and bounded effect closure preserve findings below limits and withhold uncertain authority. Semantic residue: none; Ruby has no ESM or CommonJS export bindings.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
+    "tests/common/feature_links/registration/inline_effects/snapshots/initializer_boundaries.rs": {
+      "tests": [
+        {
+          "name": "callback_initializer_alias_producers",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: CommonJS initializer object identity and native Object.assign provenance withhold stale callback exports. Semantic residue: none; Ruby has no ESM or CommonJS export bindings.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_initializer_loop_aliases",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: CommonJS initializer object identity and native Object.assign provenance withhold stale callback exports. Semantic residue: none; Ruby has no ESM or CommonJS export bindings.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_initializer_native_assign_proof",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: CommonJS initializer object identity and native Object.assign provenance withhold stale callback exports. Semantic residue: none; Ruby has no ESM or CommonJS export bindings.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "callback_refused_load_snapshot_order",
+          "requiredStatus": "partial",
+          "rationale": "Required-load work refusal and preservation of independently completed findings are shared resource/completeness invariants. Completion still needs runnable Ruby evidence for this nested CLI test; CommonJS callback snapshot syntax is language-specific.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "callback_initializer_pattern_property_targets",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: CommonJS initializer destructuring distinguishes binding replacement from mutation of exported object properties. Semantic residue: none; Ruby has no ESM or CommonJS export bindings.",
           "behaviorClass": "language-specific-api"
         }
       ]

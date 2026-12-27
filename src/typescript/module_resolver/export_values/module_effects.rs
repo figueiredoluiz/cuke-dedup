@@ -1,7 +1,7 @@
 //! Conservative effects of module objects used while initializing a CommonJS module.
 
 use super::super::{call_member, is_erased_export_capability_syntax, require_specifier};
-use super::{node_text, push_named_children_reverse, RequireBindings};
+use super::{commonjs_export_target, node_text, push_named_children_reverse, RequireBindings};
 use crate::typescript::ast::{
     import_has_runtime_module_reference, import_requires_loader, import_statement_module,
 };
@@ -44,10 +44,11 @@ impl ModuleEffects {
             result.changed = true;
             return result;
         };
+        let native_assign = native_object && native_assign_available(&nodes, source);
         result.changed = nodes
             .iter()
             .copied()
-            .any(|node| effect(node, source, loader, &marked, native_object));
+            .any(|node| effect(node, source, loader, &marked, native_assign));
         result
     }
 }
@@ -84,18 +85,9 @@ fn alias_closure(
     for _ in 0..32 {
         let marked = module_positions(nodes, source, loader, &aliases);
         let before = aliases.len();
-        for node in nodes
-            .iter()
-            .copied()
-            .filter(|node| node.kind() == "variable_declarator")
-        {
-            if let (Some(name), Some(value)) = (
-                node.child_by_field_name("name"),
-                node.child_by_field_name("value"),
-            ) {
-                if name.kind() == "identifier" && marked.contains(&value.id()) {
-                    aliases.insert(node_text(name, source).to_owned());
-                }
+        for (target, value) in nodes.iter().copied().filter_map(alias_parts) {
+            if marked.contains(&value.id()) {
+                crate::typescript::assertions::collect_binding_names(target, source, &mut aliases);
             }
         }
         if before == aliases.len() {
@@ -103,6 +95,45 @@ fn alias_closure(
         }
     }
     None // fail-closed: excessive alias depth refuses the CommonJS capability proof.
+}
+
+/// Binding producers carry possible identity; direct property stores do not rebind their receiver.
+fn alias_parts(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    let (target, value) = match node.kind() {
+        "variable_declarator" => (
+            node.child_by_field_name("name"),
+            node.child_by_field_name("value"),
+        ),
+        "assignment_expression"
+        | "augmented_assignment_expression"
+        | "assignment_pattern"
+        | "object_assignment_pattern"
+        | "for_in_statement" => (
+            node.child_by_field_name("left"),
+            node.child_by_field_name("right"),
+        ),
+        _ => return None, // pattern-ok: only binding producers introduce identity aliases.
+    };
+    target.zip(value).filter(|(target, _)| {
+        !matches!(
+            super::unparenthesized(*target).kind(),
+            "member_expression" | "subscript_expression"
+        )
+    })
+}
+
+/// Only direct native calls prove Object has not escaped or had its assign method replaced.
+fn native_assign_available(nodes: &[Node<'_>], source: &[u8]) -> bool {
+    nodes
+        .iter()
+        .copied()
+        .filter(|node| node.kind() == "identifier" && node_text(*node, source) == "Object")
+        .all(|node| {
+            node.parent()
+                .filter(|member| member.child_by_field_name("object") == Some(node))
+                .and_then(|member| member.parent())
+                .is_some_and(|call| call_member(call, source) == Some(("Object", "assign")))
+        })
 }
 
 /// Runtime namespace and default imports can expose objects; named function copies do not.
@@ -136,9 +167,11 @@ fn effect(
     native_object: bool,
 ) -> bool {
     match node.kind() {
-        "assignment_expression" | "augmented_assignment_expression" => {
-            assignment_effect(node, marked)
-        }
+        "assignment_expression"
+        | "augmented_assignment_expression"
+        | "assignment_pattern"
+        | "object_assignment_pattern"
+        | "for_in_statement" => assignment_effect(node, source, marked),
         "update_expression" => node
             .child_by_field_name("argument")
             .is_some_and(|argument| marked.contains(&argument.id())),
@@ -236,9 +269,38 @@ fn deletes_value(node: Node<'_>, source: &[u8]) -> bool {
 }
 
 /// Rebinding a name does not mutate the module object previously held by it.
-fn assignment_effect(node: Node<'_>, marked: &BTreeSet<usize>) -> bool {
-    node.child_by_field_name("left")
-        .is_some_and(|left| left.kind() != "identifier" && marked.contains(&left.id()))
+fn assignment_effect(node: Node<'_>, source: &[u8], marked: &BTreeSet<usize>) -> bool {
+    let stores_module = node
+        .child_by_field_name("right")
+        .is_some_and(|value| marked.contains(&value.id()));
+    let mut pending: Vec<_> = node.child_by_field_name("left").into_iter().collect();
+    while let Some(target) = pending.pop() {
+        match target.kind() {
+            "member_expression" | "subscript_expression" => {
+                if property_target_effect(target, source, marked, stores_module) {
+                    return true;
+                }
+            }
+            "identifier" | "shorthand_property_identifier_pattern" => {}
+            "pair_pattern" => pending.extend(target.child_by_field_name("value")),
+            "assignment_pattern" | "object_assignment_pattern" => {
+                pending.extend(target.child_by_field_name("left"))
+            }
+            _ => push_named_children_reverse(target, &mut pending), // pattern-ok: nested assignment patterns can contain property targets.
+        }
+    }
+    false
+}
+
+/// A marked receiver or an unmodeled store can expose a module; modeled export records preserve copies.
+fn property_target_effect(
+    target: Node<'_>,
+    source: &[u8],
+    marked: &BTreeSet<usize>,
+    stores_module: bool,
+) -> bool {
+    marked.contains(&target.id())
+        || (stores_module && commonjs_export_target(target, source).is_none())
 }
 
 /// Side-effect imports execute without exporting any names; type-only and shadowed loads do not.
