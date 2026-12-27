@@ -24,6 +24,8 @@ use super::{commonjs_export_target, require_specifier};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
+mod module_effects;
+
 /// Member names that read as a registration even on an unknown object (`cucumber.Given`). The
 /// lowercase forms are left out because `.then(…)` is ordinary promise code.
 const REGISTRATION_MEMBERS: [&str; 5] = ["Given", "When", "Then", "Step", "defineStep"];
@@ -91,6 +93,7 @@ pub(super) struct ExportScope<'tree> {
     pub(super) rejected_loader_dependencies: BTreeSet<String>,
     /// Top-level names whose value may have changed after declaration; see `mutated_names`.
     mutated: BTreeSet<String>,
+    module_effects: module_effects::ModuleEffects,
 }
 
 impl<'tree> ExportScope<'tree> {
@@ -211,8 +214,15 @@ impl<'tree> ExportScope<'tree> {
             }
         }
 
+        let module_effects = module_effects::ModuleEffects::collect(
+            root,
+            source,
+            &loader,
+            !declarations.contains_key("Object"),
+        );
         let mut scope = Self {
             loader,
+            module_effects,
             declarations,
             tainted,
             rejected_loader_dependencies,
@@ -233,7 +243,7 @@ impl<'tree> ExportScope<'tree> {
             return self.classify_expression(value, source);
         }
         let name = node_text(value, source);
-        if self.mutated.contains(name) {
+        if self.binding_is_opaque(name, source) {
             return ExportValue::Opaque;
         }
         match self.declarations.get(name) {

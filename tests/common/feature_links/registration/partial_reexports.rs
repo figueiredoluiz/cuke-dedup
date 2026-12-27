@@ -330,8 +330,8 @@ fn assert_materialized_star(
     write(root, &barrel, &previous);
 }
 
-/// CommonJS named assignments can be overwritten, so they cannot prove an omitted export.
-pub(super) fn assert_commonjs_named_omission_uncertain(
+/// Only the final surviving CommonJS assignment can prove an omitted named export.
+pub(super) fn assert_commonjs_named_omission_order(
     root: &std::path::Path,
     steps: &str,
     extension: &str,
@@ -350,12 +350,14 @@ pub(super) fn assert_commonjs_named_omission_uncertain(
             steps,
             &format!("{source}\nrequire('./forward').missingSuite(feature, () => {{}});"),
         );
-        assert!(
-            !stderr.contains("call(s) import"),
+        assert_eq!(
+            stderr.contains("call(s) import"),
+            override_source.is_empty(),
             "{override_source}: {stderr}"
         );
-        assert!(
+        assert_eq!(
             stderr.contains("look like step registrations"),
+            !override_source.is_empty(),
             "{override_source}: {stderr}"
         );
     }

@@ -22,6 +22,8 @@ A resolved barrel re-exports registrations through either module system:
   `module.exports.X = X`, and `exports.X = require('./a').X` (or a local binding). Only assignments
   in the module body count; the same syntax inside a function or class is not a module export.
 
+CommonJS writes follow source order. A whole-object replacement drops earlier exports and detaches the original `exports` alias. Later named writes, object spreads and `Object.assign` sources replace earlier properties. Known inert properties do not supply callbacks; unknown keys or unmodeled effects cannot preserve stale callback authority. A final literal required-member assignment can retain exact attribution for an omitted named registration; mutable local aliases remain conservative.
+
 Registration resolution follows up to 16 local modules per re-export chain. A cycle back to an active module or a re-export from a non-source file such as JSON ends that path. If a chain needs a 17th source module, the analyzer reports the depth limit at the import, retains registrations it could resolve, and marks the corpus incomplete. With `--fail-on-incomplete`, this gives exit code 2.
 
 A CommonJS `module.exports`/`exports.X` value is followed when it is an object literal or a
