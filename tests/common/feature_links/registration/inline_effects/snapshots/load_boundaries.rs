@@ -1,5 +1,13 @@
 use super::{assert_source, fixture, select_steps, summary, write, CALLBACK, FORWARD};
 
+/// Common required-load forms and the unreferenced control, reused with and without callback evidence.
+const IMPORT_LOAD_CASES: [(&str, bool); 4] = [
+    ("", false),
+    ("import './skipped';", true),
+    ("import {} from './skipped';", true),
+    ("import './middle';", true),
+];
+
 /// Required dependency loads retain link diagnostics without transferring export authority.
 #[test]
 fn callback_required_dependency_link_completeness() {
@@ -33,13 +41,8 @@ fn callback_required_dependency_link_completeness() {
 fn callback_consumer_bare_link_completeness() {
     for extension in ["js", "ts"] {
         let dir = dependency_fixture(extension);
-        let mut loads = vec![
-            ("", false),
-            ("import './skipped';", true),
-            ("import {} from './skipped';", true),
-            ("import './middle';", true),
-            ("import './skipped'; require('./skipped').ordinary();", true),
-        ];
+        let mut loads = IMPORT_LOAD_CASES.to_vec();
+        loads.push(("import './skipped'; require('./skipped').ordinary();", true));
         if extension == "ts" {
             loads.push(("import type {} from './skipped';", false));
         }
@@ -54,11 +57,8 @@ fn callback_consumer_bare_link_completeness() {
 fn required_imports_without_callback_evidence() {
     for extension in ["js", "ts"] {
         let dir = dependency_fixture(extension);
-        let mut loads = vec![
-            ("", false),
-            ("import './skipped';", true),
-            ("import {} from './skipped';", true),
-            ("import './middle';", true),
+        let mut loads = IMPORT_LOAD_CASES.to_vec();
+        loads.extend([
             ("require('./skipped');", false),
             ("require('./middle');", false),
             ("require('./skipped').ordinary();", false),
@@ -69,7 +69,7 @@ fn required_imports_without_callback_evidence() {
             ("import './skipped'; require('./skipped').ordinary();", true),
             ("(require('./skipped'));", false),
             ("function require() {} require('./skipped');", false),
-        ];
+        ]);
         if extension == "ts" {
             loads.extend([
                 ("import type {} from './skipped';", false),
@@ -82,6 +82,14 @@ fn required_imports_without_callback_evidence() {
                 (
                     "declare namespace Hidden { import unused = require('./skipped'); }",
                     false,
+                ),
+                (
+                    "declare namespace Hidden { import unused = require('./skipped'); } import './skipped';",
+                    true,
+                ),
+                (
+                    "import './skipped'; declare namespace Hidden { import unused = require('./skipped'); }",
+                    true,
                 ),
                 (
                     "namespace Visible { const unused = require('./skipped'); }",

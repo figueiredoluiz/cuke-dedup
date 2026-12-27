@@ -411,6 +411,11 @@ pub(super) fn unwrap_registration_callee(mut function: Node<'_>) -> Option<Node<
     }
 }
 
+/// Pops the next runtime node without descending into erased declarations or skipping later siblings.
+fn pop_runtime_node<'tree>(stack: &mut Vec<Node<'tree>>) -> Option<Node<'tree>> {
+    std::iter::from_fn(|| stack.pop()).find(|node| node.kind() != "ambient_declaration")
+}
+
 /// Merges framework evidence from runtime module references and available static `require` calls.
 pub(super) fn detect_framework(
     root: Node<'_>,
@@ -419,10 +424,7 @@ pub(super) fn detect_framework(
 ) -> Framework {
     let mut stack = vec![root];
     let mut framework = Framework::UNKNOWN;
-    while let Some(node) = stack.pop() {
-        if node.kind() == "ambient_declaration" {
-            continue;
-        }
+    while let Some(node) = pop_runtime_node(&mut stack) {
         let runtime_module_reference = match node.kind() {
             "import_statement" => import_has_runtime_module_reference(node),
             "export_statement" => export_has_runtime_bindings(node),
@@ -472,10 +474,7 @@ pub(super) fn detect_registrations(
     let mut module_paths = BTreeMap::new();
     let mut stack = vec![root];
 
-    while let Some(node) = stack.pop() {
-        if node.kind() == "ambient_declaration" {
-            continue;
-        }
+    while let Some(node) = pop_runtime_node(&mut stack) {
         match node.kind() {
             "import_statement" if import_has_runtime_bindings(node) => {
                 let module = (!import_requires_loader(node)
@@ -1435,10 +1434,7 @@ fn collect_create_bdd_factories(
 ) -> Result<BTreeSet<String>> {
     let mut factories = BTreeSet::new();
     let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        if node.kind() == "ambient_declaration" {
-            continue;
-        }
+    while let Some(node) = pop_runtime_node(&mut stack) {
         match node.kind() {
             "import_statement"
                 if import_has_runtime_bindings(node)

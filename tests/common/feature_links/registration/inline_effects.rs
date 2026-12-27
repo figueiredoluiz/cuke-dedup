@@ -264,6 +264,13 @@ fn inline_callbacks_alias_refusal_is_incomplete() {
                 "{extension} depth={depth}: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
+            assert_eq!(
+                report["summary"]["byRule"]["duplicate-handler"]
+                    .as_u64()
+                    .unwrap_or(0),
+                if depth == 4 { 1 } else { 0 },
+                "{extension} depth={depth}"
+            );
             assert_eq!(report["corpus"]["incomplete"], true);
         }
     }
