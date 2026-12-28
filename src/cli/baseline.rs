@@ -12,6 +12,28 @@ struct ReferenceRun {
     diagnostics: Diagnostics,
 }
 
+/// Keeps checkout and private index evidence alive until historical extraction finishes.
+struct ReferenceInput {
+    config: Config,
+    links: std::sync::Arc<modes::IndexLinks>,
+    _git: modes::ChangedGit,
+}
+
+impl ReferenceInput {
+    /// Builds historical input with the current policy and its already selected suite boundary.
+    fn new(config: &Config, revision: &str, mixed: bool) -> Result<Self> {
+        let (git, root) = modes::baseline_snapshot(&config.root, revision)?;
+        let links = std::sync::Arc::new(modes::IndexLinks::new(&git)?);
+        let mut reference = config.with_reference_root(root, mixed);
+        reference.index_links = Some(std::sync::Arc::clone(&links));
+        Ok(Self {
+            config: reference,
+            links,
+            _git: git,
+        })
+    }
+}
+
 /// Subtracts the findings of a baseline (a Git revision or a baseline file) from the current run.
 pub(super) fn apply_baseline_mode(
     config: &Config,
@@ -47,25 +69,21 @@ fn apply_reference_mode(
     feature_budget: &mut gherkin::FeatureStepBudget,
     discovery_budget: &discovery::DiscoveryBudget,
 ) -> Result<modes::BaselineOutcome> {
-    let (_snapshot, root) = modes::baseline_snapshot(&config.root, revision)?;
     // Freeze the current policy instead of loading historical rule/config overrides. The
     // baseline revision inherits the run's own strictness rather than being forced strict: an
     // incomplete history still yields a sound subtraction for the findings it did extract.
-    let base_config = config.with_reference_root(root);
+    let input = ReferenceInput::new(config, revision, analyzed.mixed)?;
     let reference = analyze_reference(
         config,
-        &base_config,
+        &input.config,
         revision,
         &analyzed.result.definitions,
         feature_budget,
         discovery_budget,
     )?;
+    input.links.finish()?;
     validate_reference_run(revision, &analyzed.result.definitions, &reference)?;
-    if reference.analyzed.run_incomplete {
-        diagnostics.warnings.push(format!(
-            "baseline revision `{revision}` is incomplete, so a finding it did not extract may appear as new; pass --fail-on-incomplete to reject an incomplete baseline"
-        ));
-    }
+    report_reference_evidence(revision, analyzed, &reference.analyzed, diagnostics);
     let result = &mut analyzed.result;
     let domains = (analyzed.mixed || reference.analyzed.mixed).then(|| {
         (
@@ -81,6 +99,25 @@ fn apply_reference_mode(
     )
 }
 
+/// Explains accepted empty or partial history without changing its extraction policy.
+fn report_reference_evidence(
+    revision: &str,
+    current: &AnalyzedCorpus,
+    reference: &AnalyzedCorpus,
+    diagnostics: &mut Diagnostics,
+) {
+    if reference.result.definitions.is_empty() && !current.result.definitions.is_empty() {
+        diagnostics.warnings.push(format!(
+            "baseline revision `{revision}` contributed no step definitions, so all current findings may appear as new"
+        ));
+    }
+    if reference.run_incomplete {
+        diagnostics.warnings.push(format!(
+            "baseline revision `{revision}` is incomplete, so a finding it did not extract may appear as new; pass --fail-on-incomplete to reject an incomplete baseline"
+        ));
+    }
+}
+
 /// Discovers and analyzes a reference using the current selection and strictness policy.
 fn analyze_reference(
     current: &Config,
@@ -90,7 +127,7 @@ fn analyze_reference(
     feature_budget: &mut gherkin::FeatureStepBudget,
     discovery_budget: &discovery::DiscoveryBudget,
 ) -> Result<ReferenceRun> {
-    let files = discovery::discover_regular_files(reference, discovery_budget)?;
+    let files = discovery::discover_within(reference, discovery_budget)?;
     if reference_skips_current_suite(current, reference, &files, current_definitions) {
         bail!(
             "baseline revision `{revision}` is incomplete: the reference skipped the conventional source suite. Select it explicitly with --definitions"

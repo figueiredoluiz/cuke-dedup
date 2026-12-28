@@ -234,6 +234,9 @@ pub struct Config {
     /// Original project root when a reference snapshot supplies the analysis root.
     #[serde(skip)]
     reference_source_root: Option<PathBuf>,
+    /// Whether the current run selected an inferred conventional scope alongside its framework.
+    #[serde(skip)]
+    reference_mixed_selection: bool,
     /// The operator-supplied analysis root spelling before canonicalization.
     #[serde(skip)]
     requested_root: Option<PathBuf>,
@@ -320,12 +323,18 @@ impl Config {
     }
 
     /// Uses the current policy with a historical source root.
-    pub(crate) fn with_reference_root(&self, root: PathBuf) -> Self {
+    pub(crate) fn with_reference_root(&self, root: PathBuf, mixed: bool) -> Self {
         let mut config = self.clone();
         config.reference_source_root = Some(std::mem::replace(&mut config.root, root.clone()));
+        config.reference_mixed_selection = mixed;
         config.requested_root = Some(root);
         config.index_links = None;
         config
+    }
+
+    /// Keeps a previously selected scope when its historical features are explicitly omitted.
+    pub(crate) fn retains_reference_suite(&self) -> bool {
+        self.reference_source_root.is_some() && self.reference_mixed_selection
     }
 
     /// The original project root when analyzing a reference snapshot.
@@ -562,6 +571,7 @@ impl Config {
             adapters,
             root,
             reference_source_root: None,
+            reference_mixed_selection: false,
             requested_root: None,
             definitions: Vec::new(),
             features: vec!["**/*.{feature,feature.md}".to_owned()],

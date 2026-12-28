@@ -151,6 +151,7 @@ impl ChangedGit {
             scratch.path(),
         )?;
         Ok(Self {
+            git_directory: scratch.path().join("git"),
             scratch,
             executable,
             repository,
@@ -170,7 +171,7 @@ impl ChangedGit {
         let mut command = isolated_git(self.executable.as_os_str(), root, scratch);
         command
             .env("GIT_ALLOW_PROTOCOL", "")
-            .env("GIT_DIR", scratch.join("git"))
+            .env("GIT_DIR", &self.git_directory)
             .env("GIT_WORK_TREE", &self.repository)
             .env("GIT_OBJECT_DIRECTORY", &self.objects)
             .args(["-c", "core.bare=false"]);

@@ -43,6 +43,7 @@ pub(super) struct ConventionalCandidate {
     provisional_omissions: FeatureLinks,
     omitted_features: bool,
     proven_framework_paths: bool,
+    retain_omitted_reference: bool,
 }
 
 impl ConventionalCandidate {
@@ -79,6 +80,7 @@ impl ConventionalCandidate {
             omitted_features: false,
             proven_framework_paths: config.mixed_feature_selection
                 == MixedFeatureSelection::Framework,
+            retain_omitted_reference: config.retains_reference_suite(),
         })
     }
 
@@ -131,7 +133,7 @@ impl ConventionalCandidate {
     }
 
     /// A provisional feature must be inside the observed conventional root.
-    fn can_observe(&self, path: &Path) -> bool {
+    pub(super) fn can_observe(&self, path: &Path) -> bool {
         self.walked_root
             .as_ref()
             .is_some_and(|root| conventional_feature(path, root))
@@ -295,10 +297,16 @@ impl ConventionalCandidate {
             return false;
         }
         !self.additional_features.is_empty()
+            || self.preserves_omitted_suite()
             || files
                 .features
                 .iter()
                 .any(|feature| conventional_feature(&feature.path, root))
+    }
+
+    /// An omission can retain an existing scope, but cannot establish a new live scope.
+    fn preserves_omitted_suite(&self) -> bool {
+        self.retain_omitted_reference && self.provisional_omissions.incomplete()
     }
 
     /// Promotes the live Ruby definitions before admitting linked features for comparison.
@@ -373,6 +381,7 @@ impl ConventionalCandidate {
     ) -> bool {
         !files.feature_links.changed_since
             && !configured_conventional
+            && !self.preserves_omitted_suite()
             && !files
                 .features
                 .iter()

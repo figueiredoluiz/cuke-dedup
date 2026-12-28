@@ -208,6 +208,7 @@ fn validate_reference_corpus(
     if corpus.selected_feature_files == 0
         && !corpus.definitions.is_empty()
         && !corpus.feature_ownership_incomplete
+        && !corpus.feature_links_omitted
     {
         bail!(
             "baseline revision `{revision}` is incomplete: the {suite} suite has no discovered feature files"

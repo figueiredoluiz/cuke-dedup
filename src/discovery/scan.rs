@@ -53,7 +53,8 @@ impl<'a> Scan<'a> {
         let definition_globs = Self::definition_globs(config)?;
         let excludes = ExcludeSet(compile_globs(&config.exclude, "exclude")?);
         let mut files = DiscoveredFiles::default();
-        files.feature_links.changed_since = config.index_links.is_some();
+        files.feature_links.changed_since =
+            config.index_links.is_some() && config.reference_source_root().is_none();
         let conventional = ConventionalCandidate::new(config);
         let case_alias_globs = Self::case_alias_globs(config, check_case_aliases, &conventional)?;
         Ok(Self {
@@ -266,6 +267,14 @@ impl<'a> Scan<'a> {
         symlink: bool,
     ) -> Result<bool> {
         let case_alias = self.case_alias(relative)?;
+        let symlink = symlink
+            || (self.config.reference_source_root().is_some()
+                && (case_alias
+                    || self
+                        .conventional
+                        .as_ref()
+                        .is_some_and(|candidate| candidate.can_observe(entry.path())))
+                && self.config.is_placeholder(entry.path())?);
         if self.indexed_regular_alias(entry, case_alias, symlink) {
             return Ok(true);
         }
@@ -279,8 +288,10 @@ impl<'a> Scan<'a> {
         case_alias: bool,
         symlink: bool,
     ) -> Result<bool> {
+        // Omitted historical aliases may have exercised either runner's feature corpus.
         let withhold = case_alias
             && (!symlink
+                || self.config.reference_source_root().is_some()
                 || self
                     .files
                     .feature_links
@@ -311,7 +322,7 @@ impl<'a> Scan<'a> {
 
     /// Defers ownership of an indexed regular replacement to Git comparison.
     fn indexed_regular_alias(&mut self, entry: &DirEntry, case_alias: bool, symlink: bool) -> bool {
-        if !case_alias || symlink {
+        if !self.files.feature_links.changed_since || !case_alias || symlink {
             return false;
         }
         if !self

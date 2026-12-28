@@ -2,6 +2,7 @@
 
 use super::git_process::path_from_git_bytes;
 use super::git_view::{checkout_metadata_git, git_executable, isolated_git};
+use super::ChangedGit;
 use anyhow::{bail, Context, Result};
 use std::ffi::OsStr;
 use std::io::Read;
@@ -13,10 +14,7 @@ const MAX_BASELINE_CHECKOUT_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Materializes a fetched commit without running checkout hooks or configured filters.
 /// An independent local clone avoids registering worktrees or modifying the caller's index.
-pub(crate) fn baseline_snapshot(
-    root: &Path,
-    revision: &str,
-) -> Result<(tempfile::TempDir, PathBuf)> {
+pub(crate) fn baseline_snapshot(root: &Path, revision: &str) -> Result<(ChangedGit, PathBuf)> {
     validate_baseline_revision(revision)?;
     let executable = git_executable(root)?;
     let temporary = tempfile::tempdir().context("cannot create temporary baseline checkout")?;
@@ -26,14 +24,23 @@ pub(crate) fn baseline_snapshot(
     let oid = baseline_revision(source_git(root), revision)?;
     inspect_baseline_tree(source_git(root), oid.trim())?;
     let repository = baseline_repository(source_git(root))?;
-    let scope = materialize_baseline(
+    let (repository, scope) = materialize_baseline(
         root,
         &repository,
         oid.trim(),
         executable.as_os_str(),
         temporary.path(),
     )?;
-    Ok((temporary, scope))
+    let git_directory = repository.join(".git");
+    let git = ChangedGit {
+        objects: git_directory.join("objects"),
+        git_directory,
+        repository,
+        executable,
+        scratch: temporary,
+        settings: Vec::new(),
+    };
+    Ok((git, scope))
 }
 
 /// Refuses revision spellings that are empty or can be mistaken for a Git option.
@@ -51,7 +58,7 @@ fn materialize_baseline(
     oid: &str,
     executable: &OsStr,
     temporary: &Path,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, PathBuf)> {
     let relative = root
         .strip_prefix(repository)
         .context("baseline root is outside repository")?;
@@ -70,16 +77,17 @@ fn materialize_baseline(
 }
 
 /// Requires the historical analysis directory to stay inside the private checkout.
-fn baseline_scope(checkout: &Path, relative: &Path) -> Result<PathBuf> {
+fn baseline_scope(checkout: &Path, relative: &Path) -> Result<(PathBuf, PathBuf)> {
     let scoped = checkout.join(relative);
     if !scoped.is_dir() {
         bail!("baseline revision does not contain the analysis directory");
     }
     let scoped = crate::config::canonical_platform_path(&scoped)?;
-    if !scoped.starts_with(crate::config::canonical_platform_path(checkout)?) {
+    let checkout = crate::config::canonical_platform_path(checkout)?;
+    if !scoped.starts_with(&checkout) {
         bail!("baseline analysis directory escapes its checkout");
     }
-    Ok(scoped)
+    Ok((checkout, scoped))
 }
 
 /// Resolves a baseline revision to a commit without checking out a path from that revision.
@@ -195,6 +203,10 @@ fn clone_baseline(mut source: Command, repository: &Path, checkout: &Path) -> Re
             "--shared".as_ref(),
             "--no-checkout".as_ref(),
             "--template=".as_ref(),
+            #[cfg(windows)]
+            "--config".as_ref(),
+            #[cfg(windows)]
+            "core.symlinks=false".as_ref(),
             "--".as_ref(),
             repository.as_os_str(),
             checkout.as_os_str(),
