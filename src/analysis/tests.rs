@@ -2780,17 +2780,26 @@ fn structural_overlap_ignores_existing_pairs_within_one_handler_group() {
     );
 }
 
-/// Empty and imported-reference handlers produce no candidate pairs and no evaluated comparisons.
+/// Only matching, nontrivial handlers consume a comparison for these distinct step texts.
 #[test]
 fn trivial_and_unresolved_handlers_do_not_consume_candidate_budgets() {
-    for definitions in [
-        definitions("Given('one', () => {});\nGiven('two', () => {});"),
-        definitions("Given('one', importedHandler);\nGiven('two', anotherImportedHandler);"),
+    let (_directory, config) = config();
+    for (source, expected) in [
+        ("Given('one', () => {});\nGiven('two', () => {});", 0),
+        (
+            "Given('one', importedHandler);\nGiven('two', anotherImportedHandler);",
+            0,
+        ),
+        (
+            "Given('one', () => perform('same'));\nGiven('two', () => perform('same'));",
+            1,
+        ),
     ] {
-        let (_directory, config) = config();
+        let definitions = definitions(source);
+        assert_eq!(definitions.len(), 2, "{source}");
         let generated = definition_pair_candidates(&definitions, &config);
-        assert!(generated.is_empty());
-        assert_eq!(generated.census.candidate_comparisons_evaluated, 0);
+        assert_eq!(generated.len(), expected, "{source}");
+        assert_eq!(generated.census.candidate_comparisons_evaluated, expected);
         assert!(!generated.census.incomplete);
         assert!(!generated.census.truncated);
     }
