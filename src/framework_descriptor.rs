@@ -12,6 +12,8 @@ use serde_json::Value as JsonValue;
 use std::path::{Path, PathBuf};
 use yaml_serde::Value as YamlValue;
 
+mod native;
+
 const CUCUMBER_STEM: &str = "cucumber";
 type StructuredPaths = fn(&str) -> Result<(LiteralProperty, bool)>;
 const CUCUMBER_STRUCTURED_CONFIGS: [(&str, StructuredPaths); 3] = [
@@ -45,6 +47,7 @@ pub struct DiscoveredFeatures {
     pub(crate) source: PathBuf,
     pub(crate) warnings: Vec<String>,
     literal_default_paths: bool,
+    native_literals: bool,
 }
 
 impl DiscoveredFeatures {
@@ -55,6 +58,7 @@ impl DiscoveredFeatures {
             source,
             warnings: Vec::new(),
             literal_default_paths: false,
+            native_literals: false,
         }
     }
 
@@ -177,13 +181,18 @@ pub(crate) fn detect<'d>(
 ) -> Result<Option<FrameworkFeatures>> {
     for descriptor in descriptors {
         if let Some(found) = (descriptor.discover)(input)? {
+            let normalize = if found.native_literals {
+                native::pattern
+            } else {
+                framework_pattern
+            };
             let mut warnings = found.warnings;
             let patterns = if descriptor.normalize {
                 found
                     .patterns
                     .iter()
                     .filter_map(|pattern| {
-                        framework_pattern(input.root, pattern, CUCUMBER_EXTENSIONS, &mut warnings)
+                        normalize(input.root, pattern, CUCUMBER_EXTENSIONS, &mut warnings)
                     })
                     .collect()
             } else {
@@ -311,6 +320,7 @@ fn cucumber_config(
         source: path.to_path_buf(),
         warnings,
         literal_default_paths,
+        native_literals: true,
     })
 }
 
@@ -364,6 +374,12 @@ pub(crate) fn framework_pattern(
     extension: &str,
     warnings: &mut Vec<String>,
 ) -> Option<String> {
+    let value = normalized_path(value, warnings)?;
+    Some(expand_path(root, value, extension))
+}
+
+/// Normalizes lexical Cucumber path forms without interpreting filesystem spelling.
+fn normalized_path(value: &str, warnings: &mut Vec<String>) -> Option<String> {
     let mut value = value.trim().replace('\\', "/");
     if value.is_empty() {
         return None;
@@ -384,16 +400,21 @@ pub(crate) fn framework_pattern(
     {
         value = path.to_owned();
     }
+    Some(value)
+}
+
+/// Leaves wildcard selection unchanged and expands literal directories into feature globs.
+fn expand_path(root: &Path, value: String, extension: &str) -> String {
     if is_glob(&value) {
-        return Some(value);
+        return value;
     }
     let path = root.join(&value);
     let file = !value.ends_with('/') && !path.is_dir() && (path.is_file() || has_extension(&value));
-    Some(if file {
+    if file {
         value
     } else {
         directory_pattern(&value, extension)
-    })
+    }
 }
 
 /// Drops leading `./` segments, which discovery's root-relative matching never sees.
