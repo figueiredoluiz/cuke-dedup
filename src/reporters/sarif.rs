@@ -3,6 +3,7 @@ use super::shared::{
     MAX_REPORTED_CLUSTER_MEMBERS,
 };
 use super::{CliReportMetadata, ReportContext};
+use crate::analysis::AnalysisOutcome;
 use crate::model::{Finding, Severity, SourceLocation};
 use crate::resource_limits::{omission_cut, MAX_REPORT_FIELD_BYTES};
 use anyhow::{Context, Result};
@@ -11,19 +12,38 @@ use std::ffi::OsStr;
 use std::path::Prefix;
 use std::path::{Component, Path};
 
-/// Renders active findings as a SARIF 2.1.0 log without writing it to disk.
+/// Renders active findings from a complete analysis as a SARIF 2.1.0 log.
 pub fn render_sarif(context: &ReportContext<'_>) -> Result<String> {
     render_sarif_context_with_metadata(context, None)
 }
 
-/// Renders a SARIF 2.1.0 log of up to `MAX_BUFFERED_REPORT_FINDINGS` active findings.
+/// Renders a diagnostic analysis outcome as SARIF, preserving findings and execution status.
 ///
-/// Rule descriptors cover the rules of all active findings, including truncated ones. With
-/// `metadata`, `executionSuccessful` comes from it and the corpus and analysis censuses are added;
-/// without it, `executionSuccessful` is true.
+/// Use this with [`crate::analysis::analyze_with_diagnostics`] or
+/// [`crate::analysis::analyze_with_step_usage`] when analysis can be incomplete.
+pub fn render_sarif_outcome(
+    outcome: &AnalysisOutcome,
+    root: &Path,
+    threshold: f64,
+) -> Result<String> {
+    let context = ReportContext::new(&outcome.result, root, threshold);
+    render_invocation(&context, None, outcome.incomplete.is_empty())
+}
+
+/// Includes the CLI execution status and censuses when available.
 pub(super) fn render_sarif_context_with_metadata(
     context: &ReportContext<'_>,
     metadata: Option<&CliReportMetadata<'_>>,
+) -> Result<String> {
+    let successful = metadata.is_none_or(|metadata| metadata.execution_successful);
+    render_invocation(context, metadata, successful)
+}
+
+/// Bounds SARIF results while retaining all active rule descriptors and the invocation status.
+fn render_invocation(
+    context: &ReportContext<'_>,
+    metadata: Option<&CliReportMetadata<'_>>,
+    execution_successful: bool,
 ) -> Result<String> {
     let result = context.result;
     let root = context.root;
@@ -38,7 +58,7 @@ pub(super) fn render_sarif_context_with_metadata(
         .collect::<Vec<_>>();
     let mut sarif = sarif_log(
         context,
-        metadata,
+        execution_successful,
         sarif_rules(context),
         findings,
         findings_truncated,
@@ -78,7 +98,7 @@ fn sarif_rules(context: &ReportContext<'_>) -> Vec<serde_json::Value> {
 /// Builds the versioned SARIF envelope around the selected results and full-analysis totals.
 fn sarif_log(
     context: &ReportContext<'_>,
-    metadata: Option<&CliReportMetadata<'_>>,
+    execution_successful: bool,
     rules: Vec<serde_json::Value>,
     findings: Vec<serde_json::Value>,
     findings_truncated: usize,
@@ -99,7 +119,7 @@ fn sarif_log(
                 }
             },
             "invocations": [{
-                "executionSuccessful": metadata.is_none_or(|metadata| metadata.execution_successful),
+                "executionSuccessful": execution_successful,
                 "properties": {
                     "threshold": context.threshold,
                     "duplicatedDefinitions": context.summary.duplication.duplicated_definitions,

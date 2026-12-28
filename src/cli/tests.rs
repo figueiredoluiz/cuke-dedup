@@ -565,6 +565,129 @@ fn retained_output_oracle_overflow_keeps_both_destination_files() {
     }
 }
 
+/// Injects indirect-usage uncertainty after extraction and checks the report census and exit policy.
+#[test]
+fn report_analysis_completeness_tracks_indirect_usage_outcome() {
+    for (unknown_usage, strict, unused, expected_exit) in [
+        (false, false, Severity::Warning, 0),
+        (false, true, Severity::Warning, 0),
+        (true, false, Severity::Warning, 0),
+        (true, true, Severity::Warning, 2),
+        (true, true, Severity::Off, 2),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(
+            root.join("steps.rb"),
+            "Given('a receipt') { view_receipt() }; Given('a refund') { approve_refund() }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("receipt.feature"),
+            "Feature: Receipt\n  Scenario: View\n    Given a receipt\n",
+        )
+        .unwrap();
+        let overrides = ConfigOverrides {
+            definitions: Some(vec!["steps.rb".to_owned()]),
+            features: Some(vec!["receipt.feature".to_owned()]),
+            ..ConfigOverrides::default()
+        };
+        let mut config = Config::load(root, overrides).unwrap();
+        config.fail_on_incomplete = strict;
+        config.rules.insert(Rule::UnusedDefinition, unused);
+        config.reporters = vec![ReporterKind::Json, ReporterKind::Html, ReporterKind::Sarif];
+        let files = discovery::discover(&config).unwrap();
+        let mut diagnostics = discovery_diagnostics(&config, &files, &None);
+        let mut corpus = extract_corpus(
+            &config,
+            &files,
+            &None,
+            &mut diagnostics,
+            &mut gherkin::FeatureStepBudget::default(),
+        );
+        assert!(!corpus.incomplete);
+        corpus.indirect_usage.unknown = unknown_usage;
+        let analyzed = analyze_corpus(
+            &config,
+            corpus,
+            &mut diagnostics,
+            None,
+            analysis::UNUSED_FINDING_LIMITS,
+        )
+        .unwrap();
+        assert_eq!(analyzed.result.definitions.len(), 2);
+        assert_eq!(analyzed.result.feature_steps.len(), 1);
+        assert_eq!(
+            analyzed
+                .result
+                .findings
+                .iter()
+                .filter(|finding| finding.rule == Rule::UnusedDefinition)
+                .count(),
+            usize::from(!unknown_usage && unused == Severity::Warning),
+        );
+        assert_eq!(analyzed.run_incomplete, unknown_usage);
+        assert_eq!(analyzed.census.skipped_candidate_comparisons, 0);
+        assert_eq!(
+            diagnostics
+                .errors
+                .iter()
+                .chain(diagnostics.warnings.iter())
+                .any(|message| message.contains("indirect step usage is unresolved")),
+            unknown_usage,
+        );
+        assert_eq!(
+            determine_exit_code(
+                &config,
+                &CheckOptions::default(),
+                &analyzed.result,
+                None,
+                &diagnostics,
+            )
+            .unwrap(),
+            expected_exit,
+        );
+        let mut census = analysis::AnalysisCensus::default();
+        census.merge(analyzed.census.clone());
+        assert_eq!(census.incomplete, unknown_usage);
+        census.merge(analysis::AnalysisCensus::default());
+        assert_eq!(census.incomplete, unknown_usage);
+
+        write_reports(
+            &config,
+            &files,
+            &analyzed,
+            &diagnostics,
+            PhaseTimings {
+                discovery_ms: 0.0,
+                parsing_ms: 0.0,
+                analysis_ms: 0.0,
+            },
+            reporters::ReportFiles::default(),
+        )
+        .unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(config.output_path("cuke-dedup.json")).unwrap())
+                .unwrap();
+        assert_eq!(json["corpus"]["incomplete"], false);
+        assert_eq!(json["analysis"]["truncated"], false);
+        assert_eq!(json["analysis"]["incomplete"], unknown_usage);
+        let html = std::fs::read_to_string(config.output_path("cuke-dedup.html")).unwrap();
+        assert_eq!(
+            html.contains("Analysis is incomplete: some analysis work could not finish."),
+            unknown_usage
+        );
+        let sarif: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(config.output_path("cuke-dedup.sarif")).unwrap())
+                .unwrap();
+        let invocation = &sarif["runs"][0]["invocations"][0];
+        assert_eq!(invocation["executionSuccessful"], !unknown_usage);
+        let analysis = &invocation["properties"]["analysis"];
+        assert_eq!(analysis["truncated"], false);
+        assert_eq!(analysis["incomplete"], unknown_usage);
+    }
+}
+
 /// Unused retention marks reports incomplete only when the feature corpus permits unused analysis.
 #[test]
 fn retained_output_unused_limit_respects_feature_input_and_reports_incompleteness() {
@@ -654,6 +777,7 @@ fn retained_output_unused_limit_respects_feature_input_and_reports_incompletenes
             serde_json::from_slice(&std::fs::read(config.output_path("cuke-dedup.json")).unwrap())
                 .unwrap();
         assert_eq!(json["analysis"]["truncated"], has_feature);
+        assert_eq!(json["analysis"]["incomplete"], has_feature);
         assert_eq!(json["corpus"]["incomplete"], false);
         let html = std::fs::read_to_string(config.output_path("cuke-dedup.html")).unwrap();
         assert_eq!(

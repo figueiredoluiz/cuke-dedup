@@ -1614,7 +1614,7 @@ Then('the receipt is visible', async () => { await expect(otherReceipt).toBeVisi
 
     let json_path = directory.path().join("artifacts/cuke-dedup.json");
     let report: Value = serde_json::from_str(&fs::read_to_string(json_path).unwrap()).unwrap();
-    assert_eq!(report["schemaVersion"], "3");
+    assert_eq!(report["schemaVersion"], "4");
     assert_eq!(report["summary"]["errors"], 2); // duplicate matcher + ambiguity
     assert_eq!(report["metrics"]["definitionFiles"], 1);
     assert_eq!(report["corpus"]["definitionFiles"], 1);
@@ -3411,6 +3411,7 @@ fn matcher_overlap_limit_is_machine_visible_and_can_fail_closed() {
         &std::fs::read_to_string(directory.path().join("reports/cuke-dedup.json")).unwrap(),
     )
     .unwrap();
+    assert_eq!(report["analysis"]["incomplete"], true);
     assert_eq!(report["analysis"]["truncated"], true);
     assert_eq!(
         report["analysis"]["candidateSources"]["matcherOverlap"]["evaluated"],
@@ -11418,7 +11419,7 @@ fn report_publication_rejects_syscall_races_and_io_failures() {
             let report = root.join("reports/cuke-dedup/cuke-dedup.json");
             assert!(!report.is_symlink());
             let json: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
-            assert_eq!(json["schemaVersion"], "3");
+            assert_eq!(json["schemaVersion"], "4");
         }
         if fault == "leaf-type" {
             assert_eq!(

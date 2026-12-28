@@ -1997,6 +1997,16 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "report_analysis_completeness_tracks_indirect_usage_outcome",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "src/cli/tests.rs",
+            "name": "report_analysis_completeness_tracks_indirect_usage_outcome"
+          },
+          "rationale": "Ordinary Ruby extraction and injected indirect-usage uncertainty exercise the machine-report completeness flag and strict mode.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
           "name": "retained_output_unused_limit_respects_feature_input_and_reports_incompleteness",
           "requiredStatus": "rust-evidence",
           "evidenceTest": {
@@ -3991,6 +4001,13 @@
             "name": "ruby_findings_respect_every_reporter_bound"
           },
           "rationale": "The Ruby bounds test caps one more than the buffered limit of Ruby findings in JSON, SARIF, HTML and terminal and asserts each truncation notice; JSONL keeps them all.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "sarif_outcome_preserves_findings_and_marks_incomplete_execution",
+          "requiredStatus": "engine-invariant",
+          "stage": "api-shape",
+          "rationale": "The SARIF renderer preserves findings and threshold while reporting the completeness of the language-independent analysis outcome.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
