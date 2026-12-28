@@ -444,3 +444,13 @@ fn changed_report(root: &std::path::Path) -> (Value, String) {
     let result = run_on(root, &["--changed-since", "HEAD", "--reporters", "jsonl"]);
     (summary(&result.stdout), checked_stderr(&result, 0))
 }
+
+/// Runs the shared Ruby link contracts from a directly addressable integration test.
+pub(super) fn ruby_feature_link_contracts() {
+    feature_symlinks_use_the_repository_boundary_for_nested_suites();
+    feature_symlinks_rejected_suite_discards_only_provisional_omissions();
+    feature_symlinks_preserve_mixed_suite_selection();
+    feature_symlinks_standalone_routing_uses_surviving_features();
+    comparison::ruby_comparison_contracts();
+    index::ruby_index_contracts();
+}

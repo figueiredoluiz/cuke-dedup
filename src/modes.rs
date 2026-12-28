@@ -57,6 +57,7 @@ use std::{fs::File, process::Command};
 pub(crate) struct ChangedGit {
     scratch: tempfile::TempDir,
     executable: PathBuf,
+    git_directory: PathBuf,
     repository: PathBuf,
     objects: PathBuf,
     settings: Vec<OsString>,

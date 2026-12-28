@@ -2,6 +2,7 @@ use super::*;
 use crate::display_text::DIAGNOSTIC_OMISSION;
 
 mod properties;
+mod reference_links;
 use crate::typescript::TYPESCRIPT;
 
 /// A clean finalization keeps definitions; a failed one clears them, zeroes the file count,

@@ -287,3 +287,9 @@ fn assert_promoted_source_replacement(
         "{name}: {stderr}"
     );
 }
+
+/// Reuses the nested Ruby controls from the root integration evidence target.
+pub(super) fn ruby_index_contracts() {
+    feature_symlinks_diagnose_mixed_comparisons();
+    feature_symlinks_verify_promoted_ruby_sources();
+}

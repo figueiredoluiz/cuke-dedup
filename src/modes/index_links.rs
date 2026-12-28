@@ -154,6 +154,11 @@ impl LinkNames {
     /// Records a validated stage-zero link under the retained metadata allowance.
     fn insert_link(&mut self, header: &[u8], raw: &[u8], remaining: &mut usize) -> Result<()> {
         if let Some(oid) = stage_zero_link_id(header)? {
+            #[cfg(not(unix))]
+            // fail-closed: a non-native name cannot identify a selected source on this host.
+            if !native_index_name(raw) {
+                return Ok(());
+            }
             *remaining = remaining
                 .checked_sub(header.len() + raw.len() + 2)
                 .context("Git index links exceed their byte limit")?;
@@ -169,6 +174,11 @@ impl LinkNames {
 
     /// Records an exact index spelling that takes precedence over an alternate link.
     fn insert_blocker(&mut self, raw: &[u8], remaining: &mut usize) -> Result<()> {
+        #[cfg(not(unix))]
+        // fail-closed: framed metadata is bounded even when this host cannot address its name.
+        if !native_index_name(raw) {
+            return Ok(());
+        }
         let path = path_from_git_bytes(raw)?;
         if !self.paths.contains_key(&path) && self.folded.contains_key(&fold(&path)) {
             *remaining = remaining
@@ -178,6 +188,12 @@ impl LinkNames {
         }
         Ok(())
     }
+}
+
+/// Uses the native decoder's representation boundary without changing Unix filename bytes.
+#[cfg(not(unix))]
+fn native_index_name(raw: &[u8]) -> bool {
+    std::str::from_utf8(raw).is_ok()
 }
 
 /// Collects stage-zero links first, then verifies their exact blockers.

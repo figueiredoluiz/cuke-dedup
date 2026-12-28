@@ -182,7 +182,7 @@ pub(super) enum FeatureTarget {
 impl FeatureLinks {
     /// Verifies the target and opens it without transferring feature content.
     pub(super) fn target(&mut self, config: &Config, path: &Path) -> FeatureTarget {
-        if self.changed_since {
+        if self.changed_since || config.reference_source_root().is_some() {
             return FeatureTarget::Omitted(LinkOmission::Unresolved);
         }
         let Ok(target) = canonical_platform_path(path) else {

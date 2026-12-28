@@ -175,21 +175,8 @@ pub(crate) fn discover_within(
     )
 }
 
-/// Preserves regular-file discovery on both sides of a reference comparison.
-pub(crate) fn discover_regular_files(
-    config: &Config,
-    budget: &DiscoveryBudget,
-) -> Result<DiscoveredFiles> {
-    discover_within_case_policy(
-        config,
-        budget,
-        cfg!(any(windows, target_os = "macos")),
-        false,
-    )
-}
-
 /// Discovers sources with an optional Cucumber.js case-alias check during mixed selection.
-fn discover_within_case_policy(
+pub(crate) fn discover_within_case_policy(
     config: &Config,
     budget: &DiscoveryBudget,
     check_case_aliases: bool,

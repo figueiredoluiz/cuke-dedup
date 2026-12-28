@@ -47,10 +47,9 @@ pub(super) fn execute(cli: Cli) -> Result<i32> {
         );
         return Ok(0);
     }
-    let (reference, mut changed_files, comparison) = prepare_comparison(config, options)?;
+    let (mut changed_files, comparison) = prepare_comparison(config, options)?;
     let config = &invocation.config;
-    let mut selected =
-        discover_selected(config, options, reference, &mut changed_files, comparison)?;
+    let mut selected = discover_selected(config, options, &mut changed_files, comparison)?;
     let (mut analyzed, pair_records, analysis_ms) =
         analyze_run(config, options, &mut selected, &changed_files)?;
     finish_run(
@@ -134,10 +133,7 @@ fn analyze_run(
 fn prepare_comparison(
     config: &mut Config,
     options: &CheckOptions,
-) -> Result<(bool, Option<BTreeSet<PathBuf>>, Option<Comparison>)> {
-    // Reference comparisons keep the same discovery policy on both trees, even
-    // when a changed-path filter also applies.
-    let reference = options.baseline_from_ref.is_some();
+) -> Result<(Option<BTreeSet<PathBuf>>, Option<Comparison>)> {
     let mut comparison = None;
     let changed_files = if let Some(base) = options.changed_since.as_deref() {
         let git = modes::ChangedGit::new(&config.root)?;
@@ -147,49 +143,36 @@ fn prepare_comparison(
         let paths = git.changed_files_at(&config.root, &oid)?;
         #[cfg(not(target_os = "linux"))]
         let paths = git.changed_files(&config.root, base)?;
-        if !reference {
-            config.index_links = Some(std::sync::Arc::new(modes::IndexLinks::new(&git)?));
-            comparison = Some(Comparison {
-                #[cfg(target_os = "linux")]
-                git,
-                #[cfg(not(target_os = "linux"))]
-                _git: git,
-                #[cfg(target_os = "linux")]
-                oid,
-            });
-        }
+        config.index_links = Some(std::sync::Arc::new(modes::IndexLinks::new(&git)?));
+        comparison = Some(Comparison {
+            #[cfg(target_os = "linux")]
+            git,
+            #[cfg(not(target_os = "linux"))]
+            _git: git,
+            #[cfg(target_os = "linux")]
+            oid,
+        });
         Some(paths)
     } else {
         None
     };
-    Ok((reference, changed_files, comparison))
+    Ok((changed_files, comparison))
 }
 
 /// Discovers and extracts selected inputs before releasing the comparison reader.
 fn discover_selected(
     config: &Config,
     options: &CheckOptions,
-    reference: bool,
     changed_files: &mut Option<BTreeSet<PathBuf>>,
     comparison: Option<Comparison>,
 ) -> Result<SelectedInput> {
     let discovery_started = Instant::now();
     let discovery_budget = discovery::DiscoveryBudget::default();
-    let files = if reference {
-        discovery::discover_regular_files(config, &discovery_budget)?
-    } else {
-        discovery::discover_within(config, &discovery_budget)?
-    };
+    let files = discovery::discover_within(config, &discovery_budget)?;
     let discovery_ms = elapsed_ms(discovery_started);
 
     let parsing_started = Instant::now();
-    project_comparison(
-        config,
-        &files,
-        changed_files,
-        comparison.as_ref(),
-        reference,
-    )?;
+    project_comparison(config, &files, changed_files, comparison.as_ref())?;
     let mut diagnostics = discovery_diagnostics(config, &files, changed_files);
     report_feature_links(&files, options, &mut diagnostics);
     let mut feature_budget = gherkin::FeatureStepBudget::default();
@@ -215,30 +198,27 @@ fn discover_selected(
     })
 }
 
-/// Projects ordinary selected paths before extraction, retaining reference comparison policy.
+/// Projects selected current paths before extraction, including combined reference comparisons.
 fn project_comparison(
     config: &Config,
     files: &discovery::DiscoveredFiles,
     changed_files: &mut Option<BTreeSet<PathBuf>>,
     comparison: Option<&Comparison>,
-    reference: bool,
 ) -> Result<()> {
     #[cfg(target_os = "linux")]
     project_feature_links(files, changed_files, comparison)?;
     #[cfg(not(target_os = "linux"))]
     let _ = comparison;
-    if !reference {
-        if let Some(changed) = changed_files {
-            return modes::project_native_changes(
-                &config.root,
-                files
-                    .features
-                    .iter()
-                    .map(|file| file.path.as_path())
-                    .chain(files.definitions.iter().map(|file| file.path.as_path())),
-                changed,
-            );
-        }
+    if let Some(changed) = changed_files {
+        return modes::project_native_changes(
+            &config.root,
+            files
+                .features
+                .iter()
+                .map(|file| file.path.as_path())
+                .chain(files.definitions.iter().map(|file| file.path.as_path())),
+            changed,
+        );
     }
     Ok(())
 }

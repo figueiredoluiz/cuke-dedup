@@ -1123,7 +1123,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_pair_evidence_reports_similarity_paths_and_matcher_delta"
           },
-          "rationale": "Ruby findings for `the item is visible`/`the items are visible` report the diff `the item| is|s are| visible` with the handler source and the matcherDifference string; `the café is open`/`the cafè is open`, whose change sits inside a multibyte character sharing a leading byte, reports prefix `the caf`, changes `é`/`è` and suffix ` is open`.",
+          "rationale": "Ruby findings for `the item is visible`/`the items are visible` report the diff `the item| is|s are| visible` with the handler source and the matcherDifference string; `the caf\u00e9 is open`/`the caf\u00e8 is open`, whose change sits inside a multibyte character sharing a leading byte, reports prefix `the caf`, changes `\u00e9`/`\u00e8` and suffix ` is open`.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -3499,6 +3499,20 @@
           "stage": "bounded-io",
           "rationale": "The shared Git listing byte limit applies before language selection.",
           "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "index_metadata_skips_unaddressable_names_without_weakening_limits",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Native Git metadata decoding, framing and retained-name budgets are enforced before adapter or language selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "historical_placeholder_queries_follow_input_selection",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Historical blob bytes follow configured-feature, definition, provisional-feature and ownership-only case-alias effects; irrelevant entries leave the budget untouched.",
+          "behaviorClass": "shared-engine-invariant"
         }
       ]
     },
@@ -3623,7 +3637,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_changed_since_decodes_paths_and_keeps_findings_that_reach_changed_files"
           },
-          "rationale": "From packages/e2e, a modified tracked \"träcked.rb\", an untracked \" new step.rb\" and an untracked \"café step.rb\" are each in the changed set, shown by their findings with subdirectory-relative paths; the unix trailing-space name is not representable because a Ruby source must end in \".rb\".",
+          "rationale": "From packages/e2e, a modified tracked \"tr\u00e4cked.rb\", an untracked \" new step.rb\" and an untracked \"caf\u00e9 step.rb\" are each in the changed set, shown by their findings with subdirectory-relative paths; the unix trailing-space name is not representable because a Ruby source must end in \".rb\".",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -3808,7 +3822,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_changed_since_decodes_paths_and_keeps_findings_that_reach_changed_files"
           },
-          "rationale": "The tracked step finding has the unchanged steps/base.rb as primary and the changed steps/träcked.rb only as related location, and is kept.",
+          "rationale": "The tracked step finding has the unchanged steps/base.rb as primary and the changed steps/tr\u00e4cked.rb only as related location, and is kept.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -4078,7 +4092,7 @@
           "name": "cucumber_expression_charges_hard_limit_refusals",
           "requiredStatus": "engine-invariant",
           "stage": "regex-compiler",
-          "rationale": "Adapter-independent stage `regex-compiler`: Work rejected by the absolute parser limit still reaches the caller’s work accounting.",
+          "rationale": "Adapter-independent stage `regex-compiler`: Work rejected by the absolute parser limit still reaches the caller\u2019s work accounting.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -6003,7 +6017,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_deep_handlers_and_unicode_locations_reach_final_analysis"
           },
-          "rationale": "A registration after the multibyte prefix `日本語` starts at column 17 in the extracted definition and in the final duplicate-matcher finding, proving code-point rather than UTF-8-byte columns.",
+          "rationale": "A registration after the multibyte prefix `\u65e5\u672c\u8a9e` starts at column 17 in the extracted definition and in the final duplicate-matcher finding, proving code-point rather than UTF-8-byte columns.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -6470,9 +6484,13 @@
         },
         {
           "name": "feature_symlinks_use_the_repository_boundary_for_nested_suites",
-          "requiredStatus": "partial",
-          "rationale": "The CLI test exercises a sibling feature link from a nested Ruby suite in a verified checkout. Completion needs a Ruby evidence target that can run this nested CLI test.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The addressable CLI evidence invokes this exact shared test with its Ruby selection, finding and conservative omission controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/cli.rs",
+            "name": "ruby_feature_link_completion_contracts"
+          }
         },
         {
           "name": "feature_symlinks_distinguish_unresolved_from_external_targets",
@@ -6483,15 +6501,23 @@
         },
         {
           "name": "feature_symlinks_rejected_suite_discards_only_provisional_omissions",
-          "requiredStatus": "partial",
-          "rationale": "The CLI test exercises rejected provisional Ruby ownership alongside a configured JavaScript suite. Completion needs a Ruby evidence target for the omitted-link diagnostic and completeness controls.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The addressable CLI evidence invokes this exact shared test with its Ruby selection, finding and conservative omission controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/cli.rs",
+            "name": "ruby_feature_link_completion_contracts"
+          }
         },
         {
           "name": "feature_symlinks_preserve_mixed_suite_selection",
-          "requiredStatus": "partial",
-          "rationale": "The CLI test checks mixed Ruby suite selection, definition counts, and findings with a usable or broken link. Completion needs a Ruby evidence target that can run this nested CLI test.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The addressable CLI evidence invokes this exact shared test with its Ruby selection, finding and conservative omission controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/cli.rs",
+            "name": "ruby_feature_link_completion_contracts"
+          }
         },
         {
           "name": "feature_symlinks_incomplete_preserves_file_baseline",
@@ -6502,9 +6528,13 @@
         },
         {
           "name": "feature_symlinks_standalone_routing_uses_surviving_features",
-          "requiredStatus": "partial",
-          "rationale": "The CLI test checks standalone routing and Ruby duplicate matchers with usable and omitted features. Completion needs a Ruby evidence target that can run this nested CLI test.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The addressable CLI evidence invokes this exact shared test with its Ruby selection, finding and conservative omission controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/cli.rs",
+            "name": "ruby_feature_link_completion_contracts"
+          }
         }
       ]
     },
@@ -6512,21 +6542,33 @@
       "tests": [
         {
           "name": "feature_symlinks_require_features_in_each_mixed_suite",
-          "requiredStatus": "partial",
-          "rationale": "The CLI test exercises strict feature requirements and duplicate matchers in a mixed Ruby suite. Completion needs a Ruby evidence target for the resolved and unresolved ownership cases.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The addressable CLI evidence invokes this exact shared test with its Ruby selection, finding and conservative omission controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/cli.rs",
+            "name": "ruby_feature_link_completion_contracts"
+          }
         },
         {
           "name": "feature_symlinks_selected_omissions_preserve_definition_findings",
-          "requiredStatus": "partial",
-          "rationale": "The CLI test checks preserved Ruby duplicate matchers and withdrawn unused-definition findings in standalone and mixed scopes. Completion needs a Ruby evidence target that can run this nested CLI test.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The addressable CLI evidence invokes this exact shared test with its Ruby selection, finding and conservative omission controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/cli.rs",
+            "name": "ruby_feature_link_completion_contracts"
+          }
         },
         {
           "name": "feature_symlinks_preserve_git_comparison_discovery",
-          "requiredStatus": "partial",
-          "rationale": "The CLI checks native and materialized feature links in both Git modes. Ruby evidence still needs final findings with definitions in both modes.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The addressable CLI evidence invokes this exact shared test with its Ruby selection, finding and conservative omission controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/cli.rs",
+            "name": "ruby_feature_link_completion_contracts"
+          }
         },
         {
           "name": "feature_symlinks_compare_only_selected_placeholders",
@@ -6548,9 +6590,13 @@
         },
         {
           "name": "feature_symlinks_diagnose_mixed_comparisons",
-          "requiredStatus": "partial",
-          "rationale": "The mixed CLI checks native Ruby alias admission on Linux and preserves the Git omission on other platforms. Completion needs runnable Ruby evidence for this nested test.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The addressable CLI evidence invokes this exact shared test with its Ruby selection, finding and conservative omission controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/cli.rs",
+            "name": "ruby_feature_link_completion_contracts"
+          }
         },
         {
           "name": "feature_symlinks_check_live_bytes_in_each_index_layout",
@@ -6561,9 +6607,13 @@
         },
         {
           "name": "feature_symlinks_verify_promoted_ruby_sources",
-          "requiredStatus": "partial",
-          "rationale": "Native links and Git placeholders remain neutral under promotion, explicit selection, ignore and exclusion unless required by a load. Materialized eligible sources restore definitions and duplicate-matcher findings. Completion still needs runnable Ruby evidence for this nested CLI test.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The addressable CLI evidence invokes this exact shared test with its Ruby selection, finding and conservative omission controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/cli.rs",
+            "name": "ruby_feature_link_completion_contracts"
+          }
         }
       ]
     },
@@ -6865,7 +6915,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_exit_policy_follows_severity_threshold_and_suppressions"
           },
-          "rationale": "Ruby duplicate pair plus a feature step under --threshold 100 exits 1 with \"threshold 100.00% — PASS\" and an ambiguous-step finding.",
+          "rationale": "Ruby duplicate pair plus a feature step under --threshold 100 exits 1 with \"threshold 100.00% \u2014 PASS\" and an ambiguous-step finding.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -7030,7 +7080,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_feature_corpus_requirements_and_empty_features_are_visible"
           },
-          "rationale": "Ruby steps with a step-less features/account.feature.md assert the stderr notice, no unused-definition, JSON/JSONL/HTML/SARIF featureFilesWithoutSteps 1 and incomplete true, SARIF executionSuccessful false, and exit 2 under --fail-on-incomplete — all four reporter-specific fields the parity oracle lacked.",
+          "rationale": "Ruby steps with a step-less features/account.feature.md assert the stderr notice, no unused-definition, JSON/JSONL/HTML/SARIF featureFilesWithoutSteps 1 and incomplete true, SARIF executionSuccessful false, and exit 2 under --fail-on-incomplete \u2014 all four reporter-specific fields the parity oracle lacked.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -7466,7 +7516,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_semantic_baseline_is_updated_moved_and_gated_by_new_findings"
           },
-          "rationale": "Updating writes a schema-3 baseline with total count 1; after moving to moved/renamed.rb the terminal run shows \"1 suppressed\" and \"Duplication: 0 of 2 definitions (0.00%), threshold 0.00% — PASS\"; a third copy fails --fail-on-new with exit 1.",
+          "rationale": "Updating writes a schema-3 baseline with total count 1; after moving to moved/renamed.rb the terminal run shows \"1 suppressed\" and \"Duplication: 0 of 2 definitions (0.00%), threshold 0.00% \u2014 PASS\"; a third copy fails --fail-on-new with exit 1.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -7506,7 +7556,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_changed_since_decodes_paths_and_keeps_findings_that_reach_changed_files"
           },
-          "rationale": "A staged \"steps/café changed.rb\" duplicating an unchanged Ruby definition exits 1 naming duplicate-matcher and the Unicode path, and passes with \"Duplication: 2 of 2 definitions (100.00%), threshold 100.00% — PASS\" at --threshold 100.",
+          "rationale": "A staged \"steps/caf\u00e9 changed.rb\" duplicating an unchanged Ruby definition exits 1 naming duplicate-matcher and the Unicode path, and passes with \"Duplication: 2 of 2 definitions (100.00%), threshold 100.00% \u2014 PASS\" at --threshold 100.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -7582,7 +7632,7 @@
             "file": "tests/ruby.rs",
             "name": "ruby_changed_since_decodes_paths_and_keeps_findings_that_reach_changed_files"
           },
-          "rationale": "Analyzing packages/e2e, the untracked \"steps/café step.rb\" duplicate is reported (path relative to the subdirectory) with exit 1.",
+          "rationale": "Analyzing packages/e2e, the untracked \"steps/caf\u00e9 step.rb\" duplicate is reported (path relative to the subdirectory) with exit 1.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -8213,7 +8263,7 @@
           "requiredStatus": "covered",
           "fixtureGroup": "regex-percent-delimiters-all",
           "oracleClause": "requiredFindings[0]",
-          "rationale": "`regression_191_ruby_percent_r_delimiters_are_recognized` registers one matcher through `/…/` and each `%r` delimiter (bang, parens, brackets, angle brackets, braces, pipes, an escaped delimiter, a class range, a flag) and requires a duplicate-matcher finding, with a distinct-pattern control and a rejected literal that stays incomplete. The `regex-percent-delimiters-all` and `regex-percent-delimiters-nested-pair` groups pin the bang, bracket, angle, pipe and brace delimiters and a nested pair with a distinct-pattern control; the escape and flag rows are pinned by this test and the `percent_r_*` unit tests.",
+          "rationale": "`regression_191_ruby_percent_r_delimiters_are_recognized` registers one matcher through `/\u2026/` and each `%r` delimiter (bang, parens, brackets, angle brackets, braces, pipes, an escaped delimiter, a class range, a flag) and requires a duplicate-matcher finding, with a distinct-pattern control and a rejected literal that stays incomplete. The `regex-percent-delimiters-all` and `regex-percent-delimiters-nested-pair` groups pin the bang, bracket, angle, pipe and brace delimiters and a nested pair with a distinct-pattern control; the escape and flag rows are pinned by this test and the `percent_r_*` unit tests.",
           "behaviorClass": "ruby-behavior"
         },
         {
@@ -8569,6 +8619,16 @@
           "stage": "bounded-io",
           "rationale": "Adapter-independent automatic-file validation: Global excludes preserve cwd-relative matching and missing-file behavior, accept the exact byte limit and refuse the next byte without a report.",
           "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "ruby_feature_link_completion_contracts",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/cli.rs",
+            "name": "ruby_feature_link_completion_contracts"
+          },
+          "rationale": "Executes the nested Ruby feature-link contracts, preserving their positive, omission and strict-policy outcomes.",
+          "behaviorClass": "ruby-behavior"
         }
       ]
     },
@@ -10690,6 +10750,139 @@
           },
           "rationale": "Changed-mode consumers require executable Ruby evidence. The mixed Ruby/JavaScript test retains Ruby ambiguity findings after native Git spelling changes, with an independent changed control, complete corpus counts and unchanged JavaScript non-findings.",
           "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "tests/reference_feature_links.rs": {
+      "tests": [
+        {
+          "name": "reference_feature_links_keep_current_selection_and_partial_scopes",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/reference_feature_links.rs",
+            "name": "reference_feature_links_keep_current_selection_and_partial_scopes",
+            "platforms": [
+              "darwin",
+              "linux"
+            ]
+          },
+          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "reference_feature_links_keep_strict_and_missing_scope_refusals",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/reference_feature_links.rs",
+            "name": "reference_feature_links_keep_strict_and_missing_scope_refusals",
+            "platforms": [
+              "darwin",
+              "linux"
+            ]
+          },
+          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "reference_feature_links_keep_incomplete_update_refusal",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/reference_feature_links.rs",
+            "name": "reference_feature_links_keep_incomplete_update_refusal",
+            "platforms": [
+              "darwin",
+              "linux"
+            ]
+          },
+          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "feature_link_queries_batch_many_sibling_targets",
+          "requiredStatus": "engine-invariant",
+          "rationale": "Tracked negatives and untracked positive aliases share globally bounded literal Git query batches while preserving an independent selected finding.",
+          "behaviorClass": "shared-engine-invariant",
+          "stage": "bounded-io"
+        },
+        {
+          "name": "reference_feature_links_subtract_unchanged_complete_and_partial_scopes",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/reference_feature_links.rs",
+            "name": "reference_feature_links_subtract_unchanged_complete_and_partial_scopes",
+            "platforms": [
+              "darwin",
+              "linux"
+            ]
+          },
+          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "reference_feature_links_reject_zero_comparable_features",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/reference_feature_links.rs",
+            "name": "reference_feature_links_reject_zero_comparable_features",
+            "platforms": [
+              "darwin",
+              "linux"
+            ]
+          },
+          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "ruby_reference_and_changed_links_preserve_new_findings",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/reference_feature_links.rs",
+            "name": "ruby_reference_and_changed_links_preserve_new_findings",
+            "platforms": [
+              "darwin",
+              "linux"
+            ]
+          },
+          "rationale": "Native and materialized current aliases retain new Ruby duplicate matchers under changed filtering and historical subtraction. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "behaviorClass": "ruby-behavior"
+        }
+      ]
+    },
+    "src/cli/tests/reference_links.rs": {
+      "tests": [
+        {
+          "name": "historical_case_alias_ownership_preserves_final_findings",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "src/cli/tests/reference_links.rs",
+            "name": "historical_case_alias_ownership_preserves_final_findings"
+          },
+          "rationale": "Unproved historical aliases withdraw mixed Ruby/JS ownership under the native case policy; known controls preserve unused and duplicate findings, with strict diagnostics distinguishing incomplete outcomes.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "historical_placeholder_case_aliases_cannot_suppress_new_findings",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "src/cli/tests/reference_links.rs",
+            "name": "historical_placeholder_case_aliases_cannot_suppress_new_findings"
+          },
+          "rationale": "Actual mixed Ruby/JS analysis and reference subtraction retain a newly unused definition after an uncertain historical alias disappears, subtract a known old duplicate and preserve an independent new duplicate. Case-policy-disabled controls allow subtraction when that ownership uncertainty is absent.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "historical_native_case_aliases_cannot_suppress_new_findings",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "src/cli/tests/reference_links.rs",
+            "name": "historical_native_case_aliases_cannot_suppress_new_findings",
+            "platforms": [
+              "darwin",
+              "linux"
+            ]
+          },
+          "rationale": "Actual mixed Ruby/JS analysis and reference subtraction retain a newly unused definition after an uncertain historical alias disappears, subtract a known old duplicate and preserve an independent new duplicate. Case-policy-disabled controls allow subtraction when that ownership uncertainty is absent.",
+          "behaviorClass": "ruby-behavior"
         }
       ]
     }

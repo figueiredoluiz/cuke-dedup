@@ -153,7 +153,7 @@ fn configure_selected_omission(root: &std::path::Path, mixed: bool) {
     );
 }
 
-/// Linux live scans admit native links and omit placeholders; references keep their prior inputs.
+/// Baselines retain current selection while changed mode preserves its native link policy.
 #[test]
 fn feature_symlinks_preserve_git_comparison_discovery() {
     let Some(dir) = fixture() else { return };
@@ -166,15 +166,12 @@ fn feature_symlinks_preserve_git_comparison_discovery() {
     fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
     stage_link(root, "placeholder.feature");
     let index = std::fs::read(root.join(".git/index")).unwrap();
-    for (mut args, changed) in [
-        (vec!["--changed-since", "HEAD"], true),
-        (vec!["--baseline-from-ref", "HEAD"], false),
-        (
-            vec!["--changed-since", "HEAD", "--baseline-from-ref", "HEAD"],
-            false,
-        ),
+    for mut args in [
+        vec!["--changed-since", "HEAD"],
+        vec!["--baseline-from-ref", "HEAD"],
+        vec!["--changed-since", "HEAD", "--baseline-from-ref", "HEAD"],
     ] {
-        assert_git_comparison_mode(root, &index, &mut args, changed);
+        assert_git_comparison_mode(root, &index, &mut args);
     }
     for mode in ["--changed-since", "--baseline-from-ref"] {
         let result = run_on(root, &[mode, "HEAD", "--fail-on-external-feature-symlinks"]);
@@ -186,13 +183,9 @@ fn feature_symlinks_preserve_git_comparison_discovery() {
     }
 }
 
-/// Preserves the historical modes while admitting only Linux live native aliases.
-fn assert_git_comparison_mode(
-    root: &std::path::Path,
-    index: &[u8],
-    args: &mut Vec<&str>,
-    changed: bool,
-) {
+/// Keeps native live selection independent of adding a historical baseline.
+fn assert_git_comparison_mode(root: &std::path::Path, index: &[u8], args: &mut Vec<&str>) {
+    let changed = args.contains(&"--changed-since");
     args.extend([
         "--reporters",
         "jsonl",
@@ -220,12 +213,18 @@ fn assert_git_comparison_mode(
     );
     assert_eq!(
         stderr.contains("feature native.feature"),
-        native_compared,
+        !changed || native_compared,
         "{stderr}"
     );
     assert_eq!(
         report["summary"]["featureStepsAnalyzed"],
-        if changed && !native_compared { 1 } else { 2 },
+        if !changed {
+            3
+        } else if native_compared {
+            2
+        } else {
+            1
+        },
         "{stderr}"
     );
     assert_eq!(report["corpus"]["incomplete"], changed, "{stderr}");
@@ -296,4 +295,11 @@ fn prepare_selected_placeholders(root: &std::path::Path) -> bool {
         std::io::ErrorKind::PermissionDenied
     );
     true
+}
+
+/// Reuses the nested Ruby controls from the root integration evidence target.
+pub(super) fn ruby_comparison_contracts() {
+    feature_symlinks_require_features_in_each_mixed_suite();
+    feature_symlinks_selected_omissions_preserve_definition_findings();
+    feature_symlinks_preserve_git_comparison_discovery();
 }

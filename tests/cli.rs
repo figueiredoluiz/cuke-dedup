@@ -11632,3 +11632,10 @@ fn diagnostics_escape_repository_controls() {
     assert!(stderr.starts_with("error: "), "{stderr}");
     assert!(stderr.contains(r"x\u{1b}[31m\n::error::y"), "{stderr}");
 }
+
+/// Keeps the shared Ruby feature-link matrix executable by the evidence runner.
+#[cfg(any(unix, windows))]
+#[test]
+fn ruby_feature_link_completion_contracts() {
+    feature_links::ruby_feature_link_contracts();
+}
