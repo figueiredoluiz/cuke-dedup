@@ -16,6 +16,7 @@ mod git_process;
 mod git_view;
 mod index_links;
 mod listing;
+mod native_changes;
 mod reference;
 
 #[cfg(target_os = "linux")]
@@ -25,6 +26,7 @@ use git_process::{path_from_git_bytes, read_git_process};
 pub(crate) use git_view::feature_repository_root;
 pub(crate) use index_links::IndexLinks;
 pub use listing::{ensure_changed_root_is_trackable, git_changed_files};
+pub(crate) use native_changes::project_native_changes;
 pub(crate) use reference::baseline_snapshot;
 
 #[cfg(test)]

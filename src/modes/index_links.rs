@@ -13,8 +13,8 @@ mod native_entry;
 #[cfg(test)]
 mod tests;
 
-pub(super) use native_entry::same_entry;
-use native_entry::{fold, relative_to};
+use native_entry::relative_to;
+pub(super) use native_entry::{fold, same_entry};
 
 /// Index metadata is shared by the walk, conventional selection and dependency discovery.
 #[derive(Debug)]

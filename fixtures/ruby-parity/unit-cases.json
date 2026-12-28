@@ -10616,6 +10616,82 @@
           "behaviorClass": "language-specific-api"
         }
       ]
+    },
+    "src/modes/native_changes/tests.rs": {
+      "tests": [
+        {
+          "name": "projection_requires_proof_and_preserves_selection",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Absolute changed paths retain membership only after bounded native proof; unrelated and outside-root selected paths add nothing.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "projection_limits_are_atomic_and_charge_retained_aliases",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Record, proof and retained-byte accounting is adapter-independent and transactional on refusal.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "projection_checks_native_entries_and_rejects_links",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Filesystem entries, hard links and redirections are checked before language analysis.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "projection_proof_failures_are_atomic",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Proof errors preserve the original absolute changed set; empty input requires no filesystem work.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "tests/changed_path_selection.rs": {
+      "tests": [
+        {
+          "name": "changed_mode_projects_native_feature_and_definition_spellings",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/changed_path_selection.rs",
+            "name": "changed_native_spelling_projects_ruby_alongside_javascript"
+          },
+          "rationale": "Native changed-path projection retains Ruby and JavaScript ambiguity findings without broadening existing admission.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "changed_native_spellings_preserve_selection",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/changed_path_selection.rs",
+            "name": "changed_native_spelling_projects_ruby_alongside_javascript"
+          },
+          "rationale": "Native changed-path projection retains Ruby and JavaScript ambiguity findings without broadening existing admission.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "changed_native_spelling_projects_ruby_alongside_javascript",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/changed_path_selection.rs",
+            "name": "changed_native_spelling_projects_ruby_alongside_javascript"
+          },
+          "rationale": "Native changed-path projection retains Ruby and JavaScript ambiguity findings without broadening existing admission.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "changed_native_root_renames_preserve_git_selection",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/changed_path_selection.rs",
+            "name": "changed_native_spelling_projects_ruby_alongside_javascript"
+          },
+          "rationale": "Changed-mode consumers require executable Ruby evidence. The mixed Ruby/JavaScript test retains Ruby ambiguity findings after native Git spelling changes, with an independent changed control, complete corpus counts and unchanged JavaScript non-findings.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
     }
   }
 }

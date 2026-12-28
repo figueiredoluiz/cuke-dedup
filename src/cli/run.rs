@@ -183,8 +183,13 @@ fn discover_selected(
     let discovery_ms = elapsed_ms(discovery_started);
 
     let parsing_started = Instant::now();
-    #[cfg(target_os = "linux")]
-    project_comparison(&files, changed_files, comparison.as_ref())?;
+    project_comparison(
+        config,
+        &files,
+        changed_files,
+        comparison.as_ref(),
+        reference,
+    )?;
     let mut diagnostics = discovery_diagnostics(config, &files, changed_files);
     report_feature_links(&files, options, &mut diagnostics);
     let mut feature_budget = gherkin::FeatureStepBudget::default();
@@ -210,9 +215,37 @@ fn discover_selected(
     })
 }
 
+/// Projects ordinary selected paths before extraction, retaining reference comparison policy.
+fn project_comparison(
+    config: &Config,
+    files: &discovery::DiscoveredFiles,
+    changed_files: &mut Option<BTreeSet<PathBuf>>,
+    comparison: Option<&Comparison>,
+    reference: bool,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    project_feature_links(files, changed_files, comparison)?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = comparison;
+    if !reference {
+        if let Some(changed) = changed_files {
+            return modes::project_native_changes(
+                &config.root,
+                files
+                    .features
+                    .iter()
+                    .map(|file| file.path.as_path())
+                    .chain(files.definitions.iter().map(|file| file.path.as_path())),
+                changed,
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Applies the pinned Git query before extraction can emit any result.
 #[cfg(target_os = "linux")]
-fn project_comparison(
+fn project_feature_links(
     files: &discovery::DiscoveredFiles,
     changed_files: &mut Option<BTreeSet<PathBuf>>,
     comparison: Option<&Comparison>,
