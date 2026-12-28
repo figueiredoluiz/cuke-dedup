@@ -14949,7 +14949,7 @@ fn ruby_machine_reports_follow_metrics_and_stream_contracts() {
     ruby_assert_pointers(
         &report,
         &[
-            ("/schemaVersion", "3".into()),
+            ("/schemaVersion", "4".into()),
             ("/summary/errors", 2.into()), // duplicate matcher + ambiguity
             ("/metrics/definitionFiles", 1.into()),
             ("/corpus/definitionFiles", 1.into()),
@@ -15353,4 +15353,59 @@ fn provider_aliases_resolve_through_the_project_alias() {
         !rows.iter().any(|row| row["rule"] == "duplicate-handler"),
         "the provider named through the project alias must be trusted: {rows:?}"
     );
+}
+
+/// Distinguishes a refused matcher from a complete scan while keeping independent findings.
+#[test]
+fn ruby_report_completeness_after_matcher_refusal() {
+    for (length, strict, refused, exit) in [
+        (1_048_577, false, true, 1),
+        (16, true, false, 1),
+        (1_048_577, true, true, 2),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = format!(
+            "Given('ready') {{ first() }}\nThen('ready') {{ second() }}\nGiven('{}') {{ other() }}\n",
+            "x".repeat(length)
+        );
+        ruby_write(root, "steps.rb", &source);
+        ruby_write(
+            root,
+            "suite.feature",
+            "Feature: Test\n Scenario: Run\n  Given ready\n",
+        );
+        let mut command = ruby_cli(root, "*.rb");
+        if strict {
+            command.arg("--fail-on-incomplete");
+        }
+        let output = command
+            .args(["--reporters", "json,jsonl,html,sarif", "--no-metrics"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(exit), "{stderr}");
+        assert_eq!(
+            stderr.contains("steps.rb:3:1 exceeds the 1048576-byte regex resource limit"),
+            refused,
+            "{stderr}"
+        );
+        let rows = records(output.stdout);
+        assert_eq!(
+            ruby_rule_locations(&rows, "duplicate-matcher"),
+            ruby_locations("1 2")
+        );
+        let reports = root.join("reports/cuke-dedup");
+        let json = ruby_report(&reports.join("cuke-dedup.json"));
+        let sarif = ruby_report(&reports.join("cuke-dedup.sarif"));
+        let invocation = &sarif["runs"][0]["invocations"][0];
+        assert_eq!(invocation["executionSuccessful"], !refused);
+        for report in [&json, rows.last().unwrap(), &invocation["properties"]] {
+            assert_eq!(report["corpus"]["incomplete"], false);
+            assert_eq!(report["analysis"]["truncated"], false);
+            assert_eq!(report["analysis"]["incomplete"], refused);
+        }
+        let html = fs::read_to_string(reports.join("cuke-dedup.html")).unwrap();
+        assert_eq!(html.contains("Analysis is incomplete:"), refused);
+    }
 }

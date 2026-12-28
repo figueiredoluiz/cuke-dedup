@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 
+/** JSON artifact version emitted by the benchmark and accepted by the budget checker. */
+export const BENCHMARK_SCHEMA_VERSION = 4;
+
 const deterministicFields = [
   "findingCount",
   "analysisComplete",
@@ -20,7 +23,7 @@ export const MIN_SCALING_BASE_MS = 50;
  * Absolute time is advisory; growth is gated as a ratio of medians from the same run.
  */
 export function validateBenchmark(report, budgets) {
-  assert.equal(report.schemaVersion, 3, "unsupported benchmark schema");
+  assert.equal(report.schemaVersion, BENCHMARK_SCHEMA_VERSION, "unsupported benchmark schema");
   assert.equal(budgets.schemaVersion, 2, "unsupported benchmark-budget schema");
   assert.equal(report.smoke, false, "performance budgets require the full benchmark profile");
   assert.ok(Array.isArray(report.results), "benchmark report has no results");

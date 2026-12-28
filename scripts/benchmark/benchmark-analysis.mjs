@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { BENCHMARK_SCHEMA_VERSION } from "../check/lib/benchmark-budget.mjs";
 import { attempt, reportFailures } from "../check/lib/keep-going.mjs";
 
 const binary = resolve(process.argv[2] || "target/release/cuke-dedup");
@@ -116,12 +117,14 @@ try {
       }
       assert.deepEqual(reference.clusterFindings, generated.clusterFindings ?? []);
       assert.equal(reference.analysisTruncated, generated.analysisTruncated);
+      assert.equal(
+        reference.analysisComplete,
+        !generated.analysisTruncated,
+        generated.analysisTruncated
+          ? `${profile.name}-${definitions}: expected cutoff must report incomplete analysis`
+          : `${profile.name}-${definitions}: analysis must finish`,
+      );
       if (profile.requiresCompleteCensus) {
-        assert.equal(
-          reference.analysisTruncated,
-          false,
-          `${profile.name}-${definitions}: analysis must complete without truncation`,
-        );
         assert.equal(
           reference.skippedCandidateComparisons,
           0,
@@ -145,6 +148,7 @@ try {
         assert.equal(sample.fileCount, reference.fileCount);
         assert.equal(sample.findingCount, reference.findingCount);
         assert.deepEqual(sample.clusterFindings, reference.clusterFindings);
+        assert.equal(sample.analysisComplete, reference.analysisComplete);
         assert.equal(sample.analysisTruncated, reference.analysisTruncated);
         assert.equal(sample.candidateComparisonsEvaluated, reference.candidateComparisonsEvaluated);
         assert.equal(sample.skippedCandidateComparisons, reference.skippedCandidateComparisons);
@@ -162,7 +166,7 @@ try {
         featureFiles: reference.featureFiles,
         fileCount: reference.fileCount,
         findingCount: reference.findingCount,
-        analysisComplete: !reference.analysisTruncated,
+        analysisComplete: reference.analysisComplete,
         analysisTruncated: reference.analysisTruncated,
         candidateComparisonsEvaluated: reference.candidateComparisonsEvaluated,
         skippedCandidateComparisons: reference.skippedCandidateComparisons,
@@ -187,7 +191,7 @@ try {
   if (reportFailures(failures, "benchmark")) console.log(
     JSON.stringify(
       {
-        schemaVersion: 3,
+        schemaVersion: BENCHMARK_SCHEMA_VERSION,
         binary,
         binaryBytes: statSync(binary).size,
         repeats,
@@ -236,7 +240,29 @@ function run(root, output, expectedExitCode) {
     result.error?.message || result.stderr || result.stdout,
   );
   const report = JSON.parse(readFileSync(join(output, "cuke-dedup.json"), "utf8"));
+  assert.equal(report.schemaVersion, "4", "benchmark requires JSON report schema 4");
   assert.ok(report.metrics, "JSON report is missing execution metrics");
+  const analysis = report.analysis;
+  assert.equal(typeof analysis?.incomplete, "boolean", "JSON report analysis.incomplete must be a boolean");
+  const candidateSources = analysis.candidateSources;
+  assert.ok(
+    candidateSources && typeof candidateSources === "object" && !Array.isArray(candidateSources),
+    "JSON report candidateSources must be an object map",
+  );
+  const sourceCounts = Object.values(candidateSources);
+  assert.ok(
+    sourceCounts.every((source) =>
+      [source?.evaluated, source?.skipped].every((count) => Number.isSafeInteger(count) && count >= 0)),
+    "JSON report contains invalid candidate source counts",
+  );
+  assert.ok(
+    analysis.incomplete ||
+      (analysis.truncated === false &&
+        analysis.skippedCandidateComparisons === 0 &&
+        analysis.truncatedStructuralClasses === 0 &&
+        sourceCounts.every(({ skipped }) => skipped === 0)),
+    "JSON report marks analysis complete despite reported cutoffs",
+  );
   const peakMemoryBytes = readPeakMemory(memoryFormat, memoryFile, result.stderr);
   return {
     wallMs,
@@ -258,11 +284,12 @@ function run(root, output, expectedExitCode) {
     discoveryMs: report.metrics.discoveryMs,
     parsingMs: report.metrics.parsingMs,
     analysisMs: report.metrics.analysisMs,
-    analysisTruncated: report.analysis.truncated,
-    candidateComparisonsEvaluated: report.analysis.candidateComparisonsEvaluated,
-    skippedCandidateComparisons: report.analysis.skippedCandidateComparisons,
-    truncatedStructuralClasses: report.analysis.truncatedStructuralClasses,
-    candidateSources: report.analysis.candidateSources,
+    analysisComplete: !analysis.incomplete,
+    analysisTruncated: analysis.truncated,
+    candidateComparisonsEvaluated: analysis.candidateComparisonsEvaluated,
+    skippedCandidateComparisons: analysis.skippedCandidateComparisons,
+    truncatedStructuralClasses: analysis.truncatedStructuralClasses,
+    candidateSources: analysis.candidateSources,
   };
 }
 

@@ -359,6 +359,8 @@ Parity lanes compare language-neutral counts, completeness, strict exits and fin
 - Environment: `CUKE_DEDUP_BENCH_REPEATS` (sample count), `CUKE_DEDUP_BENCH_SMOKE=1` (reduced
   profile used by local and CI checks), `CUKE_DEDUP_BENCH_PROFILE=<name>` (one profile).
 
+The benchmark requires analyzer JSON report schema 4 with an explicit `analysis.incomplete` flag. The budget checker accepts benchmark artifacts in schema 4, which records that completeness evidence.
+
 ## Output equivalence
 
 Refactoring and performance changes must not change analyzer output. `npm run check:equivalence`:

@@ -13,7 +13,7 @@ pub use context::{ExecutionMetrics, ReportContext, Summary};
 pub use html::render_html;
 pub use json::render_json;
 pub use jsonl::render_jsonl;
-pub use sarif::render_sarif;
+pub use sarif::{render_sarif, render_sarif_outcome};
 pub use terminal::write_terminal;
 
 use crate::config::{unique_reporters, Config, ReporterKind};
@@ -26,10 +26,10 @@ use std::io::{self, Write};
 use std::path::Path;
 
 /// Schema version written into JSON and embedded HTML report data.
-pub const JSON_SCHEMA_VERSION: &str = "3";
+pub const JSON_SCHEMA_VERSION: &str = "4";
 
 /// Schema version written into each JSON Lines record.
-pub const JSONL_SCHEMA_VERSION: &str = "3";
+pub const JSONL_SCHEMA_VERSION: &str = "4";
 
 const JSON_REPORT_FILE: &str = "cuke-dedup.json";
 const HTML_REPORT_FILE: &str = "cuke-dedup.html";

@@ -1533,6 +1533,7 @@ impl CandidateBuilder {
             .values()
             .fold(0_u64, |total, source| total.saturating_add(source.skipped));
         AnalysisCensus {
+            incomplete: skipped_candidate_comparisons > 0,
             truncated: skipped_candidate_comparisons > 0,
             candidate_comparisons_evaluated: self.candidates.len(),
             skipped_candidate_comparisons,
@@ -1604,6 +1605,7 @@ impl CandidateGeneration {
             .census
             .skipped_candidate_comparisons
             .saturating_add(u64::try_from(skipped).unwrap_or(u64::MAX));
+        self.census.incomplete = true;
         self.census.truncated = true;
     }
 

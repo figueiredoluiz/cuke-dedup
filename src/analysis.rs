@@ -35,6 +35,7 @@ pub(crate) struct CandidateSourceCensus {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AnalysisCensus {
+    pub(crate) incomplete: bool,
     pub(crate) truncated: bool,
     pub(crate) candidate_comparisons_evaluated: usize,
     pub(crate) skipped_candidate_comparisons: u64,
@@ -45,6 +46,7 @@ pub(crate) struct AnalysisCensus {
 impl AnalysisCensus {
     /// Accumulates the counts and completeness from independently evaluated scopes.
     pub(crate) fn merge(&mut self, other: Self) {
+        self.incomplete |= other.incomplete;
         self.truncated |= other.truncated;
         self.candidate_comparisons_evaluated = self
             .candidate_comparisons_evaluated
@@ -277,6 +279,7 @@ fn analyze_internal(
         .insert("matcherOverlap".to_owned(), usage.overlap_census);
     let mut incomplete = usage.incomplete;
     incomplete.extend(pair_analysis.incomplete);
+    census.incomplete |= !incomplete.is_empty();
     Ok((
         AnalysisOutcome {
             result: AnalysisResult {

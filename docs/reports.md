@@ -24,16 +24,18 @@ Rule headings are bold cyan, paths are blue, error/warning labels are red/yellow
 
 ## JSON and HTML
 
-JSON schema version `3` contains:
+JSON schema version `4` contains:
 
 - Relative Unicode-aware source spans and severity.
 - Suppressions and semantic fingerprints.
 - Similarity scores and suggested actions.
 - Structured pair or cluster evidence.
 - Duplication threshold calculations.
-- Corpus and analysis completeness signals.
+- Corpus and analysis completeness in CLI output.
 - Candidate-source and truncation counts.
 - Input counts and optional execution metrics.
+
+Schema 4 adds `analysis.incomplete` to the CLI report census. A schema 3 report with `analysis.truncated: false` leaves analyzer completeness unknown. The GitHub Action reads duplication metrics from both schema versions.
 
 The self-contained HTML report presents the same result with search, severity and rule filters,
 light and dark themes, matcher differences, side-by-side handler snippets, and an incomplete-run
@@ -44,7 +46,7 @@ byte-reproducible artifacts matter. The deterministic corpus census remains pres
 
 ## JSON Lines
 
-JSONL schema version `3` emits bounded compact finding records and a final summary:
+JSONL schema version `4` emits bounded compact finding records and a final summary:
 
 ```sh
 cuke-dedup . --reporters jsonl \

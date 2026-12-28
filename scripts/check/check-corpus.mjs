@@ -182,7 +182,8 @@ async function validateReporterParity({ name, root, exit, errors, warnings, supp
   assert.ok(embedded, `${name}: HTML embedded JSON missing`);
   assert.deepEqual(JSON.parse(embedded[1]), json, `${name}: HTML and JSON differ`);
   assert.equal(summary.type, "summary", `${name}: JSONL summary missing`);
-  assert.equal(summary.schemaVersion, "3", `${name}: JSONL schema`);
+  assert.equal(json.schemaVersion, "4", `${name}: JSON schema`);
+  assert.equal(summary.schemaVersion, "4", `${name}: JSONL schema`);
   assert.equal(typeof summary.toolVersion, "string", `${name}: JSONL tool version`);
   assert.ok(summary.metrics.filesDiscovered > 0, `${name}: discovered files`);
   assert.equal(summary.recordCount, jsonl.length, `${name}: JSONL record count`);
@@ -190,6 +191,7 @@ async function validateReporterParity({ name, root, exit, errors, warnings, supp
   assert.deepEqual(summary.summary, json.summary, `${name}: JSONL summary differs`);
   assert.deepEqual(summary.corpus, json.corpus, `${name}: JSONL corpus diagnostics differ`);
   assert.deepEqual(summary.analysis, json.analysis, `${name}: JSONL analysis diagnostics differ`);
+  assert.equal(summary.analysis.incomplete, false, `${name}: analysis must finish independently of extraction`);
   assert.equal(summary.corpus.incomplete, incomplete === true, `${name}: incomplete fixture control`);
 
   const active = json.findings.filter((finding) => finding.suppression === null);
@@ -206,7 +208,7 @@ async function validateReporterParity({ name, root, exit, errors, warnings, supp
     `${name}: JSONL and JSON finding metadata differ`);
   for (const record of records) {
     assert.equal(record.type, "finding", `${name}: JSONL record type`);
-    assert.equal(record.schemaVersion, "3", `${name}: JSONL finding schema`);
+    assert.equal(record.schemaVersion, "4", `${name}: JSONL finding schema`);
     assert.equal(record.toolVersion, summary.toolVersion, `${name}: JSONL finding tool version`);
     assert.equal(typeof record.contributesToThreshold, "boolean", `${name}: threshold participation`);
     assert.match(record.fingerprint, /^[0-9a-f]{32}$/, `${name}: JSONL identity`);

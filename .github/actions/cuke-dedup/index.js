@@ -215,7 +215,7 @@ function appendPath(directory, name, paths = path) {
   return `${directory}${directory.endsWith(paths.sep) ? "" : paths.sep}${name}`;
 }
 
-/** Builds report paths and validated schema-3 metrics for completed analysis (status 0/1), retaining zero metrics for errors or invalid reports. */
+/** Builds report paths and validated schema 3 or 4 metrics for completed analysis (status 0/1), retaining zero metrics for errors or invalid reports. */
 export function reportOutputs(jsonPath, outputDirectory, requestedReporters, exitCode) {
   const defaults = {
     "exit-code": String(exitCode),
@@ -240,7 +240,8 @@ export function reportOutputs(jsonPath, outputDirectory, requestedReporters, exi
     return defaults;
   }
   const duplication = report?.summary?.duplication;
-  if (report?.schemaVersion !== "3" || !duplication) {
+  const schemaVersion = report?.schemaVersion;
+  if ((schemaVersion !== "3" && schemaVersion !== "4") || !duplication) {
     return defaults;
   }
   const { percentage, duplicatedDefinitions, totalDefinitions } = duplication;

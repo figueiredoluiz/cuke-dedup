@@ -121,7 +121,9 @@ pub(super) fn render_html_context_with_metadata(
         cards.push_str("<p class=empty>No active findings.</p>");
     }
     let mut truncation_notice = String::new();
-    if let Some(metadata) = metadata.filter(|metadata| metadata.analysis.truncated) {
+    if let Some(metadata) =
+        metadata.filter(|metadata| metadata.analysis.incomplete || metadata.analysis.truncated)
+    {
         let analysis = metadata.analysis;
         let message = if analysis.skipped_candidate_comparisons > 0 {
             format!(
@@ -129,8 +131,10 @@ pub(super) fn render_html_context_with_metadata(
                 analysis.candidate_comparisons_evaluated,
                 analysis.skipped_candidate_comparisons
             )
-        } else {
+        } else if analysis.truncated {
             "Analysis is incomplete: a safety limit omitted some analysis results.".to_owned()
+        } else {
+            "Analysis is incomplete: some analysis work could not finish.".to_owned()
         };
         truncation_notice.push_str(&format!(
             r#"<p class="truncation-notice" role="alert">{}</p>"#,

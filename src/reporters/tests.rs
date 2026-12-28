@@ -93,7 +93,7 @@ fn json_uses_versioned_schema_and_relative_paths() {
     let expected = r"Duplicate <matcher> café\u{34f}\u{202e}\u{fe0f}\u{e0100} visible";
     let context = ReportContext::new(&analysis, &root, 0.0);
     let json = render_json(&context).unwrap();
-    assert!(json.contains("\"schemaVersion\": \"3\""));
+    assert!(json.contains("\"schemaVersion\": \"4\""));
     assert!(json.contains("\"path\": \"steps/a.ts\""));
     assert!(json.contains("\"leftHandler\": \"() => '</script><script>bad()</script>'\""));
     assert!(!json.contains("/repo/steps"));
@@ -638,6 +638,33 @@ fn buffered_reports_cap_findings_and_signal_truncation() {
     assert!(terminal.contains("1 additional active findings omitted"));
 }
 
+/// Checks SARIF retains findings but reports partial analyzer outcomes as unsuccessful.
+#[test]
+fn sarif_outcome_preserves_findings_and_marks_incomplete_execution() {
+    let root = PathBuf::from("/repo");
+    let mut outcome = crate::analysis::AnalysisOutcome {
+        result: result(&root),
+        incomplete: Vec::new(),
+    };
+    let context = ReportContext::new(&outcome.result, &root, 5.0);
+    let legacy = render_sarif(&context).unwrap();
+    for incomplete in [false, true] {
+        if incomplete {
+            outcome
+                .incomplete
+                .push("analysis did not finish".to_owned());
+        }
+        let rendered = render_sarif_outcome(&outcome, &root, 5.0).unwrap();
+        assert_eq!(rendered == legacy, !incomplete);
+        let report: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        let run = &report["runs"][0];
+        let invocation = &run["invocations"][0];
+        assert_eq!(invocation["executionSuccessful"], !incomplete);
+        assert_eq!(invocation["properties"]["threshold"], 5.0);
+        assert_eq!(run["results"][0]["ruleId"], "duplicate-matcher");
+    }
+}
+
 /// Checks report caps retain an error even when warnings fill the available capacity.
 #[test]
 fn bounded_reports_never_displace_an_error_with_warnings() {
@@ -1057,7 +1084,7 @@ fn ruby_findings_render_through_every_machine_reporter() {
     assert!(!summary.duplication.passed);
 
     let json_text = render_json(&context).unwrap();
-    assert!(json_text.contains("\"schemaVersion\": \"3\""));
+    assert!(json_text.contains("\"schemaVersion\": \"4\""));
     assert!(json_text.contains("\"path\": \"steps/steps.rb\""));
     assert!(!json_text.contains(&root.display().to_string()));
     let json: serde_json::Value = serde_json::from_str(&json_text).unwrap();

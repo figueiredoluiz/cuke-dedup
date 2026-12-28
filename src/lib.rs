@@ -140,7 +140,8 @@
 //! [`reporters::JSONL_SCHEMA_VERSION`] and [`modes::BASELINE_SCHEMA_VERSION`]. Rendering always
 //! goes through [`reporters::ReportContext`] and the [`reporters::render_json`],
 //! [`reporters::render_jsonl`], [`reporters::render_html`], [`reporters::render_sarif`] and
-//! [`reporters::write_terminal`] wrappers, which are the only supported rendering entry points.
+//! [`reporters::write_terminal`] wrappers. Use [`reporters::render_sarif_outcome`] when
+//! rendering from an analysis outcome that can carry incomplete results.
 
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]

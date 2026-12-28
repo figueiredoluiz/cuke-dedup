@@ -244,25 +244,27 @@ test("action exposes threshold metrics and requested report paths", async () => 
   const output = join(directory, "reports");
   await mkdir(output);
   const json = join(output, "cuke-dedup.json");
-  await writeFile(json, JSON.stringify({
-    schemaVersion: "3",
-    summary: {
-      duplication: {
-        percentage: 12.5,
-        duplicatedDefinitions: 2,
-        totalDefinitions: 16,
+  for (const schemaVersion of ["3", "4"]) {
+    await writeFile(json, JSON.stringify({
+      schemaVersion,
+      summary: {
+        duplication: {
+          percentage: 12.5,
+          duplicatedDefinitions: 2,
+          totalDefinitions: 16,
+        },
       },
-    },
-  }));
-  assert.deepEqual(reportOutputs(json, output, ["html", "sarif"], 1), {
-    "exit-code": "1",
-    "duplicate-rate": "12.5",
-    "duplicate-definitions": "2",
-    "total-definitions": "16",
-    "json-report": json,
-    "html-report": join(output, "cuke-dedup.html"),
-    "sarif-report": join(output, "cuke-dedup.sarif"),
-  });
+    }));
+    assert.deepEqual(reportOutputs(json, output, ["html", "sarif"], 1), {
+      "exit-code": "1",
+      "duplicate-rate": "12.5",
+      "duplicate-definitions": "2",
+      "total-definitions": "16",
+      "json-report": json,
+      "html-report": join(output, "cuke-dedup.html"),
+      "sarif-report": join(output, "cuke-dedup.sarif"),
+    });
+  }
 });
 
 /** Verify failed analysis never consumes even a well-formed pre-existing report. */
@@ -292,7 +294,7 @@ test("action rejects invalid report metrics", async (t) => {
   const json = join(directory, "cuke-dedup.json");
   const valid = { percentage: 25, duplicatedDefinitions: 1, totalDefinitions: 4 };
   const reports = [null, {}, { schemaVersion: "3" },
-    ...[undefined, 3, "2", "99"].map((schemaVersion) => ({
+    ...[undefined, 3, 4, "2", "99"].map((schemaVersion) => ({
       schemaVersion, summary: { duplication: valid },
     })),
     ...Object.keys(valid).flatMap((key) => [undefined, null, true, "1", {}, [], -1, 1e309].map((value) => ({
