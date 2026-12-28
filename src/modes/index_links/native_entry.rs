@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
 /// Narrows candidates only. Native file identity must still prove an alternate spelling.
-pub(super) fn fold(path: &Path) -> PathBuf {
+pub(in crate::modes) fn fold(path: &Path) -> PathBuf {
     use caseless::Caseless;
     path.iter()
         .map(|part| match part.to_str() {
