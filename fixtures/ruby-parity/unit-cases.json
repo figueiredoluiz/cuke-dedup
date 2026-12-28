@@ -3480,6 +3480,13 @@
     "src/modes/index_links/tests/listing.rs": {
       "tests": [
         {
+          "name": "reference_snapshots_preserve_platform_link_materialization",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Private history preserves Unix links and exact indexed Windows placeholders, keeps regular equal-content sources independent, and leaves the source index and configuration unchanged.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "index_listing_stops_at_record_count",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",

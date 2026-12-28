@@ -4,6 +4,43 @@ use std::io::{BufReader, Cursor};
 const LIMIT: &str = "Git index listing exceeds its record or byte limit";
 const RECORD: &[u8] = b"metadata\tname\t\xff\0";
 
+/// Private historical links preserve Unix links and explicitly materialize Windows placeholders.
+#[test]
+fn reference_snapshots_preserve_platform_link_materialization() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = crate::config::canonical_platform_path(directory.path()).unwrap();
+    std::fs::write(root.join("steps.ts"), "target.data").unwrap();
+    std::fs::write(root.join("control.ts"), "target.data").unwrap();
+    let (source, _) = crate::modes::indexed_link(&root, "steps.ts");
+    let output = crate::modes::git_view::checkout_metadata_git(
+        source.executable.as_os_str(),
+        &root,
+        source.scratch.path(),
+    )
+    .args(["commit", "-qm", "historical link"])
+    .output()
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let index = std::fs::read(root.join(".git/index")).unwrap();
+    let config = std::fs::read(root.join(".git/config")).unwrap();
+    let (history, scoped) = crate::modes::baseline_snapshot(&root, "HEAD").unwrap();
+    let alias = scoped.join("steps.ts");
+    assert_eq!(alias.symlink_metadata().unwrap().is_file(), cfg!(windows));
+    #[cfg(windows)]
+    assert_eq!(std::fs::read(&alias).unwrap(), b"target.data");
+    #[cfg(not(windows))]
+    assert_eq!(
+        std::fs::read_link(&alias).unwrap(),
+        std::path::Path::new("target.data")
+    );
+    let links = super::super::IndexLinks::new(&history).unwrap();
+    assert_eq!(links.matches(&alias).unwrap(), cfg!(windows));
+    assert!(!links.matches(&scoped.join("control.ts")).unwrap());
+    links.finish().unwrap();
+    assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(std::fs::read(root.join(".git/config")).unwrap(), config);
+}
+
 /// Examines a listing through the same framed-record visitor used for both Git passes.
 fn listing(input: &[u8], records: usize, listing_bytes: u64, record_bytes: u64) -> Listing {
     let mut reader = BufReader::with_capacity(64, Cursor::new(input));

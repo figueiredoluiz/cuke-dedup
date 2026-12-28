@@ -203,6 +203,10 @@ fn clone_baseline(mut source: Command, repository: &Path, checkout: &Path) -> Re
             "--shared".as_ref(),
             "--no-checkout".as_ref(),
             "--template=".as_ref(),
+            #[cfg(windows)]
+            "--config".as_ref(),
+            #[cfg(windows)]
+            "core.symlinks=false".as_ref(),
             "--".as_ref(),
             repository.as_os_str(),
             checkout.as_os_str(),
