@@ -30,6 +30,7 @@ pub(super) struct Proof {
     pub comparison_rejections: BTreeSet<usize>,
     pub executed: BTreeSet<usize>,
     pub load_mixins: BTreeSet<usize>,
+    pub load_superclasses: BTreeSet<usize>,
     pub mixin_local_declarations: BTreeSet<usize>,
     mixin_snapshot: Option<MixinSnapshot>,
 }
@@ -241,7 +242,7 @@ impl Providers {
                 ),
             )
         };
-        let mut has_mixins = false;
+        let mut has_load_helpers = false;
         for (unit, input) in units.iter().enumerate() {
             graph
                 .unit_ids
@@ -253,7 +254,9 @@ impl Providers {
                 .or_insert(unit);
             for node in descendants(input.tree.root_node()) {
                 graph.custom_allocation |= allocation_override(node, &input.source);
-                has_mixins |= !has_mixins && mixins::candidate_mixin_call(node, &input.source);
+                has_load_helpers |= !has_load_helpers
+                    && (mixins::candidate_mixin_call(node, &input.source)
+                        || super::load_phase::struct_candidate(node, &input.source).is_some());
                 if matches!(node.kind(), "method" | "singleton_method")
                     && node
                         .child_by_field_name("name")
@@ -527,7 +530,7 @@ impl Providers {
         if graph.budget_exhausted() {
             return without_registration_proof(Self(BTreeMap::new(), Some("work"), None));
         }
-        let mixins = has_mixins.then(|| graph.load_mixins(roots)).flatten();
+        let mixins = has_load_helpers.then(|| graph.load_mixins(roots)).flatten();
         result.1 = if graph.mixin_request_budget_exceeded.get() {
             Some("mixin request metadata byte")
         } else if graph.mixin_metadata.get().fits(0) {
@@ -537,14 +540,21 @@ impl Providers {
         };
         if let Some(mixins::MixinProof {
             sites,
+            superclasses,
             mut local_declarations,
             loads,
             paths,
         }) = mixins
         {
-            for (unit, ((input, calls), path)) in units.iter().zip(sites).zip(paths).enumerate() {
+            for (unit, ((input, calls), (path, superclasses))) in units
+                .iter()
+                .zip(sites)
+                .zip(paths.into_iter().zip(superclasses))
+                .enumerate()
+            {
                 let proof = result.0.entry(input.file.path.clone()).or_default();
                 proof.load_mixins = calls;
+                proof.load_superclasses = superclasses;
                 proof.mixin_local_declarations =
                     local_declarations.remove(&unit).unwrap_or_default();
                 proof.mixin_snapshot = Some(MixinSnapshot {
@@ -571,12 +581,12 @@ impl Providers {
         self.1
     }
 
-    /// Whether any admitted mixin requires the full set of prepared source snapshots.
+    /// Whether any admitted mixin or superclass requires every prepared source snapshot.
     pub fn mixins_require_matching_sources(&self) -> bool {
         self.2.is_some()
     }
 
-    /// Rechecks the analyzed files and eager load targets before finalizing mixin registrations.
+    /// Rechecks files and eager load targets before finalizing load-helper registration proofs.
     pub(super) fn mixin_snapshot_current(&self, roots: Option<&InputRoots<'_>>) -> bool {
         self.2.as_ref().is_none_or(|loads| {
             let sources_match = self.0.iter().all(|(file, proof)| {

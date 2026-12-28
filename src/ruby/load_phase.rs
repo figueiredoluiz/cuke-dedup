@@ -17,6 +17,9 @@ use super::{
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
+mod structs;
+pub(super) use structs::{candidate as struct_candidate, receiver as struct_receiver};
+
 /// Maximum number of nested declarations checked by the closed-load proof.
 const MAX_DECLARATION_DEPTH: usize = 64;
 
@@ -229,8 +232,14 @@ pub(super) fn scenario_hook(name: &str) -> bool {
 
 /// Whether every load-phase statement of `program` is an allowed shape. A file with syntax errors
 /// is never closed.
-pub(super) fn closed(program: Node<'_>, source: &str, mixins: Option<&BTreeSet<usize>>) -> bool {
-    syntax_error(program, source).is_none() && closed_statements(program, source, mixins)
+pub(super) fn closed(
+    program: Node<'_>,
+    source: &str,
+    mixins: Option<&BTreeSet<usize>>,
+    superclasses: Option<&BTreeSet<usize>>,
+) -> bool {
+    syntax_error(program, source).is_none()
+        && closed_statements(program, source, mixins, superclasses)
 }
 
 /// Checks the load statements of an already syntax-validated source snapshot.
@@ -238,8 +247,9 @@ pub(super) fn closed_statements(
     program: Node<'_>,
     source: &str,
     mixins: Option<&BTreeSet<usize>>,
+    superclasses: Option<&BTreeSet<usize>>,
 ) -> bool {
-    statements_allowed(program, source, 0, mixins)
+    statements_allowed(program, source, 0, mixins, superclasses)
 }
 
 /// Verifies eager DSL calls while preparing mixin evidence for an exact source snapshot.
@@ -618,6 +628,7 @@ fn statements_allowed(
     source: &str,
     depth: usize,
     mixins: Option<&BTreeSet<usize>>,
+    superclasses: Option<&BTreeSet<usize>>,
 ) -> bool {
     let mut cursor = scope.walk();
     let statements: Vec<_> = scope.named_children(&mut cursor).collect();
@@ -625,7 +636,9 @@ fn statements_allowed(
         .into_iter()
         .all(|statement| match statement.kind() {
             "comment" => true,
-            "class" | "module" => declaration_allowed(statement, source, depth, mixins),
+            "class" | "module" => {
+                declaration_allowed(statement, source, depth, mixins, superclasses)
+            }
             "method" => depth > 0,
             "call" => {
                 if depth > 0 {
@@ -638,23 +651,25 @@ fn statements_allowed(
         })
 }
 
-/// `class C` / `module C` without a superclass, not reopening a core constant or a protected
+/// A class/module without inheritance or with a proven inert constructor, not reopening a protected
 /// namespace, whose body holds only comments, instance methods, proven mixins and allowed declarations.
 fn declaration_allowed(
     declaration: Node<'_>,
     source: &str,
     depth: usize,
     mixins: Option<&BTreeSet<usize>>,
+    superclasses: Option<&BTreeSet<usize>>,
 ) -> bool {
     let fresh = depth < MAX_DECLARATION_DEPTH
-        && declaration.child_by_field_name("superclass").is_none()
+        && (declaration.child_by_field_name("superclass").is_none()
+            || superclasses.is_some_and(|sites| sites.contains(&declaration.start_byte())))
         && declaration
             .child_by_field_name("name")
             .is_some_and(|name| fresh_path(text(name, source), depth > 0));
     fresh
         && declaration
             .child_by_field_name("body")
-            .is_none_or(|body| statements_allowed(body, source, depth + 1, mixins))
+            .is_none_or(|body| statements_allowed(body, source, depth + 1, mixins, superclasses))
 }
 
 /// A constant path whose segments are plain constants and that cannot name a Ruby core constant or

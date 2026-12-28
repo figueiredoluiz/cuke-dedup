@@ -727,6 +727,10 @@ fn ambiguous_constructor_injection_withdraws_authority() {
     let class = "class BoundChecks\n def initialize(check); @check = check; end\n def primary(state); @check.call(state).to_be_visible; end\n def secondary(state); @check.call(state).to_be_visible; end\nend";
     for (from, to) in [
         ("class BoundChecks", "class BoundChecks < Parent"),
+        (
+            "class BoundChecks",
+            "class BoundChecks < Struct.new(:unused)",
+        ),
         ("def initialize(check)", "def initialize(check, extra)"),
         ("def initialize(check)", "def initialize(*check)"),
         ("@check = check", "@check = check; work()"),

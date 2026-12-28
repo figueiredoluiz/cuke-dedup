@@ -108,3 +108,70 @@ fn mixin_proofs_require_an_eager_site() {
         assert!(!graph.budget_exhausted());
     }
 }
+
+/// Constructor proof exhaustion is sticky and cannot publish a partial set of safe classes.
+#[test]
+fn ruby_struct_helpers_refuse_exhausted_proof_work() {
+    let units = [test_unit(
+        "class Shape < Struct.new(:name); end\nclass Other < ::Struct.new(:age); end\n",
+    )];
+    let prepared = || {
+        let mut graph = Graph::new(&units, &[]);
+        for declaration in semantic_children(units[0].tree.root_node()) {
+            let name = text(
+                declaration.child_by_field_name("name").unwrap(),
+                &units[0].source,
+            );
+            graph.namespaces.insert(name.to_owned(), 1);
+            graph
+                .classes
+                .insert(name.to_owned(), vec![(0, declaration)]);
+        }
+        graph
+    };
+    let full = prepared();
+    assert_eq!(full.load_mixins(None).unwrap().superclasses[0].len(), 2);
+    let work = full.budget.get().spent().1;
+    for (limit, prior) in (0..=work).map(|limit| (limit, false)).chain([(work, true)]) {
+        let expected = limit == work && !prior;
+        let graph = prepared();
+        graph.set_proof_limit(limit);
+        assert_eq!(
+            graph.charge_proof_work(if prior { limit + 1 } else { 0 }),
+            prior
+        );
+        let proof = graph.load_mixins(None);
+        assert_eq!(graph.budget_exhausted(), !expected, "{limit}, {prior}");
+        assert_eq!(
+            proof.as_ref().map(|proof| proof.superclasses[0].len()),
+            expected.then_some(2),
+            "{limit}, {prior}"
+        );
+    }
+    let refused = prepared();
+    refused.mixin_metadata.set(WorkBudget::new(0));
+    assert!(refused.load_mixins(None).is_none());
+    assert!(!refused.mixin_metadata.get().fits(0));
+}
+
+/// Literal syntax alone cannot prove an unmodified builtin or a uniquely declared subclass.
+#[test]
+fn ruby_struct_helpers_require_unambiguous_constructor_bindings() {
+    for (binding, expected) in [
+        (None, true),
+        (Some("Struct"), false),
+        (Some("Other::Shape"), false),
+    ] {
+        let units = [test_unit("class Shape < Struct.new(:name); end")];
+        let mut graph = Graph::new(&units, &[]);
+        let class = units[0].tree.root_node().named_child(0).unwrap();
+        graph.classes.insert("Shape".to_owned(), vec![(0, class)]);
+        graph.namespaces.insert("Shape".to_owned(), 1);
+        if let Some(binding) = binding {
+            graph.namespaces.insert(binding.to_owned(), 1);
+        }
+        let proof = graph.struct_superclasses().unwrap();
+        assert_eq!(proof[0].contains(&class.start_byte()), expected);
+        assert!(!graph.budget_exhausted());
+    }
+}
