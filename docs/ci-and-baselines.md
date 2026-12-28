@@ -18,7 +18,7 @@ steps:
       fetch-depth: 0
       persist-credentials: false
 
-  - uses: figueiredoluiz/cuke-dedup@421ccadd8ffe90e9da93befdc2941ed2ed2a798e # v0.19.0
+  - uses: figueiredoluiz/cuke-dedup@ff169dace013aa656b534b7f1de86a80eec229be # v0.21.0
     id: cuke-dedup
     with:
       path: .
