@@ -164,25 +164,71 @@ fn feature_symlinks_check_live_bytes_in_each_index_layout() {
     }
 }
 
-/// Only real Ruby sources may supply definitions through suite promotion or dependency loading.
+/// Only required loads of skipped links affect completeness; selection alone does not.
 #[test]
 fn feature_symlinks_verify_promoted_ruby_sources() {
-    for (name, load) in [
-        ("project/features/extra.rb", ""),
-        ("project/lib/extra.rb", "require_relative '../lib/extra'\n"),
-        ("provider/extra.rb", "require 'extra'\n"),
-    ] {
-        assert_promoted_ruby_source(name, load);
+    for native in [false, true] {
+        for (name, load) in [
+            ("project/features/extra.rb", ""),
+            ("project/lib/extra.rb", "require_relative '../lib/extra'\n"),
+            ("provider/extra.rb", "require 'extra'\n"),
+        ] {
+            for selection in ["promoted", "explicit", "ignored", "unselected"] {
+                if load.is_empty() || matches!(selection, "promoted" | "explicit") {
+                    assert_promoted_ruby_source(name, load, native, selection);
+                }
+            }
+        }
     }
 }
 
-/// Builds a source through conventional promotion or an explicit dependency load.
-fn assert_promoted_ruby_source(name: &str, load: &str) {
-    let dir = tempfile::tempdir().unwrap();
+/// Builds native and indexed sources through promotion, selection or a required dependency.
+fn assert_promoted_ruby_source(name: &str, load: &str, native: bool, selection: &str) {
+    let dir = if native {
+        let Some(dir) = fixture() else { return };
+        dir
+    } else {
+        tempfile::tempdir().unwrap()
+    };
     let root = dir.path();
     let project = root.join("project");
     write(&project, "features/login.feature", READY_FEATURE);
     write(root, name, "Given('ready') { extra }\n");
+    let args = promoted_source_args(&project, name, selection);
+    if native {
+        write(root, "shared-source.txt", "Given('ready') { extra }\n");
+        std::fs::remove_file(root.join(name)).unwrap();
+        symlink(root.join("shared-source.txt"), root.join(name)).unwrap();
+    }
+    init_repository(root);
+    if !native {
+        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+        stage_link(root, name);
+    }
+    write(
+        &project,
+        "features/steps.rb",
+        &format!("{load}Given('ready') {{ work }}\n"),
+    );
+    for replacement in [false, true] {
+        assert_promoted_source_replacement(
+            root,
+            &project,
+            name,
+            load,
+            &args,
+            replacement,
+            !matches!(selection, "ignored" | "unselected"),
+        );
+    }
+}
+
+/// Keeps explicit, ignored and dependency-only sources distinct from default promotion.
+fn promoted_source_args(
+    project: &std::path::Path,
+    name: &str,
+    selection: &str,
+) -> Vec<&'static str> {
     let mut args = vec![
         "--changed-since",
         "HEAD",
@@ -190,28 +236,25 @@ fn assert_promoted_ruby_source(name: &str, load: &str) {
         "jsonl",
         "--fail-on-incomplete",
     ];
+    match selection {
+        "explicit" => args.extend(["--definitions", "features/**/*.rb"]),
+        "unselected" => args.extend(["--definitions", "features/steps.rb"]),
+        "ignored" => write(project, ".ignore", "extra.rb\n"),
+        "promoted" => {}
+        _ => panic!("unsupported fixture selection: {selection}"),
+    }
     if name.starts_with("provider/") {
         write(
-            &project,
+            project,
             ".cuke-dedup.json",
             r#"{"ruby":{"loadPaths":["../provider"]}}"#,
         );
         args.extend(["--config", ".cuke-dedup.json"]);
     }
-    init_repository(root);
-    fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
-    stage_link(root, name);
-    write(
-        &project,
-        "features/steps.rb",
-        &format!("{load}Given('ready') {{ work }}\n"),
-    );
-    for replacement in [false, true] {
-        assert_promoted_source_replacement(root, &project, name, load, &args, replacement);
-    }
+    args
 }
 
-/// A materialized source restores definitions while a placeholder keeps its prior gap.
+/// A materialized eligible source restores definitions while a required omitted load stays incomplete.
 fn assert_promoted_source_replacement(
     root: &std::path::Path,
     project: &std::path::Path,
@@ -219,23 +262,28 @@ fn assert_promoted_source_replacement(
     load: &str,
     args: &[&str],
     replacement: bool,
+    selected: bool,
 ) {
     if replacement {
+        if root.join(name).is_symlink() {
+            std::fs::remove_file(root.join(name)).unwrap();
+        }
         write(root, name, "Given('ready') { other }\n");
     }
     let output = run_on(project, args);
     let gap = !replacement && !load.is_empty();
-    let stderr = checked_stderr(&output, if gap { 2 } else { i32::from(replacement) });
+    let finding = replacement && selected;
+    let stderr = checked_stderr(&output, if gap { 2 } else { i32::from(finding) });
     let report = summary(&output.stdout);
     assert_eq!(report["corpus"]["incomplete"], gap, "{name}: {stderr}");
     assert_eq!(
         report["summary"]["definitionsAnalyzed"],
-        if replacement { 2 } else { 1 },
+        if finding { 2 } else { 1 },
         "{name}: {stderr}"
     );
     assert_eq!(
         report["summary"]["byRule"]["duplicate-matcher"] == 1,
-        replacement,
+        finding,
         "{name}: {stderr}"
     );
 }

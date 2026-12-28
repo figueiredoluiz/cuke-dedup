@@ -8,8 +8,8 @@ use super::assertions::{
     ScopeParents,
 };
 use super::ast::{
-    import_has_runtime_bindings, import_statement_module, is_const_declaration,
-    push_named_children_reverse,
+    import_has_runtime_bindings, import_has_runtime_module_reference, import_requires_loader,
+    import_statement_module, is_const_declaration, push_named_children_reverse,
 };
 use super::frameworks::{
     callback_model, export, is_supported_module, may_name_registration,
@@ -17,6 +17,8 @@ use super::frameworks::{
     RegistrationExports,
 };
 use super::module_resolver::{require_specifier, RegistrationResolver, ResolutionResourceLimit};
+
+mod effects;
 use super::node_text;
 use super::registrations::{
     for_each_import_binding, registration_arguments, registration_callee,
@@ -145,6 +147,7 @@ struct Bindings<'tree, 'source> {
     bindings: BTreeMap<Key, Option<Binding<'tree>>>,
     writes: BTreeSet<Key>,
     requires: BTreeMap<usize, Value>,
+    effects: effects::ModuleEffects<'tree>,
     registrations: &'source super::registrations::RegistrationNames,
     forwarded_targets: BTreeSet<usize>,
 }
@@ -473,6 +476,9 @@ impl<'tree> Bindings<'tree, '_> {
                 for property in &binding.properties {
                     value = value.property(property).unwrap_or(Value::Unknown);
                 }
+                if !ignore_writes && self.module_binding_invalidated(node, &key, &value) {
+                    value = Value::Unknown;
+                }
                 Some(value)
             }
             Some(RegistrationCallee::Property { object, name }) => Some(
@@ -490,7 +496,14 @@ impl<'tree> Bindings<'tree, '_> {
             None if node.kind() == "call_expression" => self
                 .loader_available(node, ignore_writes)
                 .then(|| self.requires.get(&node.id()).cloned())
-                .flatten(),
+                .flatten()
+                .map(|value| {
+                    if !ignore_writes && self.module_load_invalidated(node) {
+                        Value::Unknown
+                    } else {
+                        value
+                    }
+                }),
             _ => None,
         }
     }
@@ -590,6 +603,54 @@ fn inline_registration_receiver<'tree, 'source>(
     Some((object, module, name.into_owned(), registration_like))
 }
 
+/// A const member copy can enable the walker only through actual callback export metadata.
+fn inline_callback_alias(
+    node: Node<'_>,
+    source: &[u8],
+    scopes: &FileScopes,
+    file: &Path,
+    resolver: &mut RegistrationResolver,
+) -> Result<bool> {
+    if !node.parent().is_some_and(is_const_declaration) {
+        return Ok(false);
+    }
+    let Some(value) = node.child_by_field_name("value") else {
+        return Ok(false);
+    };
+    let Some(RegistrationCallee::Property { object, name }) = registration_callee(value, source)
+    else {
+        return Ok(false);
+    };
+    let Some(module) = require_specifier(object, source, &scopes.loader) else {
+        return Ok(false);
+    };
+    let exports = if is_supported_module(module) {
+        registration_exports_for_module(module)
+    } else {
+        resolver
+            .registration_exports(file, module)?
+            .resolution
+            .map(|value| value.exports)
+            .unwrap_or_default()
+    };
+    Ok(exports.get(name.as_ref()).is_some_and(|export| {
+        supports_commonjs(export.framework)
+            && export.kind != RegistrationExportKind::NonRegistration
+    }))
+}
+
+/// Selects bindingless runtime imports without changing contextual CommonJS call selection.
+fn bare_runtime_import_module<'source>(
+    node: Node<'_>,
+    source: &'source [u8],
+) -> Option<&'source str> {
+    (node.kind() == "import_statement"
+        && import_has_runtime_module_reference(node)
+        && !import_has_runtime_bindings(node))
+    .then(|| import_statement_module(node, source))
+    .flatten()
+}
+
 /// Discovers callback-scoped registrations and incomplete calls after resolving imports, bindings, mutations and escapes.
 pub(super) fn discover<'tree>(
     root: Node<'tree>,
@@ -606,11 +667,22 @@ pub(super) fn discover<'tree>(
     let mut inline = Vec::new();
     let mut direct_inline = Vec::new();
     let mut has_object = false;
+    let mut inline_callbacks = false;
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
+        if let Some(module) =
+            bare_runtime_import_module(node, source).filter(|module| !is_supported_module(module))
+        {
+            let outcome = resolver.registration_exports(file, module)?;
+            result.record_omission(registrations, node, module, outcome.reason);
+        }
         match node.kind() {
             "ambient_declaration" => continue,
             "object" => has_object = true,
+            "variable_declarator" if !callback_framework => {
+                inline_callbacks |=
+                    inline_callback_alias(node, source, file_scopes, file, resolver)?;
+            }
             "call_expression" => {
                 if let Some((receiver, module, name, registration_like)) =
                     inline_registration_receiver(node, source, file_scopes)
@@ -647,6 +719,14 @@ pub(super) fn discover<'tree>(
             direct_inline.iter().filter(|entry| entry.6)
         {
             let outcome = resolver.registration_exports(file, module)?;
+            inline_callbacks |= outcome
+                .resolution
+                .as_ref()
+                .and_then(|value| value.exports.get(name))
+                .is_some_and(|export| {
+                    supports_commonjs(export.framework)
+                        && export.kind != RegistrationExportKind::NonRegistration
+                });
             let proved = outcome.reason.is_some() && outcome.omitted_named.contains(name);
             result.record_omission(registrations, *receiver, module, outcome.reason);
             if proved {
@@ -662,7 +742,7 @@ pub(super) fn discover<'tree>(
         // attribute only names the resolver proves absent, without enabling extraction.
         let mut globally_limited = false;
         for (_, receiver, function, loader, module, name, _) in
-            direct_inline.into_iter().filter(|entry| !entry.6)
+            direct_inline.iter().filter(|entry| !entry.6).cloned()
         {
             if globally_limited {
                 if proved_missing.contains(&(module.to_owned(), name)) {
@@ -691,7 +771,9 @@ pub(super) fn discover<'tree>(
                 result.redundant_inline.insert(loader.id());
             }
         }
-        return Ok(result);
+        if !inline_callbacks {
+            return Ok(result);
+        }
     }
     let inline: BTreeSet<_> = inline.into_iter().map(|(call, _)| call.id()).collect();
     let mut bindings = Bindings {
@@ -703,6 +785,7 @@ pub(super) fn discover<'tree>(
         bindings: BTreeMap::new(),
         writes: BTreeSet::new(),
         requires: BTreeMap::new(),
+        effects: effects::ModuleEffects::default(),
         registrations,
         forwarded_targets: BTreeSet::new(),
     };
@@ -721,24 +804,41 @@ pub(super) fn discover<'tree>(
     let mut omitted_named_by_module: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for node in nodes.iter().copied() {
         match node.kind() {
-            "import_statement" if import_has_runtime_bindings(node) => {
-                let requires_loader = node
-                    .named_children(&mut node.walk())
-                    .any(|child| child.kind() == "import_require_clause");
+            "import_statement" if import_has_runtime_module_reference(node) => {
+                let requires_loader = import_requires_loader(node);
+                if requires_loader && !file_scopes.loader.available(node) {
+                    continue;
+                }
                 let Some(module) = import_statement_module(node, source) else {
                     continue;
                 };
-                let exports = if is_supported_module(module) {
-                    registration_exports_for_module(module)
+                let (mut exports, identity) = if is_supported_module(module) {
+                    (
+                        registration_exports_for_module(module),
+                        if requires_loader {
+                            effects::ModuleObject::package(module)
+                        } else {
+                            effects::ModuleObject::package_namespace(module)
+                        },
+                    )
                 } else {
-                    resolver
-                        .registration_exports(file, module)?
-                        .resolution
-                        .map(|value| value.exports)
-                        .unwrap_or_default()
+                    let outcome = resolver.registration_exports(file, module)?;
+                    bindings.apply_module_effects(node, &outcome.effects);
+                    let object = effects::ModuleObject::resolved(&outcome);
+                    (
+                        outcome
+                            .resolution
+                            .map(|value| value.exports)
+                            .unwrap_or_default(),
+                        object,
+                    )
                 };
+                if requires_loader {
+                    exports.retain(|_, export| supports_commonjs(export.framework));
+                }
+                bindings.record_module_load(node, identity.clone());
                 for_each_import_binding(node, source, |binding| {
-                    let (name, value) = match binding {
+                    let (name, value, object) = match binding {
                         ImportBinding::Named { exported, local } => (
                             local,
                             exports
@@ -746,6 +846,7 @@ pub(super) fn discover<'tree>(
                                 .cloned()
                                 .filter(|export| uses_callbacks(export.framework))
                                 .map(Value::Export),
+                            None,
                         ),
                         ImportBinding::Namespace(name) => (
                             name,
@@ -753,15 +854,21 @@ pub(super) fn discover<'tree>(
                                 .values()
                                 .any(|export| uses_callbacks(export.framework))
                                 .then(|| Value::Namespace(exports.clone())),
+                            Some(identity.clone()),
                         ),
-                        ImportBinding::Default(name) => (name, None),
+                        ImportBinding::Default(name) => {
+                            (name, None, Some(identity.clone().possible_default_value()))
+                        }
                     };
-                    let value = value.filter(|_| {
-                        !requires_loader
-                            || exports
-                                .values()
-                                .any(|export| supports_commonjs(export.framework))
-                    });
+                    if let Some(object) = object {
+                        bindings.record_module_import(node, (root.id(), name.to_owned()), object);
+                    } else if matches!(value, Some(Value::Export(_))) {
+                        bindings.record_named_import(
+                            node,
+                            (root.id(), name.to_owned()),
+                            identity.clone(),
+                        );
+                    }
                     bindings
                         .bindings
                         .entry((root.id(), name.to_owned()))
@@ -781,17 +888,24 @@ pub(super) fn discover<'tree>(
             }
             "call_expression" => {
                 if let Some(module) = require_specifier(node, source, &file_scopes.loader) {
-                    let exports = if is_supported_module(module) {
+                    let mut exports = if is_supported_module(module) {
+                        bindings.record_module_load(node, effects::ModuleObject::package(module));
                         registration_exports_for_module(module)
                     } else {
                         let outcome = resolver.registration_exports(file, module)?;
+                        bindings.apply_module_effects(node, &outcome.effects);
+                        bindings
+                            .record_module_load(node, effects::ModuleObject::resolved(&outcome));
                         if outcome.reason.is_some() {
                             omitted_named_by_module
                                 .entry(module.to_owned())
                                 .or_default()
                                 .extend(outcome.omitted_named);
                         }
-                        if outcome.omitted_link || inline.contains(&node.id()) {
+                        if outcome.omitted_link
+                            || outcome.resource_limit.is_some()
+                            || inline.contains(&node.id())
+                        {
                             result.record_omission(registrations, node, module, outcome.reason);
                         }
                         outcome
@@ -799,10 +913,8 @@ pub(super) fn discover<'tree>(
                             .map(|value| value.exports)
                             .unwrap_or_default()
                     };
-                    if exports
-                        .values()
-                        .any(|export| supports_commonjs(export.framework))
-                    {
+                    exports.retain(|_, export| supports_commonjs(export.framework));
+                    if !exports.is_empty() {
                         bindings
                             .requires
                             .insert(node.id(), Value::Namespace(exports));
@@ -857,6 +969,11 @@ pub(super) fn discover<'tree>(
             _ => {}
         }
     }
+    inline_callbacks |= direct_inline.iter().any(|(_, receiver, _, _, _, name, _)| {
+        matches!(bindings.requires.get(&receiver.id()), Some(Value::Namespace(exports))
+            if exports.get(name).is_some_and(|export| export.kind != RegistrationExportKind::NonRegistration))
+    });
+    bindings.collect_rebindings(&nodes);
     for node in nodes.iter().copied() {
         let target = match node.kind() {
             "assignment_expression" | "augmented_assignment_expression" => {
@@ -882,6 +999,8 @@ pub(super) fn discover<'tree>(
             _ => None,
         };
         if let Some(target) = target {
+            bindings.invalidate_module_store(node);
+            bindings.invalidate_module_write(target);
             bindings.invalidate(target);
         }
     }
@@ -909,6 +1028,7 @@ pub(super) fn discover<'tree>(
             _ => Vec::new(),
         };
         while let Some(value) = values.pop() {
+            bindings.invalidate_module_escape(value, node);
             if bindings.local_reference(value) {
                 escaped.push(value);
             } else if matches!(value.kind(), "export_clause" | "export_specifier") {
@@ -960,6 +1080,7 @@ pub(super) fn discover<'tree>(
     for argument in escaped {
         bindings.invalidate(argument);
     }
+    bindings.close_module_escapes(&nodes);
     for call in nodes
         .into_iter()
         .filter(|node| node.kind() == "call_expression")
@@ -970,10 +1091,10 @@ pub(super) fn discover<'tree>(
         if bindings.inert_call(function) {
             result.inert.insert(function.start_byte());
         }
-        if !callback_framework {
+        let value = bindings.value(function, 0, false);
+        if !callback_framework && (!inline_callbacks || matches!(value, Some(Value::Fallback(_)))) {
             continue;
         }
-        let value = bindings.value(function, 0, false);
         let non_registration = value.as_ref().is_some_and(Value::is_non_registration);
         let fallback = matches!(&value, Some(Value::Fallback(_)));
         match value {

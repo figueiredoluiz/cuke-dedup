@@ -12,6 +12,8 @@ The corpus is marked incomplete when, for example:
 - A converted Gherkin Markdown file parses but yields no concrete steps.
 - Candidate analysis reaches a configured or hard work limit.
 
+Discovery skips native definition symlinks and recognized Git link placeholders. Selection alone, including conventional Ruby source promotion, does not mark the corpus incomplete. An import or load that requires a skipped source does; independent supported definitions remain available. Ignored and unselected links do not create an omission by themselves. Replacing a skipped link with an eligible regular source makes that source available for analysis.
+
 Calls to proven empty local object methods are excluded from registration uncertainty, including immutable aliases. Unknown or effectful methods, mutations, escaped objects, dynamic properties and prototype/coercion hooks remain conservative; a matching method name alone never establishes Cucumber provenance.
 
 Machine reports expose `corpus.incomplete` and `analysis.truncated`; SARIF marks the invocation

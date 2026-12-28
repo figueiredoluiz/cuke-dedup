@@ -23,6 +23,26 @@ fn relative_specifiers_are_distinguished_from_packages_and_aliases() {
     }
 }
 
+/// Empty imports may execute a dependency without bindings; explicitly type-only clauses do not.
+#[test]
+fn empty_runtime_imports_remain_required_but_type_only_imports_are_erased() {
+    for (source, runtime) in [
+        ("import './side';", true),
+        ("import {} from './side';", true),
+        ("import { /* no bindings */ } from './side';", true),
+        ("import type {} from './side';", false),
+        ("import {type Name} from './side';", false),
+        ("import {type Name, value} from './side';", true),
+    ] {
+        let tree = parse_typescript(source);
+        assert_eq!(
+            import_has_runtime_module_reference(tree.root_node().named_child(0).unwrap()),
+            runtime,
+            "{source}"
+        );
+    }
+}
+
 /// Verify AST tokens distinguish erased declarations, runtime bindings, and plain star exports despite comments.
 #[test]
 fn type_only_and_star_forms_use_ast_tokens_instead_of_source_prefixes() {

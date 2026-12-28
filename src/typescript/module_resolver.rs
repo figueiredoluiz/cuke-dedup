@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tree_sitter::{Node, Parser};
 
+mod commonjs;
 mod export_values;
 use export_values::{ExportScope, ExportValue};
 
@@ -69,13 +70,17 @@ impl DirectExportName {
 
 const MAX_REEXPORT_DEPTH: usize = 16;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Reexport {
     module: String,
     specifiers: Vec<(String, String)>,
     star: bool,
-    /// CommonJS writes may replace this edge; only ESM named exports prove omission.
+    /// Exact omission requires a stable ESM edge or a final proved CommonJS named write.
     omission_stable: bool,
+    excluded_names: BTreeSet<String>,
+    object_forward: bool,
+    effectful: bool,
+    ordered_copy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +99,8 @@ enum ModuleFacts {
         /// A CommonJS export assignment used a form the analyzer does not model, so the resolved
         /// exports may be a subset of what the module registers.
         exports_incomplete: bool,
+        native_namespace: bool,
+        authority_packages: BTreeSet<String>,
     },
 }
 
@@ -102,6 +109,17 @@ enum ModuleFacts {
 enum BindingOrigin {
     Package(String, String),
     Local(PathBuf, String),
+}
+
+/// Export object identity is independent of the callbacks currently visible on it.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum ModuleIdentity {
+    Local(Arc<Path>),
+    Namespace(Arc<Path>),
+    Package(String),
+    PackageNamespace(String),
+    /// A mutation through an unproved object can affect any retained module alias.
+    Unknown,
 }
 
 /// Resolution caches and work. The module limit counts both stored load outcomes.
@@ -169,6 +187,9 @@ impl DepthCutoff {
 
 #[derive(Clone, Debug)]
 struct ResolvedExports {
+    object_identities: Arc<BTreeSet<ModuleIdentity>>,
+    effects: Arc<BTreeSet<ModuleIdentity>>,
+    authority_sources: Arc<BTreeSet<ModuleIdentity>>,
     exports: Option<RegistrationExports>,
     /// Original bindings of modeled registrations; equal metadata alone is not identity.
     explicit_bindings: BTreeMap<String, BindingOrigin>,
@@ -194,6 +215,9 @@ impl ResolvedExports {
     fn empty() -> Self {
         Self {
             exports: None,
+            object_identities: Arc::default(),
+            effects: Arc::default(),
+            authority_sources: Arc::default(),
             explicit_bindings: BTreeMap::new(),
             runtime_names: BTreeSet::new(),
             ambiguous_star_names: BTreeSet::new(),
@@ -251,6 +275,9 @@ pub(super) struct RegistrationResolution {
 /// rather than aborting the run.
 #[derive(Debug, Default)]
 pub(super) struct RegistrationOutcome {
+    pub(super) object_identities: Arc<BTreeSet<ModuleIdentity>>,
+    pub(super) effects: Arc<BTreeSet<ModuleIdentity>>,
+    pub(super) authority_sources: Arc<BTreeSet<ModuleIdentity>>,
     pub(super) resolution: Option<RegistrationResolution>,
     pub(super) reason: Option<String>,
     pub(super) runtime_names: BTreeSet<String>,
@@ -301,6 +328,9 @@ impl RegistrationResolver {
                 resolve_path_exports(&path, &boundary, &mut self.project, &mut self.state, 0)?;
             let reason = resolved.reason();
             Ok(RegistrationOutcome {
+                object_identities: resolved.object_identities,
+                effects: resolved.effects,
+                authority_sources: resolved.authority_sources,
                 resolution: resolved.exports.map(|exports| RegistrationResolution {
                     module_path: Some(path),
                     exports,
@@ -318,11 +348,12 @@ impl RegistrationResolver {
         match outcome {
             // A module the filesystem refused to hand over is an operational failure, exactly as
             // it is for a definition source: the analyzer could not read input it was told to
-            // read, and silently continuing would understate the corpus. Everything else here
-            // means "this specifier is not statically resolvable" — outside the analysis root, a
-            // malformed or cyclic project config, or a resolution resource limit — which bounds
-            // recall without making any surviving finding wrong, so it degrades to a warning.
+            // read, and silently continuing would understate the corpus. Other refusal keeps a
+            // warning and unknown effects: the unread required module may mutate any framework object.
             Err(error) if !is_io_failure(&error) => Ok(RegistrationOutcome {
+                object_identities: Arc::default(),
+                effects: Arc::new(BTreeSet::from([ModuleIdentity::Unknown])),
+                authority_sources: Arc::default(),
                 resolution: None,
                 reason: Some(format!("{error:#}")),
                 runtime_names: BTreeSet::new(),
@@ -429,13 +460,27 @@ fn resolve_active_exports(
         mut star_omission_uncertain,
         mut framework,
         exports_incomplete: mut unmodeled_commonjs,
+        native_namespace,
+        authority_packages,
     } = module
     else {
         return Ok(ResolvedExports {
+            object_identities: Arc::new(BTreeSet::from([ModuleIdentity::Local(Arc::from(path))])),
             omitted_link: true,
             ..ResolvedExports::empty()
         });
     };
+    let identity = if native_namespace {
+        ModuleIdentity::Namespace(Arc::from(path))
+    } else {
+        ModuleIdentity::Local(Arc::from(path))
+    };
+    let mut object_identities = BTreeSet::from([identity]);
+    let mut authority_sources = authority_packages
+        .into_iter()
+        .map(ModuleIdentity::Package)
+        .collect::<BTreeSet<_>>();
+    let mut effects = BTreeSet::new();
     let mut cacheable = true;
     let mut omitted_link = false;
     let mut omitted_named = BTreeSet::new();
@@ -461,17 +506,23 @@ fn resolve_active_exports(
     star_omission_uncertain |= stable_star_count > 1;
     let mut depth_cutoff = None;
     for reexport in reexports {
+        let export_edge =
+            reexport.star || !reexport.specifiers.is_empty() || reexport.omission_stable;
         let (
-            available,
+            mut available,
             available_framework,
             direct_placeholder,
             child_omissions,
-            child_runtime_names,
+            mut child_runtime_names,
             child_ambiguous_star_names,
             child_missing_targets,
             child_explicit_bindings,
             child_missing_named_targets,
             child_same_language,
+            child_object_identities,
+            child_effects,
+            child_authority_sources,
+            child_copy_uncertain,
         ) = if is_supported_module(&reexport.module) {
             let available = registration_exports_for_module(&reexport.module);
             let runtime_names = available.keys().cloned().collect();
@@ -495,6 +546,14 @@ fn resolve_active_exports(
                 bindings,
                 BTreeMap::new(),
                 true,
+                Arc::new(BTreeSet::from([ModuleIdentity::Package(
+                    reexport.module.clone(),
+                )])),
+                Arc::default(),
+                Arc::new(BTreeSet::from([ModuleIdentity::Package(
+                    reexport.module.clone(),
+                )])),
+                false,
             )
         } else {
             let (child_language, resolved) =
@@ -503,10 +562,17 @@ fn resolve_active_exports(
             star_omission_uncertain |= reexport.star && child_language != ecmascript_language(path);
             let direct_placeholder = resolved.omitted_link && resolved.exports.is_none();
             cacheable &= resolved.cacheable;
-            unmodeled_commonjs |= resolved.unmodeled_commonjs;
-            star_omission_uncertain |=
-                resolved.star_omission_uncertain || resolved.depth_cutoff.is_some();
+            let copy_uncertain = resolved.unmodeled_commonjs
+                || resolved.omitted_link
+                || resolved.depth_cutoff.is_some()
+                || !resolved.missing_star_targets.is_empty()
+                || !resolved.missing_named_targets.is_empty();
             omitted_link |= resolved.omitted_link;
+            if export_edge {
+                unmodeled_commonjs |= resolved.unmodeled_commonjs;
+                star_omission_uncertain |=
+                    resolved.star_omission_uncertain || resolved.depth_cutoff.is_some();
+            }
             if let Some(child) = resolved.depth_cutoff {
                 child.merge(slot, &mut depth_cutoff);
             }
@@ -521,8 +587,26 @@ fn resolve_active_exports(
                 resolved.explicit_bindings,
                 resolved.missing_named_targets,
                 child_language == ecmascript_language(path),
+                resolved.object_identities,
+                resolved.effects,
+                resolved.authority_sources,
+                copy_uncertain,
             )
         };
+        if reexport.object_forward {
+            object_identities.extend(child_object_identities.iter().cloned());
+        }
+        effects.extend(child_effects.iter().cloned());
+        if reexport.effectful {
+            effects.extend(child_object_identities.iter().cloned());
+        }
+        if !export_edge {
+            continue;
+        }
+        authority_sources.extend(child_authority_sources.iter().cloned());
+        authority_sources.extend(child_object_identities.iter().cloned());
+        available.retain(|name, _| !reexport.excluded_names.contains(name));
+        child_runtime_names.retain(|name| !reexport.excluded_names.contains(name));
         framework = merge_framework(framework, available_framework);
         for (imported, exported) in &reexport.specifiers {
             if reexport.omission_stable && child_ambiguous_star_names.contains(imported) {
@@ -563,6 +647,29 @@ fn resolve_active_exports(
                         .cloned(),
                 );
             }
+        }
+        if reexport.ordered_copy && reexport.star {
+            if child_copy_uncertain {
+                // fail-closed: unknown copied keys may replace every previous CommonJS slot.
+                exports.retain(|name, _| explicit_runtime_names.contains(name));
+                omitted_named.retain(|name| explicit_runtime_names.contains(name));
+                explicit_bindings.retain(|name, _| exports.contains_key(name));
+            }
+            missing_star_targets.extend(child_missing_targets);
+            for name in &child_runtime_names {
+                exports.remove(name);
+                explicit_bindings.remove(name);
+                omitted_named.remove(name);
+                missing_named_targets.remove(name);
+            }
+            runtime_names.extend(child_runtime_names);
+            explicit_bindings.extend(
+                child_explicit_bindings
+                    .into_iter()
+                    .filter(|(name, _)| available.contains_key(name)),
+            );
+            exports.extend(available);
+            continue;
         }
         if reexport.star {
             if reexport.omission_stable && child_same_language {
@@ -676,12 +783,20 @@ fn resolve_active_exports(
             runtime_names.remove(name);
         }
     }
+    if !effects.is_empty() {
+        // fail-closed: stale package metadata cannot restore CommonJS authority after a dependency mutation.
+        exports.retain(|name, _| explicit_runtime_names.contains(name));
+        unmodeled_commonjs = true;
+    }
     omitted_named.retain(|name| !exports.contains_key(name));
     explicit_bindings.retain(|name, _| exports.contains_key(name));
     missing_named_targets.retain(|name, targets| {
         !targets.is_empty() && !runtime_names.contains(name) && !exports.contains_key(name)
     });
     Ok(ResolvedExports {
+        object_identities: Arc::new(object_identities),
+        effects: Arc::new(effects),
+        authority_sources: Arc::new(authority_sources),
         exports: Some(exports),
         explicit_bindings,
         runtime_names,
@@ -1216,11 +1331,13 @@ fn collect_module_facts(
         star_omission_uncertain: star_omission_unprovable,
         ..ExportFacts::default()
     };
+    let mut commonjs = commonjs::OrderedExports::new(&scope);
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         if is_erased_export_capability_syntax(node) {
             continue;
         }
+        commonjs.observe(node, source, &scope);
         match node.kind() {
             "variable_declarator" if is_top_level_variable(node) => {
                 collect_create_bdd_bindings(
@@ -1248,6 +1365,7 @@ fn collect_module_facts(
                             specifiers,
                             star,
                             omission_stable: true,
+                            ..Reexport::default()
                         });
                     }
                 } else {
@@ -1258,22 +1376,28 @@ fn collect_module_facts(
                     );
                 }
             }
-            "assignment_expression" => {
-                collect_commonjs_export_assignment(node, source, &scope, &mut facts);
-            }
-            "augmented_assignment_expression" => {
-                collect_augmented_commonjs_export_assignment(node, source, &mut facts);
-            }
-            "call_expression" => {
-                mark_export_object_exposure(node, source, &mut facts);
-                collect_object_assign_exports(node, source, &scope, &mut facts);
-            }
-            "new_expression" => mark_export_object_exposure(node, source, &mut facts),
             _ => {}
         }
         push_named_children_reverse(node, &mut stack);
     }
 
+    let authority_packages = scope
+        .module_dependencies()
+        .iter()
+        .chain(imported_bindings.values().map(|(module, _)| module))
+        .filter(|module| is_supported_module(module))
+        .cloned()
+        .collect();
+    let native_namespace = facts.reexports.iter().any(|edge| edge.omission_stable)
+        || !facts.explicit_runtime_names.is_empty();
+    let native_namespace = native_namespace && !commonjs.mutable_record();
+    let commonjs_runtime_names = commonjs.finish(&mut facts, &scope);
+    facts
+        .reexports
+        .extend(scope.module_dependencies().iter().map(|module| Reexport {
+            module: module.clone(),
+            ..Reexport::default()
+        }));
     let mut direct_exports = RegistrationExports::new();
     let mut direct_binding_names = BTreeMap::new();
     let ExportFacts {
@@ -1283,8 +1407,9 @@ fn collect_module_facts(
         star_omission_uncertain,
         incomplete: mut exports_incomplete,
     } = facts;
-    let proven_runtime_names =
+    let mut proven_runtime_names =
         collect_proven_runtime_exports(tree.root_node(), source, &explicit_runtime_names);
+    proven_runtime_names.extend(commonjs_runtime_names);
     for DirectExportName {
         local,
         exported,
@@ -1304,6 +1429,7 @@ fn collect_module_facts(
                     specifiers: vec![(imported.clone(), exported)],
                     star: false,
                     omission_stable,
+                    ..Reexport::default()
                 });
             } else if registration.is_none() && scope.rejected_loader_dependencies.contains(&local)
             {
@@ -1325,6 +1451,8 @@ fn collect_module_facts(
         star_omission_uncertain,
         framework,
         exports_incomplete,
+        native_namespace,
+        authority_packages,
     }
 }
 
@@ -1420,34 +1548,46 @@ fn collect_commonjs_export_assignment<'a>(
         // A bracket export names something the analyzer cannot resolve; fail closed.
         (Some(CommonjsExportTarget::Opaque), _) => facts.incomplete = true,
         (Some(CommonjsExportTarget::Named(name)), Some(right)) => {
-            if let Some((module, imported)) = required_member(right, source, &scope.loader) {
-                // `exports.step = require('./a').step`
-                facts.reexports.push(Reexport {
-                    module: module.to_owned(),
-                    specifiers: vec![(imported.to_owned(), name.to_owned())],
-                    star: false,
-                    omission_stable: false,
-                });
-            } else if require_specifier(right, source, &scope.loader).is_some() {
-                // `exports.steps = require('./a')` assigns the whole module object to one name; the
-                // analyzer does not model namespace-member registration, so it may hide steps.
-                facts.incomplete = true;
-            } else if right.kind() == "identifier" {
-                // `exports.Given = Given` re-exports a local binding; resolves against
-                // `local_registrations`, contributing nothing when the local is not a registration.
-                facts.direct_export_names.push(DirectExportName {
-                    local: node_text(right, source).to_owned(),
-                    exported: name.to_owned(),
-                    omission_stable: false,
-                });
-            } else if !matches!(scope.classify(right, source), ExportValue::Inert) {
-                // `exports.Given = makeGiven()`, `= cucumber.Given`, or `= { Given }` can carry a
-                // registration the analyzer cannot resolve, so it fails closed rather than dropping
-                // it silently. An inert value exports nothing and stays quiet.
-                facts.incomplete = true;
-            }
+            collect_commonjs_named_export(name, right, source, scope, facts);
         }
         _ => {}
+    }
+}
+
+/// Records one final named value without granting authority to opaque expressions.
+fn collect_commonjs_named_export<'a>(
+    name: &str,
+    right: Node<'a>,
+    source: &'a [u8],
+    scope: &ExportScope<'a>,
+    facts: &mut ExportFacts,
+) {
+    if let Some((module, imported)) = required_member(right, source, &scope.loader) {
+        // `exports.step = require('./a').step`
+        facts.reexports.push(Reexport {
+            module: module.to_owned(),
+            specifiers: vec![(imported.to_owned(), name.to_owned())],
+            star: false,
+            omission_stable: false,
+            ..Reexport::default()
+        });
+    } else if require_specifier(right, source, &scope.loader).is_some() {
+        // `exports.steps = require('./a')` assigns the whole module object to one name; the
+        // analyzer does not model namespace-member registration, so it may hide steps.
+        facts.incomplete = true;
+    } else if right.kind() == "identifier" {
+        // `exports.Given = Given` re-exports a local binding; resolves against
+        // `local_registrations`, contributing nothing when the local is not a registration.
+        facts.direct_export_names.push(DirectExportName {
+            local: node_text(right, source).to_owned(),
+            exported: name.to_owned(),
+            omission_stable: false,
+        });
+    } else if !matches!(scope.classify(right, source), ExportValue::Inert) {
+        // `exports.Given = makeGiven()`, `= cucumber.Given`, or `= { Given }` can carry a
+        // registration the analyzer cannot resolve, so it fails closed rather than dropping
+        // it silently. An inert value exports nothing and stays quiet.
+        facts.incomplete = true;
     }
 }
 
@@ -1458,7 +1598,11 @@ fn collect_commonjs_object_exports<'a>(
     scope: &ExportScope<'a>,
     facts: &mut ExportFacts,
 ) {
-    let right = match scope.classify(right, source) {
+    let right = match if right.kind() == "object" {
+        ExportValue::Object(right)
+    } else {
+        scope.classify(right, source)
+    } {
         // `module.exports = require('./a')`, directly or through a `const`.
         ExportValue::Module(module) => {
             facts.reexports.push(Reexport {
@@ -1466,6 +1610,9 @@ fn collect_commonjs_object_exports<'a>(
                 specifiers: Vec::new(),
                 star: true,
                 omission_stable: false,
+                object_forward: true,
+
+                ..Reexport::default()
             });
             return;
         }
@@ -1486,6 +1633,7 @@ fn collect_commonjs_object_exports<'a>(
             "comment" => {}
             "shorthand_property_identifier" => {
                 let name = node_text(property, source);
+                commonjs::remove_name(facts, name);
                 facts.direct_export_names.push(DirectExportName {
                     local: name.to_owned(),
                     exported: name.to_owned(),
@@ -1498,6 +1646,7 @@ fn collect_commonjs_object_exports<'a>(
                     .and_then(|key| property_name(key, source));
                 let value = property.child_by_field_name("value");
                 if let (Some(exported), Some(value)) = (exported, value) {
+                    commonjs::remove_name(facts, exported);
                     if value.kind() == "identifier" {
                         facts.direct_export_names.push(DirectExportName {
                             local: node_text(value, source).to_owned(),
@@ -1515,15 +1664,18 @@ fn collect_commonjs_object_exports<'a>(
                 }
             }
             "spread_element" => {
-                if let Some(module) = property
-                    .named_child(0)
-                    .and_then(|argument| require_specifier(argument, source, &scope.loader))
-                {
+                if let Some(module) = property.named_child(0).and_then(|argument| {
+                    match scope.classify(argument, source) {
+                        ExportValue::Module(module) => Some(module),
+                        _ => None, // fail-closed: an unresolved spread cannot supply an export edge.
+                    }
+                }) {
                     facts.reexports.push(Reexport {
                         module: module.to_owned(),
                         specifiers: Vec::new(),
                         star: true,
                         omission_stable: false,
+                        ..Reexport::default()
                     });
                 } else {
                     facts.incomplete = true;
@@ -1694,15 +1846,10 @@ fn collect_object_assign_exports<'a>(
     }
     facts.star_omission_uncertain = true;
     for argument in arguments {
-        if let Some(module) = require_specifier(argument, source, &scope.loader) {
-            facts.reexports.push(Reexport {
-                module: module.to_owned(),
-                specifiers: Vec::new(),
-                star: true,
-                omission_stable: false,
-            });
-        } else if !scope.is_inert(argument, source) {
-            facts.incomplete = true;
+        let previous_edges = facts.reexports.len();
+        collect_commonjs_object_exports(argument, source, scope, facts);
+        for edge in facts.reexports.iter_mut().skip(previous_edges) {
+            edge.object_forward = false;
         }
     }
 }
