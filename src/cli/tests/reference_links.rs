@@ -9,7 +9,7 @@ fn ruby_case_alias_fixture(alias: &str) -> (tempfile::TempDir, Config, modes::Ch
         ("features/steps.rb", "Given('ruby') { work }\n"),
         ("steps.js", "import { Given } from '@cucumber/cucumber';\nGiven('ready', () => first());\nGiven('ready', () => second());\nGiven('orphan', () => work());\n"),
         (alias, "target.data"),
-        ("cucumber.json", r#"{"default":{"paths":["e2e/**/*.feature","FEATURES/alias.feature"]}}"#),
+        ("cucumber.json", r#"{"default":{"paths":["e2e/**/*.feature","FEATURES/aliases/**/*.feature"]}}"#),
     ] {
         let path = directory.path().join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -21,6 +21,10 @@ fn ruby_case_alias_fixture(alias: &str) -> (tempfile::TempDir, Config, modes::Ch
         CliConfigOverrides::default(),
     )
     .unwrap();
+    assert!(config
+        .features
+        .iter()
+        .any(|path| path == "FEATURES/aliases/**/*.feature"));
     let (git, _) = modes::indexed_link(&config.root, alias);
     let links = modes::IndexLinks::new(&git).unwrap();
     let mut config = config.with_reference_root(config.root.clone(), true);
@@ -31,7 +35,7 @@ fn ruby_case_alias_fixture(alias: &str) -> (tempfile::TempDir, Config, modes::Ch
 /// Ownership-only case aliases preserve real findings and strictness for both index byte outcomes.
 #[test]
 fn historical_case_alias_ownership_preserves_final_findings() {
-    for alias in ["e2e/alias.FEATURE", "features/alias.feature"] {
+    for alias in ["e2e/alias.FEATURE", "features/aliases/alias.feature"] {
         let (_directory, mut config, _git) = ruby_case_alias_fixture(alias);
         for replacement in [false, true] {
             std::fs::write(
@@ -150,7 +154,7 @@ fn historical_native_case_aliases_cannot_suppress_new_findings() {
 
 /// Removes each historical alias and checks actual subtraction beside a new duplicate control.
 fn ruby_baseline_case_alias(native: bool) {
-    for alias in ["e2e/alias.FEATURE", "features/alias.feature"] {
+    for alias in ["e2e/alias.FEATURE", "features/aliases/alias.feature"] {
         for case_aliases in [false, true] {
             let (_directory, config, _git) = ruby_case_alias_fixture(alias);
             let path = config.root.join(alias);

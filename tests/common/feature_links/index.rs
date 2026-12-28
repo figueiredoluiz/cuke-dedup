@@ -3,6 +3,91 @@ use super::{
     run_on, stage_link, summary, symlink, write, write_framework_suite, READY_FEATURE,
 };
 
+/// Empty historical inputs explain new findings without weakening existing extraction refusals.
+#[test]
+fn reference_empty_definition_history_reports_its_effect() {
+    for history in [
+        "placeholder",
+        "absent",
+        "empty",
+        "materialized",
+        "both-empty",
+    ] {
+        let directory = empty_definition_history(history);
+        let root = directory.path();
+        let plain = run_on(root, &["--reporters", "jsonl"]);
+        checked_stderr(&plain, i32::from(history != "both-empty"));
+        assert_eq!(
+            summary(&plain.stdout)["summary"]["definitionsAnalyzed"],
+            if history == "both-empty" { 0 } else { 2 }
+        );
+        for strict in [false, true] {
+            assert_empty_definition_reference(root, history, strict);
+        }
+    }
+}
+
+/// Stages a portable index placeholder or ordinary source before adding current duplicates.
+fn empty_definition_history(history: &str) -> tempfile::TempDir {
+    const STEPS: &str = "Given('ready', () => first());\nGiven('ready', () => second());\n";
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "control.feature", READY_FEATURE);
+    let old_source = match history {
+        "placeholder" => Some("target.data"),
+        "empty" => Some("// ordinary helper without definitions\n"),
+        "materialized" => Some(STEPS),
+        _ => None,
+    };
+    if let Some(source) = old_source {
+        write(root, "steps.ts", source);
+    }
+    init_repository(root);
+    if history == "placeholder" {
+        fixture_git_stdout(root, &["config", "core.symlinks", "false"]);
+        stage_link(root, "steps.ts");
+        fixture_git_stdout(root, &["commit", "-qm", "historical link"]);
+    }
+    if history != "both-empty" {
+        write(root, "steps.ts", STEPS);
+    }
+    directory
+}
+
+/// Checks final active findings and diagnostics in ordinary and strict reference modes.
+fn assert_empty_definition_reference(root: &std::path::Path, history: &str, strict: bool) {
+    let mut args = vec!["--baseline-from-ref", "HEAD", "--reporters", "jsonl"];
+    if strict {
+        args.push("--fail-on-incomplete");
+    }
+    let new = !matches!(history, "materialized" | "both-empty");
+    let status = if history == "empty" {
+        2
+    } else {
+        i32::from(new)
+    };
+    let output = run_on(root, &args);
+    let stderr = checked_stderr(&output, status);
+    if history == "empty" {
+        assert!(stderr.contains("kept no step definitions"), "{stderr}");
+        return;
+    }
+    let rows = serde_json::Deserializer::from_slice(&output.stdout)
+        .into_iter::<serde_json::Value>()
+        .map(Result::unwrap)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows.iter()
+            .any(|row| row["rule"] == "duplicate-matcher" && row["active"] == true),
+        new
+    );
+    assert_eq!(
+        stderr.contains("contributed no step definitions"),
+        matches!(history, "placeholder" | "absent"),
+        "{history}, strict={strict}: {stderr}"
+    );
+}
+
 /// Native case-only renames preserve the placeholder, while distinct spellings stay independent.
 #[test]
 fn feature_symlinks_comparison_respects_native_placeholder_spelling() {

@@ -6582,6 +6582,13 @@
     "tests/common/feature_links/index.rs": {
       "tests": [
         {
+          "name": "reference_empty_definition_history_reports_its_effect",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-analysis",
+          "rationale": "Portable placeholder and absent reference sources explain unmatched current findings; ordinary empty sources still refuse, valid references subtract and both-empty runs remain neutral in default and strict modes.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "feature_symlinks_comparison_respects_native_placeholder_spelling",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",

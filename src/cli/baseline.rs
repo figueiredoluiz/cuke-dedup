@@ -83,11 +83,7 @@ fn apply_reference_mode(
     )?;
     input.links.finish()?;
     validate_reference_run(revision, &analyzed.result.definitions, &reference)?;
-    if reference.analyzed.run_incomplete {
-        diagnostics.warnings.push(format!(
-            "baseline revision `{revision}` is incomplete, so a finding it did not extract may appear as new; pass --fail-on-incomplete to reject an incomplete baseline"
-        ));
-    }
+    report_reference_evidence(revision, analyzed, &reference.analyzed, diagnostics);
     let result = &mut analyzed.result;
     let domains = (analyzed.mixed || reference.analyzed.mixed).then(|| {
         (
@@ -101,6 +97,25 @@ fn apply_reference_mode(
         revision,
         domains.as_ref().map(|(live, reference)| (live, reference)),
     )
+}
+
+/// Explains accepted empty or partial history without changing its extraction policy.
+fn report_reference_evidence(
+    revision: &str,
+    current: &AnalyzedCorpus,
+    reference: &AnalyzedCorpus,
+    diagnostics: &mut Diagnostics,
+) {
+    if reference.result.definitions.is_empty() && !current.result.definitions.is_empty() {
+        diagnostics.warnings.push(format!(
+            "baseline revision `{revision}` contributed no step definitions, so all current findings may appear as new"
+        ));
+    }
+    if reference.run_incomplete {
+        diagnostics.warnings.push(format!(
+            "baseline revision `{revision}` is incomplete, so a finding it did not extract may appear as new; pass --fail-on-incomplete to reject an incomplete baseline"
+        ));
+    }
 }
 
 /// Discovers and analyzes a reference using the current selection and strictness policy.
