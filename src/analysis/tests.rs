@@ -2363,6 +2363,7 @@ fn candidate_limits_preserve_partial_analysis_and_report_skipped_work() {
     config.max_structural_class_comparisons = 20;
 
     let generated = definition_pair_candidates(&class_definitions, &config);
+    assert!(generated.census.incomplete);
     assert!(generated.census.truncated);
     assert!(generated.len() <= 100);
     assert_eq!(generated.census.truncated_structural_classes, 1);
@@ -2421,6 +2422,7 @@ fn similarity_work_limits_fail_closed_before_quadratic_pair_verification() {
     let mut artifact = Vec::new();
     pair_records::write_pairs(&long_matchers, &records, &config.root, &mut artifact).unwrap();
     assert!(artifact.is_empty());
+    assert!(pair_analysis.census.incomplete);
     assert!(pair_analysis.census.truncated);
     assert_eq!(pair_analysis.census.candidate_comparisons_evaluated, 0);
     assert_eq!(pair_analysis.census.skipped_candidate_comparisons, 1);
@@ -2789,6 +2791,7 @@ fn trivial_and_unresolved_handlers_do_not_consume_candidate_budgets() {
         let generated = definition_pair_candidates(&definitions, &config);
         assert!(generated.is_empty());
         assert_eq!(generated.census.candidate_comparisons_evaluated, 0);
+        assert!(!generated.census.incomplete);
         assert!(!generated.census.truncated);
     }
 }

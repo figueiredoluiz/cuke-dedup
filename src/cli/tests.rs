@@ -5,6 +5,20 @@ mod properties;
 mod reference_links;
 use crate::typescript::TYPESCRIPT;
 
+/// Discovers and extracts a whole fixture with the default feature budget.
+fn extract_fixture(config: &Config) -> (discovery::DiscoveredFiles, ExtractedCorpus, Diagnostics) {
+    let files = discovery::discover(config).unwrap();
+    let mut diagnostics = discovery_diagnostics(config, &files, &None);
+    let corpus = extract_corpus(
+        config,
+        &files,
+        &None,
+        &mut diagnostics,
+        &mut gherkin::FeatureStepBudget::default(),
+    );
+    (files, corpus, diagnostics)
+}
+
 /// A clean finalization keeps definitions; a failed one clears them, zeroes the file count,
 /// records the error, and leaves an incomplete run with no findings.
 #[test]
@@ -12,15 +26,7 @@ fn finalization_failure_discards_provisional_definitions_and_reports_incompleten
     let root = tempfile::tempdir().unwrap();
     let config = Config::load(root.path(), ConfigOverrides::default()).unwrap();
     std::fs::write(root.path().join("steps.ts"), "import { Given, Then } from '@cucumber/cucumber'; Given('same', () => work()); Then('same', () => work());").unwrap();
-    let files = discovery::discover(&config).unwrap();
-    let mut diagnostics = discovery_diagnostics(&config, &files, &None);
-    let mut corpus = extract_corpus(
-        &config,
-        &files,
-        &None,
-        &mut diagnostics,
-        &mut gherkin::FeatureStepBudget::default(),
-    );
+    let (_, mut corpus, mut diagnostics) = extract_fixture(&config);
     assert_eq!(corpus.definitions.len(), 2);
     let before = corpus.definitions.clone();
     collect_finalization(Ok(Default::default()), &mut corpus, &mut diagnostics);
@@ -565,6 +571,31 @@ fn retained_output_oracle_overflow_keeps_both_destination_files() {
     }
 }
 
+/// Writes all selected reports and returns the JSON report for assertions.
+fn write_fixture_reports(
+    config: &Config,
+    files: &discovery::DiscoveredFiles,
+    analyzed: &AnalyzedCorpus,
+    diagnostics: &Diagnostics,
+    report_files: reporters::ReportFiles,
+) -> serde_json::Value {
+    write_reports(
+        config,
+        files,
+        analyzed,
+        diagnostics,
+        PhaseTimings {
+            discovery_ms: 0.0,
+            parsing_ms: 0.0,
+            analysis_ms: 0.0,
+        },
+        report_files,
+    )
+    .unwrap();
+    let bytes = std::fs::read(config.output_path("cuke-dedup.json")).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
 /// Injects indirect-usage uncertainty after extraction and checks the report census and exit policy.
 #[test]
 fn report_analysis_completeness_tracks_indirect_usage_outcome() {
@@ -596,15 +627,7 @@ fn report_analysis_completeness_tracks_indirect_usage_outcome() {
         config.fail_on_incomplete = strict;
         config.rules.insert(Rule::UnusedDefinition, unused);
         config.reporters = vec![ReporterKind::Json, ReporterKind::Html, ReporterKind::Sarif];
-        let files = discovery::discover(&config).unwrap();
-        let mut diagnostics = discovery_diagnostics(&config, &files, &None);
-        let mut corpus = extract_corpus(
-            &config,
-            &files,
-            &None,
-            &mut diagnostics,
-            &mut gherkin::FeatureStepBudget::default(),
-        );
+        let (files, mut corpus, mut diagnostics) = extract_fixture(&config);
         assert!(!corpus.incomplete);
         corpus.indirect_usage.unknown = unknown_usage;
         let analyzed = analyze_corpus(
@@ -653,22 +676,13 @@ fn report_analysis_completeness_tracks_indirect_usage_outcome() {
         census.merge(analysis::AnalysisCensus::default());
         assert_eq!(census.incomplete, unknown_usage);
 
-        write_reports(
+        let json = write_fixture_reports(
             &config,
             &files,
             &analyzed,
             &diagnostics,
-            PhaseTimings {
-                discovery_ms: 0.0,
-                parsing_ms: 0.0,
-                analysis_ms: 0.0,
-            },
             reporters::ReportFiles::default(),
-        )
-        .unwrap();
-        let json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(config.output_path("cuke-dedup.json")).unwrap())
-                .unwrap();
+        );
         assert_eq!(json["corpus"]["incomplete"], false);
         assert_eq!(json["analysis"]["truncated"], false);
         assert_eq!(json["analysis"]["incomplete"], unknown_usage);
@@ -760,22 +774,7 @@ fn retained_output_unused_limit_respects_feature_input_and_reports_incompletenes
                 .unwrap(),
             if has_feature { 2 } else { 0 },
         );
-        write_reports(
-            &config,
-            &files,
-            &analyzed,
-            &diagnostics,
-            PhaseTimings {
-                discovery_ms: 0.0,
-                parsing_ms: 0.0,
-                analysis_ms: 0.0,
-            },
-            report_files,
-        )
-        .unwrap();
-        let json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(config.output_path("cuke-dedup.json")).unwrap())
-                .unwrap();
+        let json = write_fixture_reports(&config, &files, &analyzed, &diagnostics, report_files);
         assert_eq!(json["analysis"]["truncated"], has_feature);
         assert_eq!(json["analysis"]["incomplete"], has_feature);
         assert_eq!(json["corpus"]["incomplete"], false);

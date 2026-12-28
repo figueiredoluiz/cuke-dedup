@@ -13,6 +13,9 @@ use std::path::Prefix;
 use std::path::{Component, Path};
 
 /// Renders active findings from a complete analysis as a SARIF 2.1.0 log.
+///
+/// This entry point assumes successful execution. Use [`render_sarif_outcome`] to preserve
+/// incomplete execution status when rendering an analysis with diagnostics.
 pub fn render_sarif(context: &ReportContext<'_>) -> Result<String> {
     render_sarif_context_with_metadata(context, None)
 }

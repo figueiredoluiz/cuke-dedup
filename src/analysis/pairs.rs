@@ -1605,6 +1605,7 @@ impl CandidateGeneration {
             .census
             .skipped_candidate_comparisons
             .saturating_add(u64::try_from(skipped).unwrap_or(u64::MAX));
+        self.census.incomplete = true;
         self.census.truncated = true;
     }
 

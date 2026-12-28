@@ -2655,6 +2655,7 @@ fn candidate_limits_warn_and_still_report_without_failing_the_run() {
     .unwrap();
     assert!(report.get("metrics").is_none());
     assert_eq!(report["analysis"]["truncated"], true);
+    assert_eq!(report["analysis"]["incomplete"], true);
     assert_eq!(report["analysis"]["candidateComparisonsEvaluated"], 2);
     assert_eq!(report["analysis"]["skippedCandidateComparisons"], 43);
     assert_eq!(report["analysis"]["truncatedStructuralClasses"], 1);
@@ -2672,8 +2673,8 @@ fn candidate_limits_warn_and_still_report_without_failing_the_run() {
     )
     .unwrap();
     assert_eq!(
-        sarif["runs"][0]["invocations"][0]["properties"]["analysis"]["truncated"],
-        true
+        sarif["runs"][0]["invocations"][0]["properties"]["analysis"],
+        report["analysis"]
     );
     // Incomplete coverage is an unsuccessful invocation for SARIF consumers, even though the
     // findings it did produce are valid and the CLI does not fail by default.
@@ -2698,7 +2699,7 @@ fn candidate_limits_warn_and_still_report_without_failing_the_run() {
     )
     .unwrap();
     assert_eq!(summary["type"], "summary");
-    assert_eq!(summary["analysis"]["truncated"], true);
+    assert_eq!(summary["analysis"], report["analysis"]);
     assert!(summary.get("metrics").is_none());
 
     let baseline_path = directory.path().join("incomplete-baseline.json");

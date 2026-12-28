@@ -279,7 +279,7 @@ fn analyze_internal(
         .insert("matcherOverlap".to_owned(), usage.overlap_census);
     let mut incomplete = usage.incomplete;
     incomplete.extend(pair_analysis.incomplete);
-    census.incomplete = !incomplete.is_empty();
+    census.incomplete |= !incomplete.is_empty();
     Ok((
         AnalysisOutcome {
             result: AnalysisResult {
