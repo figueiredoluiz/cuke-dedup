@@ -139,14 +139,25 @@ fn cucumber_missing_and_ignored_literals_stay_unselected() {
 fn cucumber_native_literals_preserve_explicit_selection() {
     let directory = fixture();
     let root = directory.path();
-    assert_selection_with(root, "suite/", &[], &["--features", "Control/*.feature"]);
-    assert_selection_with(root, "suite/", &[], &["--exclude", "Suite/**"]);
+    let selection = if root.join("suite/Login.feature").is_file() {
+        "suite/"
+    } else {
+        "Suite/"
+    };
+    for arguments in [
+        ["--features", "Control/*.feature"],
+        ["--exclude", "Suite/**"],
+    ] {
+        assert_selection(root, selection, &["Suite/Login.feature"]);
+        assert_selection_with(root, selection, &[], &arguments);
+    }
+    assert_selection(root, selection, &["Suite/Login.feature"]);
     write(
         root,
         ".cuke-dedup.json",
         r#"{"features":["Control/*.feature"],"definitions":["steps.js"],"rules":{"ambiguous-step":"error"}}"#,
     );
-    assert_selection(root, "suite/", &[]);
+    assert_selection(root, selection, &[]);
 }
 
 /// Cucumber literal spelling never changes Playwright-BDD's independent path rules.
