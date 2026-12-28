@@ -97,7 +97,7 @@ fn native_spelling_requires_proof_and_reports_identity_failures() {
 #[test]
 fn native_literal_normalization_preserves_scope_boundaries() {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
+    let root = crate::config::canonical_platform_path(directory.path()).unwrap();
     std::fs::create_dir(root.join("Suite")).unwrap();
     std::fs::write(root.join("Suite/Login.feature"), "").unwrap();
     for (input, expected) in [
