@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "cuke-dedup"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "cap-primitives",
@@ -669,9 +669,9 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "ruby-prism"
-version = "2.2.0"
+version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5cce43fe0b29fa3ec6f9bb9a37beb997249239b8d922bd6bf4311eab642720d5"
+checksum = "08c7454f55f588ac8a02e0d240acf6638afab29c92fad4dc7f19c85aca3c0897"
 dependencies = [
  "ruby-prism-sys",
  "serde",
