@@ -115,6 +115,175 @@ fn assert_local_mixin_outcome(
     );
 }
 
+/// Checks exact retained matcher locations, strict completeness and contrary withdrawal.
+fn assert_struct_helper_outcome(prelude: &str, trusted: bool) {
+    let first = prelude.bytes().filter(|byte| *byte == b'\n').count() + 2;
+    let source = format!("{prelude}\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+    let (exit, rows, stderr) = ruby_records_run(
+        &[
+            ("steps.rb", &source),
+            (
+                "usage.feature",
+                "Feature: Usage\n Scenario: One\n  Given same\n",
+            ),
+        ],
+        None,
+        &["--fail-on-incomplete"],
+    );
+    let rows = rows.as_slice();
+    assert_local_mixin_outcome(exit, rows, &stderr, trusted, &source);
+    let expected = if trusted {
+        vec![format!("steps.rb:{first} steps.rb:{}", first + 1)]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(
+        ruby_rule_locations(rows, "duplicate-matcher"),
+        expected,
+        "{source}"
+    );
+    if trusted {
+        assert_eq!(stderr, "", "{source}");
+    } else {
+        assert!(
+            stderr.contains("unresolved") || stderr.contains("untrusted"),
+            "{source}: {stderr}"
+        );
+    }
+}
+
+/// Anonymous valid literal constructors preserve registrations with and without local mixins.
+#[test]
+fn ruby_struct_helpers_preserve_registration_findings() {
+    let composition =
+        "module Formatting; def format; :ok; end; end\nclass Receiver; include Formatting; end\n";
+    for superclass in [
+        "",
+        " < Struct.new(:name)",
+        " < ::Struct.new(:name)",
+        " < Struct.new()",
+        " < Struct.new",
+        " < Struct.new(nil)",
+        " < Struct.new(:name, :age)",
+        " < Struct.new(nil, 'name')",
+        " < Struct.new(:name, keyword_init: true)",
+        " < Struct.new(:name, keyword_init: false)",
+        " < Struct.new(:name, keyword_init: nil)",
+    ] {
+        for prefix in ["", composition] {
+            let source = format!("{prefix}# helper declaration\nclass Shape{superclass}; def ordinary; :ok; end; end");
+            assert_struct_helper_outcome(&source, true);
+        }
+    }
+    assert_struct_helper_outcome(
+        &format!("{composition}module Support; class Shape < ::Struct.new(:name); end; end"),
+        true,
+    );
+    assert_struct_helper_outcome(&format!("{composition}module Support; module Struct; end; class Shape < ::Struct.new(:name); end; end"), true);
+}
+
+/// Unknown or eager constructors and conflicting class owners cannot acquire registration trust.
+#[test]
+fn ruby_struct_helpers_refuse_unproven_constructors() {
+    let composition = "module Formatting; end\nclass Receiver; include Formatting; end\n";
+    for superclass in [
+        "Struct.new('Named', :name)",
+        "Struct.new(:name, :name)",
+        "Struct.new(:name, 'name')",
+        r#"Struct.new(:name, "\x6eame")"#,
+        "Foreign.new(:name)",
+        "Struct.new(:name=)",
+        "Struct.new(:name, unknown: true)",
+        "Struct.new(:name, keyword_init: 1)",
+        "Struct.new(*[:name])",
+        "Struct.new(name)",
+        "Struct.new(:name) { Given('eager') { work() } }",
+        "Struct.new(:name, &handler)",
+        "Object",
+    ] {
+        assert_struct_helper_outcome(
+            &format!("{composition}class Shape < {superclass}; end"),
+            false,
+        );
+    }
+    for prelude in [
+        "class Shape; end\nclass Shape < Struct.new(:name); end",
+        "class Shape < Struct.new(:name); end\nclass Shape; end",
+        "module Shape; end\nclass Shape < Struct.new(:name); end",
+        "module Support; module Struct; end; class Shape < Struct.new(:name); end; end",
+        "module Support; class Shape < Struct.new(:name); end; end",
+        "def Struct.new(*); Object.class_eval { define_method(:Given) {} }; Class.new; end\nclass Shape < Struct.new(:name); end",
+        "def Struct.inherited(child); Object.class_eval { define_method(:Given) {} }; end\nclass Shape < Struct.new(:name); end",
+    ] {
+        assert_struct_helper_outcome(&format!("{composition}{prelude}"), false);
+    }
+}
+
+/// Every selected dependency participates in constructor identity and eager-effect admission.
+#[test]
+fn ruby_struct_helpers_require_closed_loaded_dependencies() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("usage.feature"),
+        "Feature: Usage\n Scenario: One\n  Given same\n",
+    )
+    .unwrap();
+    let steps = "require_relative 'helper'\nclass Shape < Struct.new(:name); end\nGiven('same') { first() }\nThen('same') { second() }\n";
+    fs::write(root.path().join("steps.rb"), steps).unwrap();
+    for (helper, trusted) in [
+        ("module Support; end", true),
+        (
+            "def Struct.new(*); Object.class_eval { define_method(:Given) {} }; Class.new; end",
+            false,
+        ),
+        ("class Shape; end", false),
+        ("require_relative 'missing'", false),
+    ] {
+        fs::write(root.path().join("helper.rb"), helper).unwrap();
+        let output = run_project(root.path(), "steps.rb", &["--fail-on-incomplete"]);
+        let rows = records(output.stdout);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_local_mixin_outcome(
+            output.status.code().unwrap(),
+            &rows,
+            &stderr,
+            trusted,
+            helper,
+        );
+        let expected = if trusted {
+            vec!["steps.rb:3 steps.rb:4"]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            ruby_rule_locations(&rows, "duplicate-matcher"),
+            expected,
+            "{helper}: {stderr}"
+        );
+    }
+}
+
+/// Deferred helper dispatch retains its existing indirect-usage warning after registration recovery.
+#[test]
+fn ruby_struct_helpers_preserve_deferred_usage_uncertainty() {
+    for superclass in ["", " < Struct.new(:name)", " < ::Struct.new(:name)"] {
+        let source = format!("class Shape{superclass}\n  def log(level, message); logger.send(level, message); end\nend\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+        let (exit, rows, stderr) = analyze(&source, &["--fail-on-incomplete"]);
+        assert_eq!(exit, 2, "{source}: {stderr}");
+        assert_discovery(rows.as_array().unwrap(), 2, true, &source);
+        assert_eq!(
+            ruby_rule_locations(rows.as_array().unwrap(), "duplicate-matcher"),
+            ["steps.rb:4 steps.rb:5"],
+            "{source}: {stderr}"
+        );
+        assert!(
+            stderr.contains("indirect step usage is unresolved"),
+            "{source}: {stderr}"
+        );
+        assert!(!stderr.contains("withdrawn by"), "{source}: {stderr}");
+    }
+}
+
 /// Local mixins preserve real registrations only where loading the suite proves their dispatch.
 #[test]
 fn ruby_local_mixins_preserve_registration_findings() {
@@ -2055,6 +2224,10 @@ fn ruby_local_mixins_require_matching_suite_snapshots() {
     let adapter = adapter_for_language(RUBY).unwrap();
     for (prefix, neighbor) in [
         (composition, "module Neighbor; end\n"),
+        (
+            "class Shape < Struct.new(:name); end\n",
+            "module Neighbor; end\n",
+        ),
         ("", composition),
         (composition, "module Neighbor; end\n\0# hidden tail"),
     ] {
@@ -8842,6 +9015,7 @@ fn ruby_bound_instance_handlers_are_discovered_without_erasing_receiver_state() 
         ("class Bound; def self.new; unknown; end; def handle; work(); end; end", "Bound.new", 0),
         ("class Bound; def handle; work(); end; end; Bound.define_singleton_method(:new) { Object }", "Bound.new", 0),
         ("class Bound < unknown; def handle; work(); end; end", "Bound.new", 0),
+        ("class Bound < Struct.new(:value); def handle; work(); end; end", "Bound.new", 0),
         ("class Bound; def method(name); unknown; end; def handle; work(); end; end", "Bound.new", 0),
     ] {
         let source = format!("{class}\ninstance = {constructor}; Given('same', &instance.method(:handle)); Then('same', &instance.method(:handle)); Given('other', &instance.method(:handle))");

@@ -32,6 +32,7 @@ impl MixinLoad {
 
 pub(super) struct MixinProof {
     pub(super) sites: Vec<BTreeSet<usize>>,
+    pub(super) superclasses: Vec<BTreeSet<usize>>,
     pub(super) local_declarations: BTreeMap<usize, BTreeSet<usize>>,
     pub(super) paths: Vec<Arc<Path>>,
     pub(super) loads: Vec<MixinLoad>,
@@ -72,6 +73,7 @@ impl<'a> Graph<'a> {
         {
             return None;
         }
+        let superclasses = self.struct_superclasses()?;
         let operands = self.mixin_operands()?;
         let mut lexical_declarations = LexicalDeclarations::new();
         let shadows = self.mixin_shadows(&operands, &mut lexical_declarations)?;
@@ -108,7 +110,12 @@ impl<'a> Graph<'a> {
                 }
             }
             if self.budget_exhausted()
-                || !load_phase::closed_statements(root, &input.source, Some(&sites))
+                || !load_phase::closed_statements(
+                    root,
+                    &input.source,
+                    Some(&sites),
+                    Some(&superclasses[unit]),
+                )
                 || !load_phase::mixin_eager_calls_supported(root, &input.source, |work| {
                     !self.charge_proof_work(work)
                 })
@@ -120,7 +127,7 @@ impl<'a> Graph<'a> {
             }
             result.push(sites);
         }
-        if result.iter().all(BTreeSet::is_empty) {
+        if result.iter().all(BTreeSet::is_empty) && superclasses.iter().all(BTreeSet::is_empty) {
             return None;
         }
         self.check_declaration_kinds(&mut lexical_declarations, &shadows.local_declarations)?;
@@ -132,10 +139,74 @@ impl<'a> Graph<'a> {
             .collect();
         Some(MixinProof {
             sites: result,
+            superclasses,
             local_declarations: shadows.local_declarations,
             loads: self.current_mixin_loads(roots, &paths)?,
             paths,
         })
+    }
+
+    /// Proves constructor identities without expanding inherited value or handler authority.
+    fn struct_superclasses(&self) -> Option<Vec<BTreeSet<usize>>> {
+        let mut result = vec![BTreeSet::new(); self.units.len()];
+        let candidates: Vec<_> = self
+            .classes
+            .iter()
+            .flat_map(|(key, declarations)| {
+                declarations.iter().filter_map(move |&(unit, declaration)| {
+                    load_phase::struct_receiver(declaration, &self.units[unit].source)
+                        .map(|receiver| (key, unit, declaration, receiver))
+                })
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Some(result);
+        }
+        let bindings = self.struct_bindings()?;
+        for (key, unit, declaration, receiver) in candidates {
+            if self.charge_proof_work(key.len()) {
+                return None;
+            }
+            if self.struct_identity(key, &bindings, receiver, unit) {
+                result[unit].insert(declaration.start_byte());
+            }
+        }
+        Some(result)
+    }
+
+    /// Identity cannot come from a shadowed builtin or an ambiguously declared subclass.
+    fn struct_identity(
+        &self,
+        key: &str,
+        bindings: &BTreeMap<&str, usize>,
+        receiver: Node<'_>,
+        unit: usize,
+    ) -> bool {
+        key.rsplit("::")
+            .next()
+            .is_some_and(|leaf| bindings.get(leaf) == Some(&1))
+            && self.reference(receiver, unit).as_deref() == Some("Struct")
+            && !self.namespaces.contains_key("Struct")
+            && !self.definitions.contains_key("Struct")
+    }
+
+    /// Indexes conflicting leaves conservatively without a new qualified-name resolver.
+    fn struct_bindings(&self) -> Option<BTreeMap<&str, usize>> {
+        // Leaf uniqueness also rejects differently qualified spellings of one reopened owner.
+        let mut bindings = BTreeMap::<_, usize>::new();
+        for (key, count) in self
+            .namespaces
+            .iter()
+            .map(|(key, count)| (key, *count))
+            .chain(self.definitions.keys().map(|key| (key, 1)))
+        {
+            if self.charge_proof_work(key.len()) || !self.admit_shadow_entries(1) {
+                return None;
+            }
+            let leaf = key.rsplit("::").next()?;
+            *bindings.entry(leaf).or_default() += count;
+        }
+        Some(bindings)
     }
 
     /// Validates and retains the exact top-level requests used by the graph.

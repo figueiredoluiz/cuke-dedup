@@ -61,7 +61,8 @@ impl RegistrationEffects {
     ) -> Self {
         // Containment needs a finalized session to see the whole suite; without one it never applies.
         let mixins = proof.map(|proof| &proof.load_mixins);
-        let closed = finalized && super::load_phase::closed(root, source, mixins);
+        let superclasses = proof.map(|proof| &proof.load_superclasses);
+        let closed = finalized && super::load_phase::closed(root, source, mixins, superclasses);
         let mut effects = Self {
             wrappers: wrappers.effects.clone(),
             open_load_phase: !closed,
@@ -70,7 +71,7 @@ impl RegistrationEffects {
                 .collect(),
             ..Self::default()
         };
-        let declarations = Declarations::collect(root, source);
+        let declarations = Declarations::collect(root, source, superclasses.filter(|_| closed));
         for node in descendants(root) {
             if closed
                 && node.kind() == "call"
@@ -311,7 +312,7 @@ impl RegistrationEffects {
 
 impl Declarations {
     /// Index class and module declarations in source order, retaining unresolved scopes explicitly.
-    fn collect(root: Node<'_>, source: &str) -> Self {
+    fn collect(root: Node<'_>, source: &str, superclasses: Option<&BTreeSet<usize>>) -> Self {
         let mut declarations = Self::default();
         let mut nodes = descendants(root);
         nodes.sort_by_key(Node::start_byte);
@@ -319,7 +320,7 @@ impl Declarations {
             if !matches!(node.kind(), "module" | "class") {
                 continue;
             }
-            let path = declarations.declaration_path(node, source);
+            let path = declarations.declaration_path(node, source, superclasses);
             if let Some(path) = &path {
                 declarations.known.insert(path.clone());
             }
@@ -328,8 +329,13 @@ impl Declarations {
         declarations
     }
 
-    /// Resolve an unconditional declaration without inheritance through established namespace prefixes.
-    fn declaration_path(&self, node: Node<'_>, source: &str) -> Option<OwnerPath> {
+    /// Resolve a declaration through established prefixes, requiring proof for any inherited owner.
+    fn declaration_path(
+        &self,
+        node: Node<'_>,
+        source: &str,
+        superclasses: Option<&BTreeSet<usize>>,
+    ) -> Option<OwnerPath> {
         // Conditional/deferred declarations and unknown ancestry cannot close a namespace.
         let mut parent = node.parent();
         while let Some(scope) = parent {
@@ -341,7 +347,9 @@ impl Declarations {
             }
             parent = scope.parent();
         }
-        if node.child_by_field_name("superclass").is_some() {
+        if node.child_by_field_name("superclass").is_some()
+            && !superclasses.is_some_and(|sites| sites.contains(&node.start_byte()))
+        {
             return None;
         }
         let (absolute, parts) = constant_path(node.child_by_field_name("name")?, source)?;

@@ -721,31 +721,43 @@ fn assertion_fingerprint_outcomes_preserve_identity_and_conflicts() {
     }
 }
 
-/// Checks that ambiguous classes and allocations cannot authorize injected assertions.
+/// Checks discovery and opposite handler outcomes without granting ambiguous constructor authority.
 #[test]
 fn ambiguous_constructor_injection_withdraws_authority() {
     let class = "class BoundChecks\n def initialize(check); @check = check; end\n def primary(state); @check.call(state).to_be_visible; end\n def secondary(state); @check.call(state).to_be_visible; end\nend";
-    for (from, to) in [
-        ("class BoundChecks", "class BoundChecks < Parent"),
-        ("def initialize(check)", "def initialize(check, extra)"),
-        ("def initialize(check)", "def initialize(*check)"),
-        ("@check = check", "@check = check; work()"),
-        ("@check = check", "work()"),
-        ("@check = check", "local = check"),
-        ("@check = check", "@check = replacement"),
-        ("@check.call(state)", "@other.call(state)"),
-        ("@check.call(state)", "@check.soft(state)"),
-        ("@check.call(state)", "@check.call(state) { work() }"),
-        ("def initialize(check); @check = check; end", ""),
+    for (from, to, definitions) in [
+        ("", "", 2),
+        ("class BoundChecks", "class BoundChecks < Parent", 0),
+        (
+            "class BoundChecks",
+            "class BoundChecks < Struct.new(:unused)",
+            0,
+        ),
+        ("def initialize(check)", "def initialize(check, extra)", 2),
+        ("def initialize(check)", "def initialize(*check)", 2),
+        ("@check = check", "@check = check; work()", 2),
+        ("@check = check", "work()", 2),
+        ("@check = check", "local = check", 2),
+        ("@check = check", "@check = replacement", 2),
+        ("@check.call(state)", "@other.call(state)", 2),
+        ("@check.call(state)", "@check.soft(state)", 2),
+        ("@check.call(state)", "@check.call(state) { work() }", 2),
+        ("def initialize(check); @check = check; end", "", 2),
         (
             "def initialize(check)",
             "attr_reader :check; def initialize(check)",
+            2,
         ),
     ] {
         let root = configured_project();
         fs::write(root.path().join("steps.rb"), format!("require_relative 'provider'\ncheck = SyntheticAssertions.api.fetch(:expect)\n{}\nfirst = BoundChecks.new(check)\nThen('the parcel status is verified', &first.method(:primary))\nThen('the parcel status is now verified', &first.method(:secondary))", class.replace(from, to))).unwrap();
         let rows = analyze(root.path(), "steps.rb");
-        assert!(!handler_findings(&rows), "{from} => {to}");
+        assert_eq!(handler_findings(&rows), from.is_empty(), "{from} => {to}");
+        let summary = rows.last().unwrap();
+        assert_eq!(
+            summary["summary"]["definitionsAnalyzed"], definitions,
+            "{from} => {to}"
+        );
     }
 }
 
