@@ -10512,6 +10512,110 @@
           "behaviorClass": "language-specific-api"
         }
       ]
+    },
+    "tests/case_path_selection.rs": {
+      "tests": [
+        {
+          "name": "cucumber_literal_path_normalization",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_literal_path_native_case_aliases",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_file_literals_preserve_directory_intent",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_literal_paths_follow_case_only_renames",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_wildcards_keep_case_sensitive_selection",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_case_distinct_directories_remain_separate",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_missing_and_ignored_literals_stay_unselected",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_native_literals_preserve_explicit_selection",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "playwright_literals_keep_existing_case_sensitive_selection",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_literal_directory_links_stay_unselected",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_literal_file_links_keep_independent_findings",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_denied_literal_directory_stays_incomplete",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_native_literals_preserve_input_bounds",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "cucumber_native_literals_preserve_mixed_suite_ownership",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
+    },
+    "src/framework_descriptor/native.rs": {
+      "tests": [
+        {
+          "name": "native_spelling_requires_proof_and_reports_identity_failures",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "native_literal_normalization_preserves_scope_boundaries",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Cucumber.js and Playwright-BDD configuration path selection. Semantic residue: `directory_target_returns_the_stored_spelling` and `conventional_selection_preserves_cli_findings`.",
+          "behaviorClass": "language-specific-api"
+        }
+      ]
     }
   }
 }
