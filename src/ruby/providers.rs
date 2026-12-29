@@ -31,6 +31,7 @@ pub(super) struct Proof {
     pub executed: BTreeSet<usize>,
     pub load_mixins: BTreeSet<usize>,
     pub load_superclasses: BTreeSet<usize>,
+    pub load_constants: BTreeSet<usize>,
     pub mixin_local_declarations: BTreeSet<usize>,
     mixin_snapshot: Option<MixinSnapshot>,
 }
@@ -65,6 +66,7 @@ impl Unit {
     }
 }
 
+mod constants;
 mod execution;
 mod exports;
 mod handlers;
@@ -256,7 +258,8 @@ impl Providers {
                 graph.custom_allocation |= allocation_override(node, &input.source);
                 has_load_helpers |= !has_load_helpers
                     && (mixins::candidate_mixin_call(node, &input.source)
-                        || super::load_phase::struct_candidate(node, &input.source).is_some());
+                        || super::load_phase::struct_candidate(node, &input.source).is_some()
+                        || constants::candidate(node));
                 if matches!(node.kind(), "method" | "singleton_method")
                     && node
                         .child_by_field_name("name")
@@ -541,20 +544,23 @@ impl Providers {
         if let Some(mixins::MixinProof {
             sites,
             superclasses,
+            constants,
             mut local_declarations,
             loads,
             paths,
         }) = mixins
         {
-            for (unit, ((input, calls), (path, superclasses))) in units
+            for (unit, (((input, calls), (path, superclasses)), constants)) in units
                 .iter()
                 .zip(sites)
                 .zip(paths.into_iter().zip(superclasses))
+                .zip(constants)
                 .enumerate()
             {
                 let proof = result.0.entry(input.file.path.clone()).or_default();
                 proof.load_mixins = calls;
                 proof.load_superclasses = superclasses;
+                proof.load_constants = constants;
                 proof.mixin_local_declarations =
                     local_declarations.remove(&unit).unwrap_or_default();
                 proof.mixin_snapshot = Some(MixinSnapshot {
@@ -581,7 +587,7 @@ impl Providers {
         self.1
     }
 
-    /// Whether any admitted mixin or superclass requires every prepared source snapshot.
+    /// Whether any admitted load helper requires every prepared source snapshot.
     pub fn mixins_require_matching_sources(&self) -> bool {
         self.2.is_some()
     }

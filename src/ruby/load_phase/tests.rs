@@ -58,7 +58,7 @@ fn load_phase_statements_follow_the_allowlist() {
         ("Given('x' { work }\n", false),
     ];
     for (source, expected) in cases {
-        let actual = closed(parse(source).root_node(), source, None, None);
+        let actual = closed(parse(source).root_node(), source, None, None, None);
         assert_eq!(actual, expected, "{source}");
     }
 }

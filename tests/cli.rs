@@ -9494,14 +9494,19 @@ fn closed_load_phase_run(files: &[(&str, &str)]) -> RubyReleaseRun {
 
 /// A dynamic dispatch inside an instance method of a suite class does not invalidate
 /// registrations when every load-time statement of the suite is a registration, a literal load or
-/// a plain class definition, and every load resolves; any other load-time statement anywhere in
-/// the suite restores the suite-wide invalidation.
+/// a plain class definition or a proven inert constant statement, and every load resolves;
+/// an unproved load-time effect anywhere in the suite restores suite-wide invalidation.
 #[test]
 fn regression_ruby_contained_dispatch_needs_a_closed_load_phase() {
     let helper = |body: &str| format!("class LocalFormattingHelper\n{body}\nend\n");
     let dispatch = "  def log(level, message)\n    logger.send(level, message)\n  end";
-    let kept: [KeptLoadPhaseRow; 13] = [
+    let kept: [KeptLoadPhaseRow; 14] = [
         ("closed suite", vec![], 2),
+        (
+            "plain constant assignment at top level",
+            vec![("steps/other.rb", "HELPER_LEVEL = 1\n".to_owned())],
+            2,
+        ),
         (
             "helper used only inside a step handler",
             vec![("steps/uses.rb", "Given('uses helper') { LocalFormattingHelper.new.log(:info, 'x') }\n".to_owned())],
@@ -9583,8 +9588,11 @@ fn regression_ruby_contained_dispatch_needs_a_closed_load_phase() {
     }
     let opened: [LoadPhaseRow; 14] = [
         (
-            "constant assignment at top level",
-            vec![("steps/other.rb", "HELPER_LEVEL = 1\n".to_owned())],
+            "effectful constant assignment at top level",
+            vec![(
+                "steps/other.rb",
+                "HELPER_LEVEL = compute_level()\n".to_owned(),
+            )],
         ),
         (
             "World with a module",
@@ -9697,7 +9705,7 @@ fn regression_ruby_contained_dispatch_needs_a_closed_load_phase() {
         );
     }
     // When the suite opens, the warning names the contained dispatch call (helper.rb, line 3).
-    let run = closed_load_phase_run(&[("steps/other.rb", "HELPER_LEVEL = 1\n")]);
+    let run = closed_load_phase_run(&[("steps/other.rb", "HELPER_LEVEL = compute_level()\n")]);
     assert!(
         run.stderr.contains("Ruby call at")
             && run.stderr.contains("helper.rb:3:5 that may redefine the DSL or dispatch dynamically can run during load"),
