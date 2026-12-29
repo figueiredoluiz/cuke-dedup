@@ -39,18 +39,14 @@ fn commit_fixture(root: &Path) {
 }
 
 /// Creates a selected two-link chain and a distinct hard-linked control.
-fn fixture() -> tempfile::TempDir {
+fn fixture(language: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     fs::write(root.join("target.data"), FEATURE).unwrap();
     fs::write(root.join("alternate.data"), FEATURE).unwrap();
     fs::write(root.join("unrelated.data"), "other").unwrap();
     fs::hard_link(root.join("unrelated.data"), root.join("unrelated-hard")).unwrap();
-    fs::write(
-        root.join("steps.js"),
-        "import { Given } from '@cucumber/cucumber';\nGiven('ready', () => first());\nGiven('ready', () => second());\n",
-    )
-    .unwrap();
+    language::write_steps(root, language);
     symlink("target.data", root.join("middle")).unwrap();
     symlink("middle", root.join("alias.feature")).unwrap();
     commit_fixture(root);
@@ -150,16 +146,11 @@ struct Outcome {
 }
 
 /// Runs the final CLI comparison for one independently initialized Git state.
-fn compare(kind: &str) -> Outcome {
-    let directory = fixture();
+fn compare(kind: &str, language: &str) -> Outcome {
+    let directory = fixture(language);
     let root = directory.path();
     change(root, kind);
-    let output = Command::cargo_bin("cuke-dedup")
-        .unwrap()
-        .arg(root)
-        .args(["--changed-since", "HEAD", "--reporters", "jsonl"])
-        .output()
-        .unwrap();
+    let output = language::command(root, language).output().unwrap();
     assert!(
         !output.stdout.is_empty(),
         "{kind}: {}",
@@ -204,7 +195,7 @@ fn outcome(output: std::process::Output) -> Outcome {
 }
 
 /// Changed chain entries select alias findings; unchanged and unrelated edits do not.
-fn actual_chain_outcomes(denied_is_testable: bool) -> Vec<(&'static str, Outcome)> {
+fn actual_chain_outcomes(denied_is_testable: bool, language: &str) -> Vec<(&'static str, Outcome)> {
     [
         "target",
         "staged-target",
@@ -226,18 +217,23 @@ fn actual_chain_outcomes(denied_is_testable: bool) -> Vec<(&'static str, Outcome
     ]
     .into_iter()
     .filter(|kind| *kind != "denied" || denied_is_testable)
-    .map(|kind| (kind, compare(kind)))
+    .map(|kind| (kind, compare(kind, language)))
     .collect()
 }
 
 /// Changed chain entries select alias findings; unchanged and unrelated edits do not.
 #[test]
 fn changed_feature_link_chain_projects_only_related_findings() {
+    assert_chain_outcomes("js");
+}
+
+/// Checks selected, omitted and unrelated chain outcomes for one source language.
+fn assert_chain_outcomes(language: &str) {
     let denied_is_testable = denied_open_is_blocked();
     if !denied_is_testable {
         eprintln!("skipping only the denied-input row: this runner can open mode-000 files");
     }
-    let actual = actual_chain_outcomes(denied_is_testable);
+    let actual = actual_chain_outcomes(denied_is_testable, language);
     let expected: Vec<_> = [
         ("target", true),
         ("staged-target", true),
@@ -279,8 +275,8 @@ fn changed_feature_link_chain_projects_only_related_findings() {
 }
 
 /// Makes Git see the base input and restores the changed input before extraction.
-fn compare_during_reversible_edit(kind: &str) -> std::process::Output {
-    let directory = fixture();
+fn compare_during_reversible_edit(kind: &str, language: &str) -> std::process::Output {
+    let directory = fixture(language);
     let root = directory.path();
     change(root, kind);
     let shim = tempfile::tempdir().unwrap();
@@ -292,7 +288,7 @@ fn compare_during_reversible_edit(kind: &str) -> std::process::Output {
     .unwrap();
     fs::write(shim.path().join("base"), FEATURE).unwrap();
     fs::write(shim.path().join("changed"), format!("{FEATURE}# changed\n")).unwrap();
-    git_shim_command(shim.path(), &script, root)
+    git_shim_command(shim.path(), &script, root, language)
         .env("FIXTURE_SWAP_KIND", kind)
         .env(
             "FIXTURE_TARGET",
@@ -309,17 +305,15 @@ fn compare_during_reversible_edit(kind: &str) -> std::process::Output {
 }
 
 /// Runs changed-mode CLI controls with an isolated Git shim on the executable path.
-fn git_shim_command(shim: &Path, script: &Path, root: &Path) -> Command {
+fn git_shim_command(shim: &Path, script: &Path, root: &Path, language: &str) -> Command {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
     let original_path = std::env::var_os("PATH").unwrap();
     let mut path = shim.as_os_str().to_os_string();
     path.push(":");
     path.push(&original_path);
-    let mut command = Command::cargo_bin("cuke-dedup").unwrap();
+    let mut command = language::command(root, language);
     command
-        .arg(root)
-        .args(["--changed-since", "HEAD", "--reporters", "jsonl"])
         .env("PATH", path)
         .env("FIXTURE_GIT_PATH", original_path);
     command
@@ -328,9 +322,14 @@ fn git_shim_command(shim: &Path, script: &Path, root: &Path) -> Command {
 /// A reversible source or link edit during Git's query cannot yield a complete clean report.
 #[test]
 fn reversible_git_query_edits_cannot_hide_linked_feature_findings() {
+    assert_reversible_query_outcomes("js");
+}
+
+/// Checks that transient query edits cannot publish a report for one source language.
+fn assert_reversible_query_outcomes(language: &str) {
     for kind in ["middle", "target", "mode"] {
-        assert_eq!(compare(kind).aliases, vec!["alias.feature"]);
-        let output = compare_during_reversible_edit(kind);
+        assert_eq!(compare(kind, language).aliases, vec!["alias.feature"]);
+        let output = compare_during_reversible_edit(kind, language);
         assert!(
             !output.status.success(),
             "{kind}: {}",
@@ -346,13 +345,18 @@ fn reversible_git_query_edits_cannot_hide_linked_feature_findings() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    assert!(compare("unchanged").aliases.is_empty());
+    assert!(compare("unchanged", language).aliases.is_empty());
 }
 
 /// A force-added ignored target stays changed even if it disappears during Git's live query.
 #[test]
 fn ignored_indexed_target_cannot_hide_a_linked_finding() {
-    let directory = fixture();
+    assert_ignored_target_outcomes("js");
+}
+
+/// Checks selected and disappearing indexed targets for one source language.
+fn assert_ignored_target_outcomes(language: &str) {
+    let directory = fixture(language);
     let root = directory.path();
     fs::write(root.join(".gitignore"), "ignored.data\n").unwrap();
     fs::remove_file(root.join("middle")).unwrap();
@@ -361,18 +365,13 @@ fn ignored_indexed_target_cannot_hide_a_linked_finding() {
     git(root, &["commit", "-qm", "base with an unresolved link"]);
     fs::write(root.join("ignored.data"), FEATURE).unwrap();
     git(root, &["add", "-f", "ignored.data"]);
-    let mut positive = Command::cargo_bin("cuke-dedup").unwrap();
-    let positive = positive
-        .arg(root)
-        .args(["--changed-since", "HEAD", "--reporters", "jsonl"])
-        .output()
-        .unwrap();
+    let positive = language::command(root, language).output().unwrap();
     assert_eq!(outcome(positive).aliases, vec!["alias.feature"]);
 
     let shim = tempfile::tempdir().unwrap();
     let script = shim.path().join("git");
     fs::write(&script, "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = diff ]; then\n    mv \"$FIXTURE_TARGET\" \"$FIXTURE_HOLD\"\n    PATH=\"$FIXTURE_GIT_PATH\" git \"$@\"\n    result=$?\n    mv \"$FIXTURE_HOLD\" \"$FIXTURE_TARGET\"\n    exit \"$result\"\n  fi\ndone\nPATH=\"$FIXTURE_GIT_PATH\" exec git \"$@\"\n").unwrap();
-    let output = git_shim_command(shim.path(), &script, root)
+    let output = git_shim_command(shim.path(), &script, root, language)
         .env("FIXTURE_TARGET", root.join("ignored.data"))
         .env("FIXTURE_HOLD", shim.path().join("hold"))
         .output()
@@ -389,22 +388,17 @@ fn ignored_indexed_target_cannot_hide_a_linked_finding() {
 /// A chain beyond the Git hop allowance reports the cause and emits no partial findings.
 #[test]
 fn over_budget_feature_link_fails_before_reporting() {
-    let directory = fixture();
+    let directory = fixture("js");
     let root = directory.path();
     change(root, "over-budget");
-    let output = Command::cargo_bin("cuke-dedup")
-        .unwrap()
-        .arg(root)
-        .args(["--changed-since", "HEAD", "--reporters", "jsonl"])
-        .output()
-        .unwrap();
+    let output = language::command(root, "js").output().unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("too many links"));
 }
 
 /// Compares one nested root while changing either the target or an unrelated sibling.
-fn compare_nested(related: bool) -> Outcome {
+fn compare_nested(related: bool, language: &str) -> Outcome {
     let directory = tempfile::tempdir().unwrap();
     let repository = directory.path();
     let project = repository.join("project");
@@ -413,11 +407,7 @@ fn compare_nested(related: bool) -> Outcome {
     fs::create_dir(&shared).unwrap();
     fs::write(shared.join("target.data"), FEATURE).unwrap();
     fs::write(project.join("unrelated.txt"), "before").unwrap();
-    fs::write(
-        project.join("steps.js"),
-        "import { Given } from '@cucumber/cucumber';\nGiven('ready', () => first());\nGiven('ready', () => second());\n",
-    )
-    .unwrap();
+    language::write_steps(&project, language);
     symlink("../shared/target.data", project.join("alias.feature")).unwrap();
     git(repository, &["init", "-q"]);
     git(repository, &["config", "user.email", "test@example.com"]);
@@ -429,19 +419,22 @@ fn compare_nested(related: bool) -> Outcome {
     } else {
         fs::write(project.join("unrelated.txt"), "after").unwrap();
     }
-    let output = Command::cargo_bin("cuke-dedup")
-        .unwrap()
-        .arg(&project)
-        .args(["--changed-since", "HEAD", "--reporters", "jsonl"])
-        .output()
-        .unwrap();
+    let output = language::command(&project, language).output().unwrap();
     outcome(output)
 }
 
 /// A nested target change selects its alias; an unrelated child does not select the directory.
 #[test]
 fn changed_feature_link_uses_repository_scope_for_nested_roots() {
-    let actual = [compare_nested(true), compare_nested(false)];
+    assert_nested_outcomes("js");
+}
+
+/// Checks related and unrelated nested-root changes for one source language.
+fn assert_nested_outcomes(language: &str) {
+    let actual = [
+        compare_nested(true, language),
+        compare_nested(false, language),
+    ];
     assert_eq!(
         actual,
         [
@@ -463,3 +456,16 @@ fn changed_feature_link_uses_repository_scope_for_nested_roots() {
 
 #[path = "feature_link_changes/mixed.rs"]
 mod mixed;
+
+#[path = "feature_link_changes/language.rs"]
+mod language;
+
+/// Ruby selections retain exact chain findings and abort on live input changes beside JS controls.
+#[test]
+fn ruby_git_feature_link_change_contracts() {
+    assert_chain_outcomes("rb");
+    assert_nested_outcomes("rb");
+    assert_reversible_query_outcomes("rb");
+    assert_ignored_target_outcomes("rb");
+    mixed::ruby_mixed_git_contracts();
+}
