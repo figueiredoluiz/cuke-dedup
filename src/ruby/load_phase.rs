@@ -6,7 +6,7 @@
 //! every load-phase statement of every analyzed file is allowed and every load resolves, the only
 //! load-time execution is the runner's DSL entry points called with literal arguments (which store
 //! blocks without calling them), loading other closed files, and creating new classes and modules
-//! with instance methods and proven inert local mixins. No load-time code then calls a user method, creates an instance, or hands
+//! with instance methods, proven inert local mixins and bounded preloaded value construction. No load-time code then calls a user method, creates an instance of a user class, or hands
 //! a user class to other code, so dynamic dispatch inside those methods cannot change registration.
 //! Assumption: a suite class whose name is not a Ruby core constant is not also defined and used
 //! during load by the runner or its dependencies.
@@ -21,6 +21,8 @@ mod methods;
 pub(super) use methods::ordinary_method;
 mod structs;
 pub(super) use structs::{candidate as struct_candidate, receiver as struct_receiver};
+mod versions;
+pub(super) use versions::{candidate as version_candidate, inert as version_constructor};
 
 /// Maximum number of nested declarations checked by the closed-load proof.
 const MAX_DECLARATION_DEPTH: usize = 64;
@@ -917,6 +919,36 @@ pub(super) fn literal_candidate(node: Node<'_>) -> bool {
             | "false"
             | "nil"
     )
+}
+
+/// Constructor blocks execute eagerly and alternate dispatch syntax is outside this proof.
+pub(super) fn plain_constructor(call: Node<'_>, source: &str) -> bool {
+    call.kind() == "call"
+        && call.child_by_field_name("block").is_none()
+        && call
+            .child_by_field_name("method")
+            .is_some_and(|node| text(node, source) == "new")
+        && call
+            .child_by_field_name("operator")
+            .is_some_and(|node| text(node, source) == ".")
+}
+
+/// Nested builtin lookup must bypass lexical and inherited constants explicitly.
+pub(super) fn core_reference(
+    statement: Node<'_>,
+    receiver: Node<'_>,
+    source: &str,
+    path: &str,
+) -> bool {
+    let spelling = text(receiver, source);
+    if let Some(rooted) = spelling.strip_prefix("::") {
+        rooted == path
+    } else {
+        spelling == path
+            && statement
+                .parent()
+                .is_some_and(|node| node.kind() == "program")
+    }
 }
 
 #[cfg(test)]

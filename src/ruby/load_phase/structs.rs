@@ -1,5 +1,6 @@
 //! Literal constructor syntax; identity, freshness and suite closure are proved by the caller.
 
+use super::{core_reference, plain_constructor};
 use crate::ruby::{bindings::semantic_children, static_method_name, text};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
@@ -9,11 +10,11 @@ pub(in crate::ruby) fn candidate<'a>(declaration: Node<'a>, source: &str) -> Opt
     let superclass = declaration.child_by_field_name("superclass")?;
     let call = superclass.named_child(0)?;
     let receiver = call.child_by_field_name("receiver")?;
-    if declaration.kind() != "class" || !literal_constructor(call, source) {
+    if declaration.kind() != "class" || !plain_constructor(call, source) {
         return None;
     }
     // Nested unqualified lookup can inherit a different Struct through a local mixin.
-    if !core_spelling(declaration, receiver, source) {
+    if !core_reference(declaration, receiver, source, "Struct") {
         return None;
     }
     Some(call)
@@ -75,27 +76,4 @@ fn member_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
-/// Constructor blocks execute eagerly and alternate dispatch syntax is outside this proof.
-fn literal_constructor(call: Node<'_>, source: &str) -> bool {
-    call.kind() == "call"
-        && call.child_by_field_name("block").is_none()
-        && call
-            .child_by_field_name("method")
-            .is_some_and(|node| text(node, source) == "new")
-        && call
-            .child_by_field_name("operator")
-            .is_some_and(|node| text(node, source) == ".")
-}
-
-/// Nested lookup is admitted only when it explicitly bypasses lexical and inherited constants.
-fn core_spelling(declaration: Node<'_>, receiver: Node<'_>, source: &str) -> bool {
-    match text(receiver, source) {
-        "::Struct" => true,
-        "Struct" => declaration
-            .parent()
-            .is_some_and(|node| node.kind() == "program"),
-        _ => false,
-    }
 }

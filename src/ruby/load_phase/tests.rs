@@ -91,21 +91,26 @@ fn session_less_extraction_keeps_the_conservative_rule() {
 
 /// Checks finalized registration trust and preserves uncertainty for computed scenario dispatch.
 fn assert_root_helper_identity(name: &str, trusted: bool) {
+    let source = format!("def {name}(*args); logger.send(level); end\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+    assert_deferred_source_identity(&source, trusted);
+}
+
+/// Verifies the finalized adapter keeps only proven registrations and retains indirect usage.
+fn assert_deferred_source_identity(source: &str, trusted: bool) {
     use crate::source_adapter::{adapter_for_language, SourceExtractionSession, SourceFile};
     let directory = tempfile::tempdir().unwrap();
-    let source = format!("def {name}(*args); logger.send(level); end\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
     let file = SourceFile {
         path: directory.path().join("steps.rb"),
         language: crate::ruby::RUBY,
     };
-    std::fs::write(&file.path, &source).unwrap();
+    std::fs::write(&file.path, source).unwrap();
     let adapter = adapter_for_language(file.language).unwrap();
     let mut session = SourceExtractionSession::new(directory.path());
     adapter
         .prepare_session(std::slice::from_ref(&file), &mut session)
         .unwrap();
     let mut extraction = adapter
-        .extract_with_session(&source, &file, &mut session)
+        .extract_with_session(source, &file, &mut session)
         .unwrap();
     assert!(
         extraction.indirect_usage.as_ref().unwrap().unknown,
@@ -124,6 +129,77 @@ fn assert_root_helper_identity(name: &str, trusted: bool) {
         trusted,
         "{source}: {result:?}"
     );
+}
+
+/// Standard version values preserve finalized-session trust only inside the bounded proof.
+#[test]
+fn core_versions_keep_finalized_session_boundaries() {
+    for (prelude, trusted) in [
+        ("MINIMUM = Gem::Version.new('1.2')", true),
+        (
+            "MINIMUM = ::Gem::Version.new('1.2'); COPY = MINIMUM; COPY",
+            true,
+        ),
+        (r#"MINIMUM = ::Gem::Version.new("\x31.\u0032")"#, true),
+        (
+            "# frozen_string_literal: true\nMINIMUM = ::Gem::Version.new('1.2')",
+            true,
+        ),
+        (
+            "module Local; MINIMUM = ::Gem::Version.new('1.2'); MINIMUM; end",
+            true,
+        ),
+        (
+            "MINIMUM = ::Gem::Version.new('1.2'); class Shape < Struct.new(:name); end",
+            true,
+        ),
+        ("MINIMUM = ::Gem::Version.new('')", false),
+        ("MINIMUM = ::Gem::Version.new('1..2')", false),
+        ("MINIMUM = ::Gem::Version.new('1.pre')", false),
+        ("MINIMUM = ::Gem::Version.new(1)", false),
+        ("MINIMUM = ::Gem::Version.new", false),
+        ("MINIMUM = ::Gem::Version.new('1', '2')", false),
+        ("MINIMUM = ::Gem::Version.new(%q{1.2})", false),
+        ("MINIMUM = ::Gem::Version.new(\"#{value}\")", false),
+        (
+            "MINIMUM = ::Gem::Version.new('1.2') { execute_early() }",
+            false,
+        ),
+        ("MINIMUM = ::Gem::Version::new('1.2')", false),
+        ("MINIMUM = unknown('1.2')", false),
+        (
+            "module Local; MINIMUM = Gem::Version.new('1.2'); end",
+            false,
+        ),
+    ] {
+        assert_version_source_identity(prelude, trusted);
+    }
+}
+
+/// Finalized sessions enforce both raw-source and decoded-value work bounds.
+#[test]
+fn core_versions_bound_finalized_session_work() {
+    for (count, trusted) in [(64, true), (65, false)] {
+        assert_version_source_identity(
+            &format!("MINIMUM = ::Gem::Version.new('{}')", "1".repeat(count)),
+            trusted,
+        );
+    }
+    for (count, trusted) in [(6, true), (7, false)] {
+        assert_version_source_identity(
+            &format!(
+                "MINIMUM = ::Gem::Version.new(\"{}{}\")",
+                r"\x31".repeat(30),
+                "1".repeat(count)
+            ),
+            trusted,
+        );
+    }
+}
+
+/// Adds a dormant helper so optional load proof is required through the public session API.
+fn assert_version_source_identity(prelude: &str, trusted: bool) {
+    assert_deferred_source_identity(&format!("{prelude}\ndef dormant(level); logger.send(level); end\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n"), trusted);
 }
 
 /// Fresh helpers differ from preloaded root methods and implicit conversion/runner hooks.

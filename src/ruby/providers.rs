@@ -259,7 +259,7 @@ impl Providers {
                 has_load_helpers |= !has_load_helpers
                     && (mixins::candidate_mixin_call(node, &input.source)
                         || super::load_phase::struct_candidate(node, &input.source).is_some()
-                        || constants::candidate(node));
+                        || constants::candidate(node, &input.source));
                 if matches!(node.kind(), "method" | "singleton_method")
                     && node
                         .child_by_field_name("name")
