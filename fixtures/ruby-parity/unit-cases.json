@@ -250,6 +250,16 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "ruby_pair_event_streams_preserve_rule_selection",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "src/analysis/pairs/tests.rs",
+            "name": "ruby_pair_event_streams_preserve_rule_selection"
+          },
+          "rationale": "Extracted Ruby actions with a shared prefix distinguish parameterizable literals, value-only differences and near matches in both orders.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
           "name": "action_only_stream_on_either_side_excludes_identical_event_streams",
           "requiredStatus": "rust-evidence",
           "evidenceTest": {

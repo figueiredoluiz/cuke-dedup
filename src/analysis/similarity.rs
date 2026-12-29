@@ -286,7 +286,8 @@ pub(super) fn handler_similarity(left: &StepDefinition, right: &StepDefinition) 
     let left_events = executable_behavior_events(left);
     let right_events = executable_behavior_events(right);
     handler_similarity_with_relationship(
-        left.handler.alpha_normalized == right.handler.alpha_normalized,
+        left.handler.alpha_normalized == right.handler.alpha_normalized
+            && left_events == right_events,
         left.handler.structural == right.handler.structural
             && left.handler.behavior_identity() == right.handler.behavior_identity(),
         event_overlap_available(left, right),
@@ -338,15 +339,15 @@ fn executable_behavior_events(definition: &StepDefinition) -> Vec<BehaviorEventR
 
 /// 1.0 for same alpha form with equal events, else 0.95 for same structure, else 0.0 when event
 /// similarity is unavailable or both streams are empty, else ordered event overlap over the longer
-/// stream. Same alpha form with differing events falls through to the later checks.
+/// stream. The caller establishes handler identity including event equality before scoring.
 pub(super) fn handler_similarity_with_relationship<T: Eq>(
-    same_alpha: bool,
+    same_handler: bool,
     same_structural: bool,
     event_similarity: bool,
     left_events: &[T],
     right_events: &[T],
 ) -> f64 {
-    if same_alpha && left_events == right_events {
+    if same_handler {
         return 1.0;
     }
     if same_structural {
