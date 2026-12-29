@@ -29,3 +29,13 @@ test("rejects weak scores, timeouts, inconsistent totals, and failed baselines",
   assert.throws(() => checkMutationScore(report({ outcomes: [] }), 90));
   assert.throws(() => checkMutationScore(report({ caught: 8, success: 1 }), 90));
 });
+
+/** Reject empty selections and all-unviable reports even when their baseline succeeds. */
+test("rejects reports without viable mutations", () => {
+  for (const unviable of [0, 2]) {
+    assert.throws(
+      () => checkMutationScore(report({ caught: 0, missed: 0, unviable, total_mutants: unviable }), 90),
+      { code: "ERR_ASSERTION", message: /mutation run did not produce any viable mutants/ },
+    );
+  }
+});

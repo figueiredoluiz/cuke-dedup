@@ -58,3 +58,51 @@ jobs:
           name: cargo-mutants-analysis-${{ github.run_id }}
           path: mutants.out
           if-no-files-found: warn
+
+  ruby-contracts:
+    name: Ruby frontend mutation score
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: scheduled-cargo-mutants-ruby-27.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - name: Verify Ruby mutation targets
+        shell: bash
+        run: |
+          cargo +stable mutants --config .cargo/mutants-ruby.toml --list --json |
+            jq -e 'any(.[]; .file == "src/ruby.rs" and .function.function_name == "registration") and any(.[]; .file == "src/ruby/load_phase/versions.rs" and .function.function_name == "numeric_version")'
+      - name: Measure Ruby frontend mutation score
+        shell: bash
+        run: |
+          set +e
+          cargo +stable mutants \
+            --config .cargo/mutants-ruby.toml \
+            --cargo-arg=--locked \
+            --jobs 1 \
+            --jobserver-tasks 2
+          mutants_exit=$?
+          set -e
+          if [[ "$mutants_exit" -ne 0 && "$mutants_exit" -ne 2 ]]; then
+            exit "$mutants_exit"
+          fi
+          node scripts/check/check-mutation-score.mjs mutants.out/outcomes.json 90
+      - name: Upload mutation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cargo-mutants-ruby-${{ github.run_id }}
+          path: mutants.out
+          if-no-files-found: warn
