@@ -1570,7 +1570,7 @@
             "file": "src/analysis/usage/tests.rs",
             "name": "usage_work_budget_bounds_indirect_matching_across_windows"
           },
-          "rationale": "Extracts Ruby definitions and indirect step texts, verifying complete findings at the scan and emission limits and conservative unused reporting with a smaller allowance.",
+          "rationale": "Extracts Ruby definitions and indirect step texts, verifying complete findings at the scan, byte and emission limits and conservative unused reporting with a smaller allowance.",
           "behaviorClass": "ruby-behavior"
         },
         {
@@ -1578,6 +1578,20 @@
           "requiredStatus": "engine-invariant",
           "stage": "bounded-analysis",
           "rationale": "Adapter-independent stage `bounded-analysis`. Usage-rule suppression lookups preserve reason precedence and complete findings admitted under their shared work allowance.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "scan_bytes_bound_direct_matching_across_windows",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-analysis",
+          "rationale": "Adapter-independent stage `bounded-analysis`: Distinct UTF-8 feature texts consume weighted scan bytes across compiled windows and mixed scopes. Only complete rows support ambiguity findings.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "scan_bytes_bound_compiled_witnesses",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-analysis",
+          "rationale": "Adapter-independent stage `bounded-analysis`: Compiled witness scans retain overlap findings at the exact byte limit and report incomplete analysis one byte short.",
           "behaviorClass": "shared-engine-invariant"
         },
         {

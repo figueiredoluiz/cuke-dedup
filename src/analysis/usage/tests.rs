@@ -78,7 +78,7 @@ fn limited_matching(
         config,
         UsageLimits {
             ambiguity: AmbiguityBudget::default(),
-            matching: MatchingBudget::new(limits[0], limits[1]),
+            matching: MatchingBudget::new(limits[0], limits[1], scan_byte_limit(config)),
             cache: limits[2],
             row: limits[3],
         },
@@ -798,7 +798,7 @@ fn matcher_overlap_proposals_stop_at_the_budget_inside_one_match_list() {
         collect_overlap_proposals(
             &definitions,
             &summaries,
-            &config.parameter_types,
+            &config,
             window,
             &witnesses,
             budget,
@@ -826,7 +826,7 @@ fn matcher_overlap_proposals_stop_at_the_budget_inside_one_match_list() {
 /// Checks that complete cached matches preserve compiled proposals while missing or over-budget cache entries fall back to scanning.
 #[test]
 fn complete_feature_matches_replace_only_an_untruncated_overlap_scan() {
-    let (_directory, definitions, config, summaries, witnesses) = overlap_fixture(
+    let (_directory, definitions, mut config, summaries, witnesses) = overlap_fixture(
         "Given('value {colour}', () => colour());\n\
          Given(/^value red$/, () => regex());\n\
          Given('value {colour}', () => duplicate());",
@@ -844,24 +844,19 @@ fn complete_feature_matches_replace_only_an_untruncated_overlap_scan() {
         cached_overlap_proposals(&definitions, &summaries, &witnesses, 1, &complete),
         Some(vec![vec![1]])
     );
+    config.matcher_scan_bytes = Some(0);
     let cached = collect_overlap_proposals(
         &definitions,
         &summaries,
-        &config.parameter_types,
+        &config,
         1,
         &witnesses,
         1,
         Some(&complete),
     );
-    let compiled = collect_overlap_proposals(
-        &definitions,
-        &summaries,
-        &config.parameter_types,
-        1,
-        &witnesses,
-        1,
-        None,
-    );
+    config.matcher_scan_bytes = None;
+    let compiled =
+        collect_overlap_proposals(&definitions, &summaries, &config, 1, &witnesses, 1, None);
     assert_eq!(cached.0, compiled.0);
     assert!(!cached.1 && !compiled.1);
     assert_eq!(cached.2, OverlapProposalSource::FeatureCache);
@@ -875,7 +870,7 @@ fn complete_feature_matches_replace_only_an_untruncated_overlap_scan() {
         collect_overlap_proposals(
             &definitions,
             &summaries,
-            &config.parameter_types,
+            &config,
             1,
             &witnesses,
             0,
@@ -899,7 +894,7 @@ fn complete_feature_matches_replace_only_an_untruncated_overlap_scan() {
         collect_overlap_proposals(
             &definitions,
             &summaries,
-            &config.parameter_types,
+            &config,
             1,
             &witnesses,
             1,
@@ -1029,7 +1024,10 @@ fn oversized_combined_matcher_programs_split_without_changing_matches() {
     assert!(index.fallback.is_empty());
 
     let mut matches = Vec::new();
-    index.matches("distinct matcher value 0123", &mut matches);
+    let text = "distinct matcher value 0123";
+    let cost = text.len() * index.sets.len();
+    assert!(!index.matches(text, &mut matches, &mut WorkBudget::new(cost - 1)));
+    assert!(index.matches(text, &mut matches, &mut WorkBudget::new(cost)));
     assert_eq!(matches, vec![123]);
 }
 
@@ -1056,13 +1054,14 @@ fn matcher_index_resolves_singleton_failures_by_the_individual_compile() {
     let index = MatcherIndex::build_with_limits(&prepared(&["foo|bar|baz|qux"]), 64, 64);
     assert!(index.sets.is_empty() && index.rejected.is_empty());
     assert_eq!(index.scan_work(), 1);
-    index.matches("baz", &mut matches);
+    assert!(!index.matches("baz", &mut matches, &mut WorkBudget::new(2)));
+    assert!(index.matches("baz", &mut matches, &mut WorkBudget::new(3)));
     assert_eq!(matches, [0]);
 
     let captures = "(x)".repeat(9);
     let index = MatcherIndex::build_with_limits(&prepared(&[&captures]), 1024, 1024);
     assert_eq!((index.sets.len(), index.fallback.len()), (1, 0));
-    index.matches(&"x".repeat(9), &mut matches);
+    assert!(index.matches(&"x".repeat(9), &mut matches, &mut WorkBudget::new(9)));
     assert_eq!(matches, [0]);
 
     let index = MatcherIndex::build_with_limits(
@@ -1073,8 +1072,23 @@ fn matcher_index_resolves_singleton_failures_by_the_individual_compile() {
     assert_eq!(index.rejected, [(2, false), (4, true)]);
     assert_eq!(index.sets.len(), 1, "rebuilt without the rejected matchers");
     assert!(index.fallback.is_empty());
-    index.matches("d", &mut matches);
+    assert!(index.matches("d", &mut matches, &mut WorkBudget::new(1)));
     assert_eq!(matches, [5]);
+
+    // Each started 4 KiB of source in one set adds a unit even for an empty input.
+    for (length, units) in [(4096, 1), (4097, 2)] {
+        let required = format!("^{}$", "a".repeat(length - "^$".len()));
+        let optional = format!("^(?:{})?$", "a".repeat(length - "^(?:)?$".len()));
+        for (pattern, expected) in [(required, &[][..]), (optional, &[0][..])] {
+            assert_eq!(pattern.len(), length);
+            let index = MatcherIndex::build(&prepared(&[&pattern]));
+            assert_eq!(index.sets.len(), 1);
+            assert!(!index.matches("", &mut matches, &mut WorkBudget::new(units - 1)));
+            assert!(matches.is_empty());
+            assert!(index.matches("", &mut matches, &mut WorkBudget::new(units)));
+            assert_eq!(matches, expected);
+        }
+    }
 }
 
 /// Checks the window walk clears the expression of a matcher its index rejects for size and reports
@@ -2130,7 +2144,7 @@ fn direct_matching_budget_boundaries_preserve_only_complete_outcomes() {
     }
 
     let mut matched_texts = FeatureMatches::for_texts(["only"], &config, usize::MAX, usize::MAX);
-    let mut no_work = MatchingBudget::new(0, usize::MAX);
+    let mut no_work = MatchingBudget::new(0, usize::MAX, usize::MAX);
     let stopped = scan_feature_batch(&definitions, &config, 1, &mut matched_texts, &mut no_work);
     assert_eq!(stopped.status, ScanStatus::CpuExhausted);
     assert_eq!(stopped.summaries.len(), definitions.len());
@@ -2190,6 +2204,67 @@ fn direct_matching_budget_boundaries_preserve_only_complete_outcomes() {
         .any(|message| message.contains("direct feature matching")));
 }
 
+/// Actual scans charge distinct UTF-8 inputs (including misses) in every compiled window.
+#[test]
+fn scan_bytes_bound_direct_matching_across_windows() {
+    let defs = definitions("Given('é',()=>one()); Given(/^é$/,()=>two());");
+    let steps = crate::gherkin::extract(
+        "Feature: F\n Scenario: S\n  Given é\n  And x\n  And é\n",
+        Path::new("bytes.feature"),
+    )
+    .unwrap();
+    let (_root, mut config) = ambiguity_only_config();
+    for (window, mixed, exact) in [(2, false, 3), (1, false, 6), (1, true, 12)] {
+        config.mixed_candidate_allowance = mixed.then_some(100);
+        for (limit, complete) in [(exact, true), (exact - 1, false)] {
+            config.matcher_scan_bytes = Some(limit);
+            let mut findings = Vec::new();
+            let result = analyze_feature_usage_in_windows(
+                &defs,
+                &steps,
+                &config,
+                &SuppressionIndex::new(&config, &defs),
+                &mut findings,
+                100,
+                window,
+            );
+            assert_eq!(result.incomplete.is_empty(), complete, "limit {limit}");
+            assert_eq!(result.ambiguity_truncated, !complete);
+            if complete {
+                assert_eq!(findings.len(), 2);
+                assert!(findings.iter().all(|f| f.rule == Rule::AmbiguousStep));
+            } else {
+                assert!(result.incomplete[0].contains("direct feature matching"));
+                assert!(findings.is_empty());
+            }
+        }
+    }
+}
+
+/// A compiled witness needs a scan even when no concrete feature step was observed.
+#[test]
+fn scan_bytes_bound_compiled_witnesses() {
+    let (_root, defs, mut config, _, _) =
+        overlap_fixture("Given('value {colour}',()=>one()); Given(/^value red$/,()=>two());");
+    config
+        .rules
+        .insert(Rule::OverlappingMatcher, Severity::Warning);
+    let exact = "value red".len() * defs.len().div_ceil(matcher_window_size());
+    for (limit, complete) in [(exact, true), (exact - 1, false)] {
+        config.matcher_scan_bytes = Some(limit);
+        let (findings, result) = static_overlap(&defs, &config, 100);
+        assert_eq!(result.incomplete.is_empty(), complete);
+        assert_eq!(result.overlap_census.skipped, u64::from(!complete));
+        if complete {
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].rule, Rule::OverlappingMatcher);
+        } else {
+            assert!(findings.is_empty());
+            assert!(result.incomplete[0].contains("matcher-overlap"));
+        }
+    }
+}
+
 /// Cache-driven recomputation retains findings, order, usage and completeness.
 #[test]
 fn matching_cache_batches_without_reducing_visibility() {
@@ -2206,7 +2281,7 @@ fn matching_cache_batches_without_reducing_visibility() {
         Path::new("colors.feature"),
     )
     .unwrap();
-    let (_root, config) = ambiguity_only_config();
+    let (_root, mut config) = ambiguity_only_config();
     let unlimited = [usize::MAX; 4];
     let (expected, expected_outcome) =
         limited_matching(&definitions, &steps, &config, unlimited, 1);
@@ -2234,6 +2309,21 @@ fn matching_cache_batches_without_reducing_visibility() {
         expected_outcome.overlap_census
     );
     assert_eq!(actual.len(), 2);
+
+    // The discarded batch starts with sorted "blue". Retries follow source order.
+    config.matcher_scan_bytes = Some(4 + 3 + 4 - 1);
+    let (byte_prefix, byte_cut) = limited_matching(
+        &definitions,
+        &steps,
+        &config,
+        [usize::MAX, usize::MAX, cache_limit, usize::MAX],
+        definitions.len(),
+    );
+    assert_eq!(byte_prefix.len(), 1);
+    assert_eq!(byte_prefix[0].primary.line, 3);
+    assert!(byte_cut.ambiguity_truncated);
+    assert!(byte_cut.incomplete[0].contains("weighted scan bytes"));
+    config.matcher_scan_bytes = None;
 
     let (prefix, limited_outcome) = limited_matching(
         &definitions,
@@ -2724,9 +2814,13 @@ fn usage_work_budget_bounds_indirect_matching_across_windows() {
     for window in [1, 2, 6] {
         // Five definitions compile. Each nonempty set scans both texts, including the miss.
         let scans = 2 * 5_usize.div_ceil(window);
-        for (scans, matches, complete) in
-            [(scans, 2, true), (scans - 1, 2, false), (scans, 1, false)]
-        {
+        let bytes = ("missing".len() + "target".len()) * 5_usize.div_ceil(window);
+        for (scans, matches, limit, complete) in [
+            (scans, 2, bytes, true),
+            (scans - 1, 2, bytes, false),
+            (scans, 1, bytes, false),
+            (scans, 2, bytes - 1, false),
+        ] {
             let (mut findings, mut outcome) =
                 limited_matching(&definitions, &steps, &config, [usize::MAX; 4], window);
             apply_indirect_usage_with_budget(
@@ -2735,7 +2829,7 @@ fn usage_work_budget_bounds_indirect_matching_across_windows() {
                 &config,
                 &mut outcome,
                 window,
-                MatchingBudget::new(scans, matches),
+                MatchingBudget::new(scans, matches, limit),
             );
             outcome.incomplete.extend(super::analyze_unused(
                 &definitions,

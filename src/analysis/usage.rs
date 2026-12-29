@@ -24,7 +24,7 @@ use ambiguity_budget::AmbiguityBudget;
 mod feature_matches;
 use feature_matches::{match_text, AmbiguityRows, FeatureMatches, ScanStatus, MAX_ROW_MATCHES};
 mod matching_budget;
-use matching_budget::MatchingBudget;
+use matching_budget::{scan_byte_limit, MatchingBudget};
 
 static FALLBACK_PLACEHOLDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{([^{}]+)\}").expect("static placeholder regex"));
@@ -48,6 +48,8 @@ struct PreparedMatcher {
 /// The index compiles a matcher only inside its set: a separate `Regex` per matcher doubled
 /// compilation, which was most of the analysis allocation volume.
 struct MatcherIndex {
+    /// Sum of the source weights of the automata that actually run in this window.
+    scan_weight: usize,
     sets: Vec<MatcherSet>,
     /// Matchers whose singleton set failed but whose own `Regex` compiled, tested one by one.
     fallback: Vec<(usize, Regex)>,
@@ -107,6 +109,7 @@ impl MatcherIndex {
     /// Builds the sets for `entries` and orders the result.
     fn from_entries(entries: &[(usize, &str)], size_limit: usize, dfa_limit: usize) -> Self {
         let mut index = Self {
+            scan_weight: 0,
             sets: Vec::new(),
             fallback: Vec::new(),
             rejected: Vec::new(),
@@ -137,10 +140,16 @@ impl MatcherIndex {
             .dfa_size_limit(dfa_limit)
             .build()
         {
-            Ok(set) => self.sets.push(MatcherSet {
-                set,
-                definitions: entries.iter().map(|(index, _)| *index).collect(),
-            }),
+            Ok(set) => {
+                let bytes = patterns
+                    .iter()
+                    .fold(0_usize, |sum, pattern| sum.saturating_add(pattern.len()));
+                self.charge_pattern_size(bytes);
+                self.sets.push(MatcherSet {
+                    set,
+                    definitions: entries.iter().map(|(index, _)| *index).collect(),
+                });
+            }
             Err(_) if entries.len() > 1 => {
                 let middle = entries.len() / 2;
                 self.build_range(&entries[..middle], size_limit, dfa_limit);
@@ -149,7 +158,10 @@ impl MatcherIndex {
             Err(_) => {
                 let (index, expression) = entries[0];
                 match compile_regex_with_limits(expression, size_limit, dfa_limit) {
-                    Ok(regex) => self.fallback.push((index, regex)),
+                    Ok(regex) => {
+                        self.charge_pattern_size(expression.len());
+                        self.fallback.push((index, regex));
+                    }
                     Err(error) => self
                         .rejected
                         .push((index, matches!(error, regex::Error::CompiledTooBig(_)))),
@@ -158,10 +170,20 @@ impl MatcherIndex {
         }
     }
 
+    /// Counts one unit per started 4 KiB of regex source in a successful compilation.
+    /// Even an empty pattern requires a scan. Failed attempts and rejected patterns cost no scans.
+    fn charge_pattern_size(&mut self, bytes: usize) {
+        self.scan_weight = self.scan_weight.saturating_add(bytes.div_ceil(4096).max(1));
+    }
+
     /// Replaces `output` with the sorted local indices of every matcher accepting `text`; fallback
-    /// matchers are tested one by one with their own regex.
-    fn matches(&self, text: &str, output: &mut Vec<usize>) {
+    /// matchers are tested one by one with their own regex. Refusal clears the output and skips the entire window.
+    #[must_use]
+    fn matches(&self, text: &str, output: &mut Vec<usize>, bytes: &mut WorkBudget) -> bool {
         output.clear();
+        if !bytes.admit(text.len().max(1).saturating_mul(self.scan_weight)) {
+            return false;
+        }
         for indexed in &self.sets {
             let matches = indexed.set.matches(text);
             if matches.matched_any() {
@@ -179,6 +201,7 @@ impl MatcherIndex {
                 .map(|(index, _)| *index),
         );
         output.sort_unstable();
+        true
     }
 
     /// Work units required before a witness can be matched against this index.
@@ -645,6 +668,7 @@ fn analyze_feature_usage_in_windows(
         MatchingBudget::new(
             config.analysis_allowance(MAX_DIRECT_MATCH_SCANS),
             config.analysis_allowance(MAX_DIRECT_MATCHES),
+            scan_byte_limit(config),
         ),
         MAX_DIRECT_MATCH_CACHE_BYTES,
         config.analysis_allowance(MAX_ROW_MATCHES),
@@ -1010,7 +1034,7 @@ fn analyze_matcher_overlap(
     let (proposals, overflow, _source) = collect_overlap_proposals(
         definitions,
         summaries,
-        &config.parameter_types,
+        config,
         window,
         &witnesses,
         proposal_budget,
@@ -1194,12 +1218,12 @@ fn collect_overlap_witnesses(
 }
 
 /// Each witness's proposable matches across every window, storing at most `budget` of them; the
-/// flag reports a proposable match that did not fit. Proposable means the three filters a single
+/// flag reports a refused scan or proposal. Proposable means the three filters a single
 /// pass applies: another authoritative definition whose matcher is not equivalent.
 fn collect_overlap_proposals(
     definitions: &[StepDefinition],
     summaries: &[MatcherSummary],
-    parameter_types: &BTreeMap<String, String>,
+    config: &Config,
     window: usize,
     witnesses: &[(usize, String)],
     budget: usize,
@@ -1226,15 +1250,19 @@ fn collect_overlap_proposals(
     // any window size. The cap is checked per proposable match, so a witness cut mid-list keeps a
     // partial match set; that is sound because the cut marks the pass incomplete, and no later
     // window is compiled.
+    let mut scan_bytes = WorkBudget::new(scan_byte_limit(config));
     scan_windows(
         definitions,
-        parameter_types,
+        &config.parameter_types,
         window,
         // Summaries and compilation diagnostics were already collected by the step-matching pass;
         // recompiling here must not duplicate them.
         |start, _, index, _diagnostics| {
             for ((left, witness), accepted) in witnesses.iter().zip(proposals.iter_mut()) {
-                index.matches(witness, &mut local);
+                if !index.matches(witness, &mut local, &mut scan_bytes) {
+                    overflow = true;
+                    return ControlFlow::Break(());
+                }
                 let definition = &definitions[*left];
                 for right in local.iter().map(|index| index + start) {
                     if right == *left || !summaries[right].authoritative {
@@ -1478,7 +1506,11 @@ pub(super) fn apply_indirect_usage(
         config,
         outcome,
         matcher_window_size(),
-        MatchingBudget::default(),
+        MatchingBudget::new(
+            MAX_DIRECT_MATCH_SCANS,
+            MAX_DIRECT_MATCHES,
+            scan_byte_limit(config),
+        ),
     );
 }
 
