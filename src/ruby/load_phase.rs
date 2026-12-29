@@ -268,7 +268,13 @@ pub(super) fn closed_candidates(
     mixins: &dyn Fn(Node<'_>) -> bool,
     constants: &dyn Fn(Node<'_>) -> bool,
 ) -> bool {
-    statements_allowed(program, source, 0, mixins, superclasses, constants)
+    StatementPolicy {
+        source,
+        mixins,
+        superclasses,
+        constants,
+    }
+    .statements_allowed(program, 0)
 }
 
 /// Verifies eager DSL calls while preparing mixin evidence for an exact source snapshot.
@@ -641,57 +647,52 @@ fn ancestors(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     std::iter::successors(node.parent(), Node::parent)
 }
 
-/// Whether every named statement under the scope is allowed at this declaration depth.
-fn statements_allowed(
-    scope: Node<'_>,
-    source: &str,
-    depth: usize,
-    mixins: &dyn Fn(Node<'_>) -> bool,
-    superclasses: Option<&BTreeSet<usize>>,
-    constants: &dyn Fn(Node<'_>) -> bool,
-) -> bool {
-    let mut cursor = scope.walk();
-    let statements: Vec<_> = scope.named_children(&mut cursor).collect();
-    statements
-        .into_iter()
-        .all(|statement| match statement.kind() {
-            "comment" => true,
-            "class" | "module" => {
-                declaration_allowed(statement, source, depth, mixins, superclasses, constants)
-            }
-            "method" => depth > 0,
-            "assignment" | "constant" | "scope_resolution" => constants(statement),
-            "call" => {
-                if depth > 0 {
-                    mixins(statement)
-                } else {
-                    call_allowed(statement, source, None)
-                }
-            }
-            _ => false, // fail-closed: any other load-phase statement may run arbitrary code.
-        })
+/// Shared inputs for recursive statement and declaration admission.
+struct StatementPolicy<'a> {
+    source: &'a str,
+    mixins: &'a dyn Fn(Node<'_>) -> bool,
+    superclasses: Option<&'a BTreeSet<usize>>,
+    constants: &'a dyn Fn(Node<'_>) -> bool,
 }
 
-/// A class/module without inheritance or with a proven inert constructor, not reopening a protected
-/// namespace, whose body holds only comments, instance methods, proven mixins and allowed declarations.
-fn declaration_allowed(
-    declaration: Node<'_>,
-    source: &str,
-    depth: usize,
-    mixins: &dyn Fn(Node<'_>) -> bool,
-    superclasses: Option<&BTreeSet<usize>>,
-    constants: &dyn Fn(Node<'_>) -> bool,
-) -> bool {
-    let fresh = depth < MAX_DECLARATION_DEPTH
-        && (declaration.child_by_field_name("superclass").is_none()
-            || superclasses.is_some_and(|sites| sites.contains(&declaration.start_byte())))
-        && declaration
-            .child_by_field_name("name")
-            .is_some_and(|name| fresh_path(text(name, source), depth > 0));
-    fresh
-        && declaration.child_by_field_name("body").is_none_or(|body| {
-            statements_allowed(body, source, depth + 1, mixins, superclasses, constants)
-        })
+impl StatementPolicy<'_> {
+    /// Whether every named statement under the scope is allowed at this declaration depth.
+    fn statements_allowed(&self, scope: Node<'_>, depth: usize) -> bool {
+        let mut cursor = scope.walk();
+        let statements: Vec<_> = scope.named_children(&mut cursor).collect();
+        statements
+            .into_iter()
+            .all(|statement| match statement.kind() {
+                "comment" => true,
+                "class" | "module" => self.declaration_allowed(statement, depth),
+                "method" => depth > 0,
+                "assignment" | "constant" | "scope_resolution" => (self.constants)(statement),
+                "call" => {
+                    if depth > 0 {
+                        (self.mixins)(statement)
+                    } else {
+                        call_allowed(statement, self.source, None)
+                    }
+                }
+                _ => false, // fail-closed: any other load-phase statement may run arbitrary code.
+            })
+    }
+
+    /// A fresh namespace with no inheritance or a proven inert superclass and an allowed body.
+    fn declaration_allowed(&self, declaration: Node<'_>, depth: usize) -> bool {
+        let fresh = depth < MAX_DECLARATION_DEPTH
+            && (declaration.child_by_field_name("superclass").is_none()
+                || self
+                    .superclasses
+                    .is_some_and(|sites| sites.contains(&declaration.start_byte())))
+            && declaration
+                .child_by_field_name("name")
+                .is_some_and(|name| fresh_path(text(name, self.source), depth > 0));
+        fresh
+            && declaration
+                .child_by_field_name("body")
+                .is_none_or(|body| self.statements_allowed(body, depth + 1))
+    }
 }
 
 /// A constant path whose segments are plain constants and that cannot name a Ruby core constant or

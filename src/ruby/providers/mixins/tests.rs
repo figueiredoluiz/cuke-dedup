@@ -218,7 +218,7 @@ fn ruby_constant_statements_refuse_exhausted_proof_work() {
     let prepared = || constant_statement_graph(&units);
     let full = prepared();
     let count = full.load_mixins(None).unwrap().constants[0].len();
-    assert_eq!(count, 7);
+    assert_eq!(count, 5);
     let work = full.budget.get().spent().1;
     for (limit, prior) in (0..=work).map(|limit| (limit, false)).chain([(work, true)]) {
         let graph = prepared();
@@ -243,7 +243,7 @@ fn ruby_constant_statements_refuse_exhausted_proof_work() {
 fn ruby_constant_statements_refuse_partial_metadata() {
     let units = [test_unit(CONSTANT_STATEMENTS)];
     let full = constant_statement_graph(&units);
-    assert_eq!(full.load_mixins(None).unwrap().constants[0].len(), 7);
+    assert_eq!(full.load_mixins(None).unwrap().constants[0].len(), 5);
     let metadata = full.mixin_metadata.get().spent();
     for (limit, prior) in [0, NAMESPACE_ENTRY_BYTES, metadata - 1, metadata]
         .into_iter()
@@ -258,7 +258,7 @@ fn ruby_constant_statements_refuse_partial_metadata() {
         let proof = graph.load_mixins(None);
         assert_eq!(
             proof.map(|proof| proof.constants[0].len()),
-            expected.then_some(7),
+            expected.then_some(5),
             "{limit}, {prior}"
         );
         assert_eq!(graph.mixin_metadata.get().fits(0), expected);

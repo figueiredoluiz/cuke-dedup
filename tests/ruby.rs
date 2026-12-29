@@ -240,16 +240,9 @@ fn ruby_struct_helpers_require_closed_loaded_dependencies() {
         ("require_relative 'missing'", false),
     ] {
         fs::write(root.path().join("helper.rb"), helper).unwrap();
-        let output = run_project(root.path(), "steps.rb", &["--fail-on-incomplete"]);
-        let rows = records(output.stdout);
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert_local_mixin_outcome(
-            output.status.code().unwrap(),
-            &rows,
-            &stderr,
-            trusted,
-            helper,
-        );
+        let (exit, rows, stderr) =
+            ruby_jsonl(ruby_cli(root.path(), "steps.rb"), &["--fail-on-incomplete"]);
+        assert_local_mixin_outcome(exit, &rows, &stderr, trusted, helper);
         let expected = if trusted {
             vec!["steps.rb:3 steps.rb:4"]
         } else {
@@ -323,6 +316,23 @@ fn ruby_resolved_load_constants_preserve_registration_findings() {
     }
 }
 
+/// Namespace aliases retain ownership exposure when protected methods can escape through them.
+#[test]
+fn ruby_resolved_load_constants_preserve_alias_exposure() {
+    for (source, trusted) in [
+        ("module Local; def Given(*); end; end", true),
+        ("module Local; end\nCOPY = Local\nclass Reader; def value; COPY; end; end", true),
+        ("VALUE = 1\nCOPY = VALUE\nCOPY", true),
+        ("module Local; def Given(*); end; end\nclass Reader; def value; Local; end; end", false),
+        ("module Local; def Given(*); end; end\nCOPY = Local\nclass Reader; def value; COPY; end; end", false),
+        ("module Local; def Given(*); end; end\nCOPY = Local", false),
+        ("module Local; def Given(*); end; end\nCOPY = ::Local\nOTHER = COPY\nclass Reader; def value; OTHER; end; end", false),
+        ("module Outer; module Local; def Given(*); end; end; COPY = Local; class Reader; def value; COPY; end; end; end", false),
+    ] {
+        assert_closed_helper_outcome(source, trusted);
+    }
+}
+
 /// Missing, unordered or effectful values cannot close an otherwise deferred load phase.
 #[test]
 fn ruby_resolved_load_constants_refuse_uncertain_values() {
@@ -388,16 +398,8 @@ fn ruby_resolved_load_constants_keep_deferred_usage_uncertain() {
 
 /// Checks strict discovery and exact matcher members for one constant provider project.
 fn assert_constant_dependency_project(root: &Path, source: &str, helper: &str, trusted: bool) {
-    let output = run_project(root, "steps.rb", &["--fail-on-incomplete"]);
-    let rows = records(output.stdout);
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_local_mixin_outcome(
-        output.status.code().unwrap(),
-        &rows,
-        &stderr,
-        trusted,
-        source,
-    );
+    let (exit, rows, stderr) = ruby_jsonl(ruby_cli(root, "steps.rb"), &["--fail-on-incomplete"]);
+    assert_local_mixin_outcome(exit, &rows, &stderr, trusted, source);
     let expected = if trusted {
         vec!["steps.rb:5 steps.rb:6"]
     } else {
@@ -418,6 +420,8 @@ fn assert_constant_dependency_project(root: &Path, source: &str, helper: &str, t
 fn ruby_resolved_load_constants_require_ordered_dependencies() {
     for (before, helper, trusted) in [
         (true, "module Local; VALUE = 1; end", true),
+        (true, "module Local; VALUE = 1; end\nCOPY = Local", true),
+        (true, "module Local; VALUE = 1; def Given(*); end; end\nCOPY = Local\nclass Reader; def value; COPY; end; end", false),
         (false, "module Local; VALUE = 1; end", false),
         (true, "module Local; VALUE = work(); end", false),
         (true, "module Local; VALUE = 1; VALUE = 2; end", false),

@@ -67,11 +67,11 @@ impl<'a> Graph<'a> {
                     .reference(value, unit)
                     .is_some_and(|key| self.load_constant_available(&key, value, unit, &namespaces))
             {
-                if !self.admit_shadow_entries(2) {
+                if !self.admit_shadow_entries(1) {
                     return None;
                 }
+                // Only statements are inert; assignment RHS references still expose their owner.
                 result[unit].insert(node.start_byte());
-                result[unit].insert(value.start_byte());
             }
         }
         (!self.budget_exhausted()).then_some(result)
