@@ -17,6 +17,8 @@ use super::{
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
+mod methods;
+pub(super) use methods::ordinary_method;
 mod structs;
 pub(super) use structs::{candidate as struct_candidate, receiver as struct_receiver};
 
@@ -608,10 +610,10 @@ fn mixin_regex_supported(node: Node<'_>, source: &str) -> bool {
     })
 }
 
-/// The class or module declaration whose body directly holds the instance-method definition
-/// that `call` sits in, if any. The caller decides whether that declaration is in the load phase.
+/// The direct root, class or module scope holding the plain method that contains `call`.
+/// The caller must establish closed loading and, for declarations, namespace ownership.
 pub(super) fn contained_scope(call: Node<'_>) -> Option<Node<'_>> {
-    ancestors(call)
+    let parent = ancestors(call)
         .find(|node| {
             matches!(
                 node.kind(),
@@ -619,10 +621,14 @@ pub(super) fn contained_scope(call: Node<'_>) -> Option<Node<'_>> {
             )
         })
         .filter(|method| method.kind() == "method")
-        .and_then(|method| method.parent())
-        .filter(|body| body.kind() == "body_statement")
-        .and_then(|body| body.parent())
-        .filter(|scope| matches!(scope.kind(), "class" | "module"))
+        .and_then(|method| method.parent())?;
+    match parent.kind() {
+        "program" => Some(parent),
+        "body_statement" => parent
+            .parent()
+            .filter(|scope| matches!(scope.kind(), "class" | "module")),
+        _ => None, // fail-closed: conditional, nested and wrapped definitions have no direct owner.
+    }
 }
 
 /// Top-level `require`/`require_relative` calls of `program`.
@@ -665,7 +671,12 @@ impl StatementPolicy<'_> {
             .all(|statement| match statement.kind() {
                 "comment" => true,
                 "class" | "module" => self.declaration_allowed(statement, depth),
-                "method" => depth > 0,
+                "method" => {
+                    depth > 0
+                        || statement.child_by_field_name("name").is_some_and(|name| {
+                            methods::ordinary_root_method(text(name, self.source))
+                        })
+                }
                 "assignment" | "constant" | "scope_resolution" => (self.constants)(statement),
                 "call" => {
                     if depth > 0 {

@@ -4,7 +4,7 @@ use super::{Graph, Node, Position};
 use crate::contained_read::input::InputRoots;
 use crate::resource_limits::{WorkBudget, MAX_DEPENDENCY_CANDIDATE_PROBES};
 use crate::ruby::dependencies::{current_load_target, static_load_request};
-use crate::ruby::{bindings::semantic_children, load_phase, protected_method, text};
+use crate::ruby::{bindings::semantic_children, load_phase, text};
 use crate::source_adapter::{LoadRequestEvidence, SourceLoadRequest};
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::path::Path;
@@ -944,36 +944,10 @@ fn plain_body<'a>(
             }
             "method" => statement
                 .child_by_field_name("name")
-                .is_some_and(|name| ordinary_method(text(name, source))),
+                .is_some_and(|name| load_phase::ordinary_method(text(name, source))),
             _ => false, // fail-closed: singleton methods, nested owners and dynamic effects are unproven.
         })
         .then_some(statements)
-}
-
-/// Whether installing a method leaves registrar, mixin dispatch and load-time callbacks intact.
-fn ordinary_method(name: &str) -> bool {
-    !protected_method(name)
-        && !matches!(
-            name,
-            "include"
-                | "extend"
-                | "prepend"
-                | "included"
-                | "extended"
-                | "prepended"
-                | "append_features"
-                | "extend_object"
-                | "prepend_features"
-                | "method_added"
-                | "method_removed"
-                | "method_undefined"
-                | "singleton_method_added"
-                | "singleton_method_removed"
-                | "singleton_method_undefined"
-                | "const_added"
-                | "const_missing"
-                | "inherited"
-        )
 }
 
 /// Checks whether a direct root declaration body contains a candidate for the mixin pass.

@@ -204,10 +204,11 @@ impl RegistrationEffects {
             if closed
                 && node.kind() == "call"
                 && super::load_phase::contained_scope(node).is_some_and(|scope| {
-                    declarations
-                        .scopes
-                        .get(&scope.id())
-                        .is_some_and(Option::is_some)
+                    scope.kind() == "program"
+                        || declarations
+                            .scopes
+                            .get(&scope.id())
+                            .is_some_and(Option::is_some)
                 })
             {
                 effects
