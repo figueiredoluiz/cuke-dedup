@@ -90,3 +90,68 @@ fn legacy_partial_events_keep_exact_policy_and_positive_controls() {
         );
     }
 }
+
+/// Verify real parsed usage controls final unused findings without dropping the registration.
+fn assert_indirect_usage_outcome(
+    source: &str,
+    unknown: bool,
+    file: &SourceFile,
+    config: &crate::config::Config,
+) {
+    let (definitions, _) = super::super::extract("Given('unused') { work() }", file).unwrap();
+    let (usage, _) = super::super::extract(source, file).unwrap();
+    let outcome = crate::analysis::analyze_with_step_usage(
+        definitions.definitions,
+        vec![],
+        config,
+        &usage.indirect_usage.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(outcome.result.definitions.len(), 1, "{source}");
+    let rules: Vec<_> = outcome.result.findings.iter().map(|f| f.rule).collect();
+    let expected_rules = if unknown {
+        vec![]
+    } else {
+        vec![Rule::UnusedDefinition]
+    };
+    assert_eq!(rules, expected_rules, "{source}");
+    let expected_incomplete = if unknown {
+        vec!["Ruby indirect step usage is unresolved; unused-definition findings are disabled"]
+    } else {
+        vec![]
+    };
+    assert_eq!(outcome.incomplete, expected_incomplete, "{source}");
+}
+
+/// Keep unused findings conservative for overridden step methods while unrelated helpers retain them.
+#[test]
+fn overridden_step_methods_disable_unused_definition_findings() {
+    use crate::model::Severity;
+    let root = tempfile::tempdir().unwrap();
+    let file = SourceFile {
+        path: root.path().join("steps.rb"),
+        language: crate::ruby::RUBY,
+    };
+    let mut config = crate::config::Config::load(root.path(), Default::default()).unwrap();
+    config
+        .rules
+        .insert(Rule::UnusedDefinition, Severity::Warning);
+    for (source, unknown) in [
+        ("def step(*args); end", true),
+        ("def steps(*args); end", true),
+        ("def self.step(*args); end", true),
+        ("def self.steps(*args); end", true),
+        ("class Helper; def step(*args); end; end", true),
+        ("class Helper; def self.steps(*args); end; end", true),
+        ("def helper; end", false),
+        ("def self.helper; end", false),
+        ("class Helper; def helper; end; end", false),
+        ("def stepper; end", false),
+        ("def self.steps_extra; end", false),
+        ("step 'other'", false),
+        ("steps 'other'", true),
+        ("def helper(", true),
+    ] {
+        assert_indirect_usage_outcome(source, unknown, &file, &config);
+    }
+}

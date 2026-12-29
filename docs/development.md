@@ -403,6 +403,17 @@ cargo mutants \
 node scripts/check/check-mutation-score.mjs mutants.out/outcomes.json 90
 ```
 
+The Ruby frontend lane independently applies the same 90% minimum to registrar recognition, numeric version literals and extraction-default fields. Its [configuration](../.cargo/mutants-ruby.toml) runs the Ruby library tests against mutations in those decisions; it does not measure the entire Ruby frontend. Both lanes require a successful baseline, viable mutants and no timeouts. Use cargo-mutants 27.1.0, as pinned in the workflow:
+
+```sh
+cargo +stable mutants \
+  --config .cargo/mutants-ruby.toml \
+  --cargo-arg=--locked \
+  --jobs 1 \
+  --jobserver-tasks 2
+node scripts/check/check-mutation-score.mjs mutants.out/outcomes.json 90
+```
+
 ## Packaging notes
 
 The Python packaging utility uses only the standard library to create deterministic `tar.gz` and

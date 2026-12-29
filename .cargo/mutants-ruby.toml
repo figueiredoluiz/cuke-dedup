@@ -1,0 +1,12 @@
+profile = "mutants"
+all_features = true
+minimum_test_timeout = 60.0
+build_timeout_multiplier = 3.0
+timeout_multiplier = 4.0
+gitignore = true
+copy_vcs = false
+copy_target = false
+additional_cargo_test_args = ["--lib", "ruby::"]
+# The pinned tool also emits struct-default field deletions in these files.
+examine_globs = ["src/ruby.rs", "src/ruby/load_phase/versions.rs"]
+examine_re = ['^src/ruby\.rs:.*\bregistration\b|^src/ruby/load_phase/versions\.rs:.*\bnumeric_version\b']
