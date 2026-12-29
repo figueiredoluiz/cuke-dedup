@@ -6895,21 +6895,42 @@
       "tests": [
         {
           "name": "mixed_feature_links_keep_owner_and_project_related_changes",
-          "requiredStatus": "partial",
-          "rationale": "The Linux Git fixture checks mixed Ruby and JavaScript final findings for native alias changes and unrelated controls; other native platforms and runnable Ruby comparison evidence remain open.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The Linux Ruby evidence target executes the full mixed JS/Ruby matrix: target and staged edits, shared aliases, retargets, unchanged and unrelated controls, omitted sources, exact findings and completeness. Other native hosts remain explicitly deferred.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/feature_link_changes.rs",
+            "name": "ruby_git_feature_link_change_contracts",
+            "platforms": [
+              "linux"
+            ]
+          }
         },
         {
           "name": "mixed_over_budget_feature_link_aborts_before_reporting",
-          "requiredStatus": "partial",
-          "rationale": "The Linux mixed Git fixture checks that an excessive native link chain cannot publish either suite's findings; other native platforms and runnable Ruby comparison evidence remain open.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The Linux Ruby evidence target runs the mixed over-budget chain beside an independent JavaScript positive, asserting the hop-limit diagnostic and no partial report. Other native hosts remain explicitly deferred.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/feature_link_changes.rs",
+            "name": "ruby_git_feature_link_change_contracts",
+            "platforms": [
+              "linux"
+            ]
+          }
         },
         {
           "name": "mixed_post_projection_edits_abort_before_any_report",
-          "requiredStatus": "partial",
-          "rationale": "The Linux mixed Git fixture checks that late Ruby link and source changes abort before either suite reports findings; other native platforms and runnable Ruby comparison evidence remain open.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The Linux Ruby evidence target runs late Ruby source and alias changes beside a selected JavaScript control, asserting the observed-change cause and no partial output. Other native hosts remain explicitly deferred.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/feature_link_changes.rs",
+            "name": "ruby_git_feature_link_change_contracts",
+            "platforms": [
+              "linux"
+            ]
+          }
         }
       ]
     },
@@ -6917,15 +6938,29 @@
       "tests": [
         {
           "name": "changed_feature_link_chain_projects_only_related_findings",
-          "requiredStatus": "partial",
-          "rationale": "The Linux Git chain projection is shared input behavior, but this CLI fixture proves final JavaScript findings only; Ruby and other native platforms need separate runnable evidence.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The Linux Ruby evidence target reuses every chain projection row with explicit Ruby input: native, staged, mode, retargeted, materialized, omitted, denied, boundary, unchanged and unrelated states, exact finding paths, step counts, completeness and exit. Other native hosts remain explicitly deferred.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/feature_link_changes.rs",
+            "name": "ruby_git_feature_link_change_contracts",
+            "platforms": [
+              "linux"
+            ]
+          }
         },
         {
           "name": "changed_feature_link_uses_repository_scope_for_nested_roots",
-          "requiredStatus": "partial",
-          "rationale": "The nested Git scope is shared input behavior, but this CLI fixture proves final JavaScript findings only; Ruby and other native platforms need separate runnable evidence.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The Linux Ruby evidence target checks final related-alias findings and a complete unrelated zero-finding control for a project nested inside the Git repository. Other native hosts remain explicitly deferred.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/feature_link_changes.rs",
+            "name": "ruby_git_feature_link_change_contracts",
+            "platforms": [
+              "linux"
+            ]
+          }
         },
         {
           "name": "over_budget_feature_link_fails_before_reporting",
@@ -6936,15 +6971,42 @@
         },
         {
           "name": "reversible_git_query_edits_cannot_hide_linked_feature_findings",
-          "requiredStatus": "partial",
-          "rationale": "The Linux Git comparison fixture proves that reversible source and link edits fail before a complete JavaScript report; other native platforms and Ruby findings require separate runnable evidence.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The Linux Ruby evidence target checks real Ruby findings before reversible content, mode and link edits, then asserts the query-change diagnostic and no partial report. Other native hosts remain explicitly deferred.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/feature_link_changes.rs",
+            "name": "ruby_git_feature_link_change_contracts",
+            "platforms": [
+              "linux"
+            ]
+          }
         },
         {
           "name": "ignored_indexed_target_cannot_hide_a_linked_finding",
-          "requiredStatus": "partial",
-          "rationale": "A force-added ignored target remains a changed Git input even if it disappears during a live query; the final JavaScript report must fail closed rather than omit its alias finding.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "The Linux Ruby evidence target checks the finding for a force-added ignored target, then requires the query-change diagnostic and no partial report when that source disappears during Git queries. Other native hosts remain explicitly deferred.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/feature_link_changes.rs",
+            "name": "ruby_git_feature_link_change_contracts",
+            "platforms": [
+              "linux"
+            ]
+          }
+        },
+        {
+          "name": "ruby_git_feature_link_change_contracts",
+          "requiredStatus": "rust-evidence",
+          "rationale": "Runs real Ruby chain, nested-root and live-query matrices with retained positive and contrary controls, plus all mixed JS/Ruby cases. Native execution is required on Linux; other hosts remain explicitly deferred.",
+          "behaviorClass": "ruby-behavior",
+          "evidenceTest": {
+            "file": "tests/feature_link_changes.rs",
+            "name": "ruby_git_feature_link_change_contracts",
+            "platforms": [
+              "linux"
+            ]
+          }
         }
       ]
     },

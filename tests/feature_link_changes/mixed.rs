@@ -185,7 +185,7 @@ fn mixed_post_projection_edit(kind: &str) -> std::process::Output {
         RUBY_FEATURE.replace("# old", "# after"),
     )
     .unwrap();
-    git_shim_command(shim.path(), &script, root)
+    git_shim_command(shim.path(), &script, root, "js")
         .env("FIXTURE_SWAP_KIND", kind)
         .env("FIXTURE_LATE_FILE", shim.path().join("late"))
         .env("FIXTURE_SOURCE", root.join("ruby-target.data"))
@@ -207,4 +207,11 @@ fn mixed_post_projection_edits_abort_before_any_report() {
             "{kind}: {output:?}"
         );
     }
+}
+
+/// Executes every mixed-suite Git selection and live-edit control for the Ruby evidence target.
+pub(super) fn ruby_mixed_git_contracts() {
+    mixed_feature_links_keep_owner_and_project_related_changes();
+    mixed_over_budget_feature_link_aborts_before_reporting();
+    mixed_post_projection_edits_abort_before_any_report();
 }
