@@ -237,9 +237,10 @@ pub(super) fn closed(
     source: &str,
     mixins: Option<&BTreeSet<usize>>,
     superclasses: Option<&BTreeSet<usize>>,
+    constants: Option<&BTreeSet<usize>>,
 ) -> bool {
     syntax_error(program, source).is_none()
-        && closed_statements(program, source, mixins, superclasses)
+        && closed_statements(program, source, mixins, superclasses, constants)
 }
 
 /// Checks the load statements of an already syntax-validated source snapshot.
@@ -248,8 +249,26 @@ pub(super) fn closed_statements(
     source: &str,
     mixins: Option<&BTreeSet<usize>>,
     superclasses: Option<&BTreeSet<usize>>,
+    constants: Option<&BTreeSet<usize>>,
 ) -> bool {
-    statements_allowed(program, source, 0, mixins, superclasses)
+    closed_candidates(
+        program,
+        source,
+        superclasses,
+        &|node| mixins.is_some_and(|sites| sites.contains(&node.start_byte())),
+        &|node| constants.is_some_and(|sites| sites.contains(&node.start_byte())),
+    )
+}
+
+/// Shares the allowlist for cheap shape refusal before allocating optional constant evidence.
+pub(super) fn closed_candidates(
+    program: Node<'_>,
+    source: &str,
+    superclasses: Option<&BTreeSet<usize>>,
+    mixins: &dyn Fn(Node<'_>) -> bool,
+    constants: &dyn Fn(Node<'_>) -> bool,
+) -> bool {
+    statements_allowed(program, source, 0, mixins, superclasses, constants)
 }
 
 /// Verifies eager DSL calls while preparing mixin evidence for an exact source snapshot.
@@ -627,8 +646,9 @@ fn statements_allowed(
     scope: Node<'_>,
     source: &str,
     depth: usize,
-    mixins: Option<&BTreeSet<usize>>,
+    mixins: &dyn Fn(Node<'_>) -> bool,
     superclasses: Option<&BTreeSet<usize>>,
+    constants: &dyn Fn(Node<'_>) -> bool,
 ) -> bool {
     let mut cursor = scope.walk();
     let statements: Vec<_> = scope.named_children(&mut cursor).collect();
@@ -637,12 +657,13 @@ fn statements_allowed(
         .all(|statement| match statement.kind() {
             "comment" => true,
             "class" | "module" => {
-                declaration_allowed(statement, source, depth, mixins, superclasses)
+                declaration_allowed(statement, source, depth, mixins, superclasses, constants)
             }
             "method" => depth > 0,
+            "assignment" | "constant" | "scope_resolution" => constants(statement),
             "call" => {
                 if depth > 0 {
-                    mixins.is_some_and(|calls| calls.contains(&statement.start_byte()))
+                    mixins(statement)
                 } else {
                     call_allowed(statement, source, None)
                 }
@@ -657,8 +678,9 @@ fn declaration_allowed(
     declaration: Node<'_>,
     source: &str,
     depth: usize,
-    mixins: Option<&BTreeSet<usize>>,
+    mixins: &dyn Fn(Node<'_>) -> bool,
     superclasses: Option<&BTreeSet<usize>>,
+    constants: &dyn Fn(Node<'_>) -> bool,
 ) -> bool {
     let fresh = depth < MAX_DECLARATION_DEPTH
         && (declaration.child_by_field_name("superclass").is_none()
@@ -667,9 +689,9 @@ fn declaration_allowed(
             .child_by_field_name("name")
             .is_some_and(|name| fresh_path(text(name, source), depth > 0));
     fresh
-        && declaration
-            .child_by_field_name("body")
-            .is_none_or(|body| statements_allowed(body, source, depth + 1, mixins, superclasses))
+        && declaration.child_by_field_name("body").is_none_or(|body| {
+            statements_allowed(body, source, depth + 1, mixins, superclasses, constants)
+        })
 }
 
 /// A constant path whose segments are plain constants and that cannot name a Ruby core constant or
@@ -862,7 +884,15 @@ fn transformer(value: Node<'_>, source: &str) -> bool {
 
 /// A literal that evaluates without calling user code: an uninterpolated string, regex or symbol,
 /// a number, `true`, `false` or `nil`.
-fn literal(node: Node<'_>) -> bool {
+pub(super) fn literal(node: Node<'_>) -> bool {
+    literal_candidate(node)
+        && !super::descendants(node)
+            .iter()
+            .any(|inner| inner.kind() == "interpolation")
+}
+
+/// A cheap scalar syntax candidate; interpolation is checked only after proof-work admission.
+pub(super) fn literal_candidate(node: Node<'_>) -> bool {
     matches!(
         node.kind(),
         "string"
@@ -874,9 +904,7 @@ fn literal(node: Node<'_>) -> bool {
             | "true"
             | "false"
             | "nil"
-    ) && !super::descendants(node)
-        .iter()
-        .any(|inner| inner.kind() == "interpolation")
+    )
 }
 
 #[cfg(test)]

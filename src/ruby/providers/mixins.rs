@@ -33,6 +33,7 @@ impl MixinLoad {
 pub(super) struct MixinProof {
     pub(super) sites: Vec<BTreeSet<usize>>,
     pub(super) superclasses: Vec<BTreeSet<usize>>,
+    pub(super) constants: Vec<BTreeSet<usize>>,
     pub(super) local_declarations: BTreeMap<usize, BTreeSet<usize>>,
     pub(super) paths: Vec<Arc<Path>>,
     pub(super) loads: Vec<MixinLoad>,
@@ -74,6 +75,11 @@ impl<'a> Graph<'a> {
             return None;
         }
         let superclasses = self.struct_superclasses()?;
+        let constants = if self.constant_shapes_closed(&superclasses) {
+            self.load_constants()?
+        } else {
+            vec![BTreeSet::new(); self.units.len()]
+        };
         let operands = self.mixin_operands()?;
         let mut lexical_declarations = LexicalDeclarations::new();
         let shadows = self.mixin_shadows(&operands, &mut lexical_declarations)?;
@@ -89,7 +95,8 @@ impl<'a> Graph<'a> {
                 if !self.fresh_root(declaration, &input.source) {
                     continue;
                 }
-                let Some(body) = plain_body(declaration, &input.source) else {
+                let Some(body) = plain_body(declaration, &input.source, Some(&constants[unit]))
+                else {
                     continue;
                 };
                 if self.charge_proof_work(body.len()) {
@@ -115,6 +122,7 @@ impl<'a> Graph<'a> {
                     &input.source,
                     Some(&sites),
                     Some(&superclasses[unit]),
+                    Some(&constants[unit]),
                 )
                 || !load_phase::mixin_eager_calls_supported(root, &input.source, |work| {
                     !self.charge_proof_work(work)
@@ -127,7 +135,10 @@ impl<'a> Graph<'a> {
             }
             result.push(sites);
         }
-        if result.iter().all(BTreeSet::is_empty) && superclasses.iter().all(BTreeSet::is_empty) {
+        if result.iter().all(BTreeSet::is_empty)
+            && superclasses.iter().all(BTreeSet::is_empty)
+            && constants.iter().all(BTreeSet::is_empty)
+        {
             return None;
         }
         self.check_declaration_kinds(&mut lexical_declarations, &shadows.local_declarations)?;
@@ -140,6 +151,7 @@ impl<'a> Graph<'a> {
         Some(MixinProof {
             sites: result,
             superclasses,
+            constants,
             local_declarations: shadows.local_declarations,
             loads: self.current_mixin_loads(roots, &paths)?,
             paths,
@@ -272,7 +284,7 @@ impl<'a> Graph<'a> {
             if !self.fresh_root(*declaration, source) {
                 continue;
             }
-            let Some(body) = plain_body(*declaration, source) else {
+            let Some(body) = plain_body(*declaration, source, None) else {
                 continue;
             };
             if self.charge_proof_work(body.len().saturating_add(1)) {
@@ -380,7 +392,9 @@ impl<'a> Graph<'a> {
 }
 
 /// Visits namespace declarations in eager top-level and class/module statement lists.
-fn eager_declarations(root: Node<'_>) -> impl Iterator<Item = (Option<Node<'_>>, Node<'_>)> {
+pub(super) fn eager_declarations(
+    root: Node<'_>,
+) -> impl Iterator<Item = (Option<Node<'_>>, Node<'_>)> {
     let mut pending: Vec<_> = semantic_children(root)
         .into_iter()
         .map(|node| (None, node))
@@ -432,7 +446,7 @@ struct Reopening<'a> {
 
 impl<'a> Graph<'a> {
     /// Charges index entries before retaining them and records a refused allocation.
-    fn admit_shadow_entries(&self, count: usize) -> bool {
+    pub(super) fn admit_shadow_entries(&self, count: usize) -> bool {
         let mut budget = self.mixin_metadata.get();
         let exceeded = budget.charge(NAMESPACE_ENTRY_BYTES.saturating_mul(count));
         self.mixin_metadata.set(budget);
@@ -910,8 +924,13 @@ impl<'a> Graph<'a> {
     }
 }
 
-/// Allows ordinary methods and direct calls only. A caller must prove the effect of every call.
-fn plain_body<'a>(declaration: Node<'a>, source: &str) -> Option<Vec<Node<'a>>> {
+/// Allows ordinary methods, direct calls and separately proven constant statements.
+/// A caller must prove every call; operands keep their original method-only contract.
+fn plain_body<'a>(
+    declaration: Node<'a>,
+    source: &str,
+    constants: Option<&BTreeSet<usize>>,
+) -> Option<Vec<Node<'a>>> {
     let statements = declaration
         .child_by_field_name("body")
         .map(semantic_children)
@@ -920,6 +939,9 @@ fn plain_body<'a>(declaration: Node<'a>, source: &str) -> Option<Vec<Node<'a>>> 
         .iter()
         .all(|statement| match statement.kind() {
             "call" => true,
+            "assignment" | "constant" | "scope_resolution" => {
+                constants.is_some_and(|sites| sites.contains(&statement.start_byte()))
+            }
             "method" => statement
                 .child_by_field_name("name")
                 .is_some_and(|name| ordinary_method(text(name, source))),

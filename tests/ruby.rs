@@ -116,7 +116,7 @@ fn assert_local_mixin_outcome(
 }
 
 /// Checks exact retained matcher locations, strict completeness and contrary withdrawal.
-fn assert_struct_helper_outcome(prelude: &str, trusted: bool) {
+fn assert_closed_helper_outcome(prelude: &str, trusted: bool) {
     let first = prelude.bytes().filter(|byte| *byte == b'\n').count() + 2;
     let source = format!("{prelude}\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
     let (exit, rows, stderr) = ruby_records_run(
@@ -172,14 +172,14 @@ fn ruby_struct_helpers_preserve_registration_findings() {
     ] {
         for prefix in ["", composition] {
             let source = format!("{prefix}# helper declaration\nclass Shape{superclass}; def ordinary; :ok; end; end");
-            assert_struct_helper_outcome(&source, true);
+            assert_closed_helper_outcome(&source, true);
         }
     }
-    assert_struct_helper_outcome(
+    assert_closed_helper_outcome(
         &format!("{composition}module Support; class Shape < ::Struct.new(:name); end; end"),
         true,
     );
-    assert_struct_helper_outcome(&format!("{composition}module Support; module Struct; end; class Shape < ::Struct.new(:name); end; end"), true);
+    assert_closed_helper_outcome(&format!("{composition}module Support; module Struct; end; class Shape < ::Struct.new(:name); end; end"), true);
 }
 
 /// Unknown or eager constructors and conflicting class owners cannot acquire registration trust.
@@ -201,7 +201,7 @@ fn ruby_struct_helpers_refuse_unproven_constructors() {
         "Struct.new(:name, &handler)",
         "Object",
     ] {
-        assert_struct_helper_outcome(
+        assert_closed_helper_outcome(
             &format!("{composition}class Shape < {superclass}; end"),
             false,
         );
@@ -215,7 +215,7 @@ fn ruby_struct_helpers_refuse_unproven_constructors() {
         "def Struct.new(*); Object.class_eval { define_method(:Given) {} }; Class.new; end\nclass Shape < Struct.new(:name); end",
         "def Struct.inherited(child); Object.class_eval { define_method(:Given) {} }; end\nclass Shape < Struct.new(:name); end",
     ] {
-        assert_struct_helper_outcome(&format!("{composition}{prelude}"), false);
+        assert_closed_helper_outcome(&format!("{composition}{prelude}"), false);
     }
 }
 
@@ -281,6 +281,173 @@ fn ruby_struct_helpers_preserve_deferred_usage_uncertainty() {
             "{source}: {stderr}"
         );
         assert!(!stderr.contains("withdrawn by"), "{source}: {stderr}");
+    }
+}
+
+/// Resolved constant statements preserve registrations without evaluating arbitrary expressions.
+#[test]
+fn ruby_resolved_load_constants_preserve_registration_findings() {
+    let composition =
+        "module Formatting; def format; :ok; end; end\nclass Receiver; include Formatting; end\n";
+    for prelude in [
+        "",
+        "VALUE = 1\nVALUE",
+        "VALUE = 1\n::VALUE",
+        "VALUE = 'literal'\nCOPY = VALUE\nCOPY",
+        "module Local; end\nLocal",
+        "module Local; VALUE = 1; end\nLocal::VALUE",
+        "module Local; VALUE = 1; end\nCOPY = ::Local::VALUE\nCOPY",
+        "module Local; VALUE = 1; VALUE; end",
+        "module Outer; VALUE = 1; module Inner; VALUE; end; end",
+        "VALUE = 1\nmodule Local; VALUE = 2; VALUE; ::VALUE; end",
+        "class Local; VALUE = 1; VALUE; end",
+        "module Local; end\nCOPY = Local\nCOPY",
+        "VALUE = 1; VALUE\nclass Shape < Struct.new(:name); def ordinary; :ok; end; end",
+        "module OwnMixin; end\nclass OwnReceiver; VALUE = 1; VALUE; include OwnMixin; end",
+        "VALUE = 1\nmodule OwnMixin; end\nclass OwnReceiver; include OwnMixin; ::VALUE; end",
+    ] {
+        for prefix in ["", composition] {
+            assert_closed_helper_outcome(&format!("{prefix}{prelude}"), true);
+        }
+    }
+    for value in [
+        "1.5",
+        "true",
+        "false",
+        "nil",
+        ":literal",
+        "'string'",
+        "/literal/",
+    ] {
+        assert_closed_helper_outcome(&format!("{composition}VALUE = {value}\nVALUE"), true);
+    }
+}
+
+/// Missing, unordered or effectful values cannot close an otherwise deferred load phase.
+#[test]
+fn ruby_resolved_load_constants_refuse_uncertain_values() {
+    let composition = "module Formatting; end\nclass Receiver; include Formatting; end\n";
+    for prelude in [
+        "MISSING",
+        "VALUE\nVALUE = 1",
+        "COPY = VALUE\nVALUE = 1",
+        "VALUE = OTHER\nOTHER = VALUE",
+        "VALUE = 1\nVALUE = 2\nVALUE",
+        "VALUE = 1 if condition\nVALUE",
+        "VALUE ||= 1\nVALUE",
+        "class Helper; def dormant; VALUE ||= 1; end; end\nHelper::VALUE",
+        "class Helper; def dormant; VALUE &&= 1; end; end\nHelper::VALUE",
+        "class Helper; def dormant; VALUE += 1; end; end\nHelper::VALUE",
+        "module Helper; def dormant; VALUE ||= 1; end; end\nHelper::VALUE",
+        "class Helper; def dormant; ::VALUE ||= 1; end; end\nVALUE",
+        "class Helper; def dormant; VALUE ||= 1; end; end\nCOPY = Helper::VALUE\nCOPY",
+        "if false; class Helper; VALUE = 1; end; end\nHelper::VALUE",
+        "later do; class Helper; VALUE = 1; end; end\nHelper::VALUE",
+        "VALUE = work()\nVALUE",
+        "VALUE = [1]\nVALUE",
+        "VALUE = 1 + 2\nVALUE",
+        "VALUE = \"#{work()}\"\nVALUE",
+        "VALUE = 1\nconsume(VALUE)",
+        "VALUE = 1\nmodule Local; VALUE; VALUE = 2; end",
+        "module Local; VALUE = 1; end\nCOPY = Local\nCOPY::VALUE",
+        "module Local; VALUE = 1; end\nLocal::VALUE = 2",
+        "module Local; end\nclass Local; end\nLocal",
+        "module Local; def self.const_missing(name); send(name); end; end\nLocal::MISSING",
+        "VALUE = 1\nclass Local < ::Struct.new(:name); VALUE; end",
+        "module Outer; VALUE = 1; end\nmodule OwnMixin; end\nmodule OwnMixin::Outer; end\nclass OwnReceiver; include OwnMixin; Outer::VALUE; end",
+    ] {
+        assert_closed_helper_outcome(&format!("{composition}{prelude}"), false);
+    }
+}
+
+/// Constant recovery preserves the helper-only diagnostic rather than granting indirect-usage trust.
+#[test]
+fn ruby_resolved_load_constants_keep_deferred_usage_uncertain() {
+    for prelude in [
+        "",
+        "VALUE = 1\nVALUE\n",
+        "module Local; VALUE = 1; end\nLocal::VALUE\n",
+    ] {
+        let source = format!("{prelude}class Helper; def log(level, message); logger.send(level, message); end; end\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+        let (exit, rows, stderr) = analyze(&source, &["--fail-on-incomplete"]);
+        assert_eq!(exit, 2, "{source}: {stderr}");
+        assert_discovery(rows.as_array().unwrap(), 2, true, &source);
+        let first = prelude.lines().count() + 2;
+        assert_eq!(
+            ruby_rule_locations(rows.as_array().unwrap(), "duplicate-matcher"),
+            [format!("steps.rb:{first} steps.rb:{}", first + 1)],
+            "{source}"
+        );
+        assert!(
+            stderr.contains("indirect step usage is unresolved"),
+            "{source}: {stderr}"
+        );
+        assert!(!stderr.contains("withdrawn by"), "{source}: {stderr}");
+    }
+}
+
+/// Checks strict discovery and exact matcher members for one constant provider project.
+fn assert_constant_dependency_project(root: &Path, source: &str, helper: &str, trusted: bool) {
+    let output = run_project(root, "steps.rb", &["--fail-on-incomplete"]);
+    let rows = records(output.stdout);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_local_mixin_outcome(
+        output.status.code().unwrap(),
+        &rows,
+        &stderr,
+        trusted,
+        source,
+    );
+    let expected = if trusted {
+        vec!["steps.rb:5 steps.rb:6"]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(
+        ruby_rule_locations(&rows, "duplicate-matcher"),
+        expected,
+        "{source}: {helper}: {stderr}"
+    );
+    if trusted {
+        assert_eq!(stderr, "");
+    }
+}
+
+/// Cross-file constants require an earlier resolved load and unique closed provider declarations.
+#[test]
+fn ruby_resolved_load_constants_require_ordered_dependencies() {
+    for (before, helper, trusted) in [
+        (true, "module Local; VALUE = 1; end", true),
+        (false, "module Local; VALUE = 1; end", false),
+        (true, "module Local; VALUE = work(); end", false),
+        (true, "module Local; VALUE = 1; VALUE = 2; end", false),
+        (
+            true,
+            "require_relative 'missing'\nmodule Local; VALUE = 1; end",
+            false,
+        ),
+        (
+            true,
+            "require_relative 'steps'\nmodule Local; VALUE = 1; end",
+            false,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("usage.feature"),
+            "Feature: Usage\n Scenario: One\n  Given same\n",
+        )
+        .unwrap();
+        fs::write(root.path().join("helper.rb"), helper).unwrap();
+        let load = "require_relative 'helper'";
+        let prelude = if before {
+            format!("{load}\nLocal::VALUE")
+        } else {
+            format!("Local::VALUE\n{load}")
+        };
+        let source = format!("{prelude}\nmodule Formatting; end\nclass Receiver; include Formatting; end\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+        fs::write(root.path().join("steps.rb"), &source).unwrap();
+        assert_constant_dependency_project(root.path(), &source, helper, trusted);
     }
 }
 
@@ -2228,6 +2395,7 @@ fn ruby_local_mixins_require_matching_suite_snapshots() {
             "class Shape < Struct.new(:name); end\n",
             "module Neighbor; end\n",
         ),
+        ("VALUE = 1; VALUE\n", "module Neighbor; end\n"),
         ("", composition),
         (composition, "module Neighbor; end\n\0# hidden tail"),
     ] {

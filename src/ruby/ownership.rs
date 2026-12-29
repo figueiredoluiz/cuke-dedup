@@ -62,7 +62,9 @@ impl RegistrationEffects {
         // Containment needs a finalized session to see the whole suite; without one it never applies.
         let mixins = proof.map(|proof| &proof.load_mixins);
         let superclasses = proof.map(|proof| &proof.load_superclasses);
-        let closed = finalized && super::load_phase::closed(root, source, mixins, superclasses);
+        let constants = proof.map(|proof| &proof.load_constants);
+        let closed =
+            finalized && super::load_phase::closed(root, source, mixins, superclasses, constants);
         let mut effects = Self {
             wrappers: wrappers.effects.clone(),
             open_load_phase: !closed,
@@ -115,6 +117,7 @@ impl RegistrationEffects {
                     .is_some_and(|p| p.kind() == "scope_resolution")
                 && !declaration_name(node)
                 && !world_argument(node, source)
+                && !(closed && constants.is_some_and(|sites| sites.contains(&node.start_byte())))
                 && !proof.is_some_and(|p| p.isolated_constants.contains(&node.start_byte()))
             {
                 if let Some((absolute, parts)) = constant_path(node, source) {

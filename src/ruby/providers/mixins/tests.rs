@@ -175,3 +175,118 @@ fn ruby_struct_helpers_require_unambiguous_constructor_bindings() {
         assert!(!graph.budget_exhausted());
     }
 }
+
+/// Builds the namespace/value graph shared by constant budget boundary checks.
+fn constant_statement_graph<'a>(units: &'a [super::super::Unit]) -> Graph<'a> {
+    use crate::ruby::providers::{qualified, Definition};
+    let mut graph = Graph::new(units, &[]);
+    let root = units[0].tree.root_node();
+    let owner = semantic_children(root)
+        .into_iter()
+        .find(|node| node.kind() == "module")
+        .unwrap();
+    graph.namespaces.insert("Local".into(), 1);
+    graph.root_modules.insert("Local".into(), (0, owner));
+    for assignment in crate::ruby::descendants(root)
+        .into_iter()
+        .filter(|node| node.kind() == "assignment")
+    {
+        let key = qualified(
+            assignment.child_by_field_name("left").unwrap(),
+            &units[0].source,
+        )
+        .unwrap();
+        graph.definitions.insert(
+            key,
+            vec![Definition {
+                unit: 0,
+                assignment,
+                value: assignment.child_by_field_name("right").unwrap(),
+            }],
+        );
+    }
+    graph
+}
+
+const CONSTANT_STATEMENTS: &str =
+    "VALUE = 1\nmodule Local; MEMBER = VALUE; MEMBER; end\nLocal::MEMBER\nLocal\n";
+
+/// Constant facts share sticky work refusal and cannot survive a partial pass.
+#[test]
+fn ruby_constant_statements_refuse_exhausted_proof_work() {
+    let units = [test_unit(CONSTANT_STATEMENTS)];
+    let prepared = || constant_statement_graph(&units);
+    let full = prepared();
+    let count = full.load_mixins(None).unwrap().constants[0].len();
+    assert_eq!(count, 7);
+    let work = full.budget.get().spent().1;
+    for (limit, prior) in (0..=work).map(|limit| (limit, false)).chain([(work, true)]) {
+        let graph = prepared();
+        graph.set_proof_limit(limit);
+        assert_eq!(
+            graph.charge_proof_work(if prior { limit + 1 } else { 0 }),
+            prior
+        );
+        let expected = limit == work && !prior;
+        let proof = graph.load_mixins(None);
+        assert_eq!(
+            proof.map(|proof| proof.constants[0].len()),
+            expected.then_some(count),
+            "{limit}, {prior}"
+        );
+        assert_eq!(graph.budget_exhausted(), !expected);
+    }
+}
+
+/// Metadata refusal before and after retaining a statement must discard every constant fact.
+#[test]
+fn ruby_constant_statements_refuse_partial_metadata() {
+    let units = [test_unit(CONSTANT_STATEMENTS)];
+    let full = constant_statement_graph(&units);
+    assert_eq!(full.load_mixins(None).unwrap().constants[0].len(), 7);
+    let metadata = full.mixin_metadata.get().spent();
+    for (limit, prior) in [0, NAMESPACE_ENTRY_BYTES, metadata - 1, metadata]
+        .into_iter()
+        .map(|limit| (limit, false))
+        .chain([(metadata, true)])
+    {
+        let graph = constant_statement_graph(&units);
+        let mut budget = WorkBudget::new(limit);
+        assert_eq!(budget.charge(if prior { limit + 1 } else { 0 }), prior);
+        graph.mixin_metadata.set(budget);
+        let expected = limit == metadata && !prior;
+        let proof = graph.load_mixins(None);
+        assert_eq!(
+            proof.map(|proof| proof.constants[0].len()),
+            expected.then_some(7),
+            "{limit}, {prior}"
+        );
+        assert_eq!(graph.mixin_metadata.get().fits(0), expected);
+    }
+}
+
+/// Only eager plain declarations in the supported lexical scope can become constant candidates.
+#[test]
+fn ruby_load_constant_candidates_require_eager_plain_scope() {
+    for (source, expected) in [
+        ("VALUE = 1", true),
+        ("module Local; VALUE = 1; end", true),
+        ("class Helper; VALUE = 1; end", true),
+        ("VALUE ||= 1", false),
+        ("if false; class Helper; VALUE = 1; end; end", false),
+        ("later do; class Helper; VALUE = 1; end; end", false),
+        ("module Outer::Inner; VALUE = 1; end", false),
+        ("class Helper < Base; VALUE = 1; end", false),
+    ] {
+        let input = test_unit(source);
+        let assignment = crate::ruby::descendants(input.tree.root_node())
+            .into_iter()
+            .find(|node| matches!(node.kind(), "assignment" | "operator_assignment"))
+            .unwrap();
+        assert_eq!(
+            crate::ruby::providers::constants::candidate(assignment),
+            expected,
+            "{source}"
+        );
+    }
+}
