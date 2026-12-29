@@ -146,10 +146,13 @@ the proof limit. Suites that use only direct step registrations are unaffected.
 | Ambiguous-step and unused-definition suppression work | 100,000,000 units shared per run |
 | Unmatched-suppression advisory work | 10,000,000 units |
 | One matcher-edit or handler-LCS matrix | 100,000,000 estimated units |
+| Cached matcher words during pair verification | 64 MiB of estimated storage, split equally between mixed scopes |
 | Aggregate verification and evidence work | 1,000,000,000 units |
 
 Project configuration and CLI flags may lower candidate and structural limits but cannot raise the
 hard ceilings. Matcher similarity is evaluated before reserving expensive handler-LCS work.
+
+Pair verification caches words only when a near-duplicate or parameterization check needs them. The allowance counts each cached matcher, its lowercase UTF-8 text and an offset for every word. Reusing a matcher costs no additional storage. If a pair needs more storage than remains, verification stops before that pair. The report keeps earlier findings and pair records, counts the remaining comparisons as skipped and marks the analysis incomplete.
 
 Static overlap checks reserve space for each example step before building its text. If preparation reaches a limit, analysis keeps findings from the examples that fit and marks the result incomplete. A preparation cutoff alone does not count as a skipped comparison.
 

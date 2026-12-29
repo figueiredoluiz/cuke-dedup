@@ -153,6 +153,26 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "ruby_matcher_word_cutoff_preserves_verified_prefix",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "src/analysis/pairs/tests.rs",
+            "name": "ruby_matcher_word_cutoff_preserves_verified_prefix"
+          },
+          "rationale": "Ruby definitions exercise an injected retained-word limit in the pair verifier, retaining the exact matcher group and accounting for the skipped structural candidate.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "ruby_matcher_word_budget_does_not_cut_ineligible_pairs",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "src/analysis/pairs/tests.rs",
+            "name": "ruby_matcher_word_budget_does_not_cut_ineligible_pairs"
+          },
+          "rationale": "Ruby handler fingerprints and matcher policy exercise verification of ineligible word checks while preserving independent evidence.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
           "name": "disabled_source_rules_do_not_leak_placeholder_similarity_evidence",
           "requiredStatus": "rust-evidence",
           "evidenceTest": {
@@ -332,6 +352,13 @@
             "name": "ruby_capture_scopes_gate_handler_similarity"
           },
           "rationale": "Ruby handlers bound to distinct allocations, or a bare `__FILE__` handler against a bound one, report handlerSimilarity 0.0 with equal bodies; one shared scope, or a scope against an unscoped handler, report 1.0. The unit table adds the cases a finding cannot show: an effect stream that observed no events, and an unmodelled handler.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "cached_short_words_share_retained_allocations",
+          "requiredStatus": "engine-invariant",
+          "stage": "matcher-text",
+          "rationale": "The shared word cache admits constructed matcher text and its index within the same storage allowance for either adapter.",
           "behaviorClass": "shared-engine-invariant"
         },
         {

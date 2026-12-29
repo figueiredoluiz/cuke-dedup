@@ -2,6 +2,7 @@ use super::string_metrics::matcher_text_similarity;
 #[cfg(test)]
 use crate::model::BehaviorEventRef;
 use crate::model::StepDefinition;
+use crate::resource_limits::WorkBudget;
 
 // Short labels need a slightly stricter composite gate because one changed token occupies a
 // larger fraction of the matcher. The reported score is the stronger of normalized edit
@@ -24,20 +25,94 @@ pub(super) fn matcher_similarity(left: &StepDefinition, right: &StepDefinition) 
     )
 }
 
-/// Lowercased words of the normalized matcher, computed once per definition per analysis and
-/// passed to the word-based helpers below.
-pub(super) fn matcher_words(definition: &StepDefinition) -> Vec<String> {
-    words(matcher_comparison_text(definition))
+/// Lowercased words sharing one UTF-8 buffer and one array of word end offsets.
+#[derive(Default)]
+pub(super) struct MatcherWords {
+    text: Box<str>,
+    ends: Box<[usize]>,
+}
+
+impl MatcherWords {
+    /// Number of words in the cached matcher.
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// Borrows a word using the UTF-8 boundaries recorded during construction.
+    fn word(&self, index: usize) -> &str {
+        let start = if index == 0 { 0 } else { self.ends[index - 1] };
+        &self.text[start..self.ends[index]]
+    }
+
+    /// Borrows cached words in their original order.
+    pub(super) fn iter(&self) -> impl Iterator<Item = &str> + '_ {
+        (0..self.len()).map(|index| self.word(index))
+    }
+}
+
+/// Lowercased words of the normalized matcher, with storage unlimited for ordinary test inputs.
+#[cfg(test)]
+pub(super) fn matcher_words(definition: &StepDefinition) -> MatcherWords {
+    bounded_matcher_words(definition, &mut WorkBudget::new(usize::MAX)).unwrap()
+}
+
+/// Admits both retained buffers before copying any text or allocating offsets.
+pub(super) fn bounded_matcher_words(
+    definition: &StepDefinition,
+    storage: &mut WorkBudget,
+) -> Option<MatcherWords> {
+    let mut words = words(matcher_comparison_text(definition)).peekable();
+    if words.peek().is_none() {
+        return Some(MatcherWords::default());
+    }
+    // Include space for allocator bookkeeping and minimum blocks on both shared buffers.
+    if !storage.admit(2 * 32) {
+        return None;
+    }
+    let mut count = 0;
+    let mut bytes = 0;
+    for word in words.clone() {
+        // Context only changes which Greek sigma is emitted, and both forms have the same
+        // UTF-8 width. Each input scalar emits at least one byte, bounding the conversion.
+        let width = if word.is_ascii() {
+            word.len()
+        } else {
+            word.chars()
+                .flat_map(char::to_lowercase)
+                .map(char::len_utf8)
+                .fold(0, usize::saturating_add)
+        };
+        if !storage.admit(width.saturating_add(std::mem::size_of::<usize>())) {
+            return None;
+        }
+        count += 1;
+        bytes += width;
+    }
+    let mut text = String::with_capacity(bytes);
+    let mut ends = Vec::with_capacity(count);
+    for word in words {
+        if word.is_ascii() {
+            text.extend(word.chars().map(|character| character.to_ascii_lowercase()));
+        } else {
+            text.push_str(&word.to_lowercase());
+        }
+        ends.push(text.len());
+    }
+    Some(MatcherWords {
+        text: text.into_boxed_str(),
+        ends: ends.into_boxed_slice(),
+    })
 }
 
 /// Whether compatible matchers reach the wording gate: 0.92 when the longer normalized matcher has
 /// at most 12 chars, 0.90 otherwise. `similarity` is taken as given, not recomputed; the word
 /// slices are each definition's [`matcher_words`].
+#[cfg(test)]
 pub(super) fn is_near_matcher(
     left: &StepDefinition,
     right: &StepDefinition,
-    left_words: &[String],
-    right_words: &[String],
+    left_words: &MatcherWords,
+    right_words: &MatcherWords,
     similarity: f64,
 ) -> bool {
     if !matchers_compatible(left, right, left_words, right_words) {
@@ -47,16 +122,20 @@ pub(super) fn is_near_matcher(
         .chars()
         .count()
         .max(matcher_comparison_text(right).chars().count());
-    let similarity_gate = if length <= SHORT_MATCHER_MAX_CHARS {
+    similarity >= near_matcher_similarity_gate(length)
+}
+
+/// Similarity required for a pair whose longest normalized matcher has this many characters.
+pub(super) fn near_matcher_similarity_gate(length: usize) -> f64 {
+    if length <= SHORT_MATCHER_MAX_CHARS {
         SHORT_SIMILARITY_GATE
     } else {
         LONG_SIMILARITY_GATE
-    };
-    similarity >= similarity_gate
+    }
 }
 
-// Floor below which two matchers are too dissimilar to be worth proposing a shared parameter for.
-const PARAMETERIZATION_SIMILARITY_GATE: f64 = 0.6;
+/// Floor below which two matchers are too dissimilar to be worth proposing a shared parameter for.
+pub(super) const PARAMETERIZATION_SIMILARITY_GATE: f64 = 0.6;
 
 // A parameterization candidate should differ in a small, value-like region — the token or two that
 // would become the parameter — not in a whole multi-word phrase describing different behavior. Real
@@ -69,56 +148,68 @@ const MAX_PARAMETERIZED_CHANGE_WORDS: usize = 3;
 /// Whether two matchers may describe the same step parameterized by a value: same kind, no polarity
 /// conflict, similar enough, and differing only in a bounded value-like region. The word slices
 /// are each definition's [`matcher_words`].
+#[cfg(test)]
 pub(super) fn is_parameterizable_matcher(
     left: &StepDefinition,
     right: &StepDefinition,
-    left_words: &[String],
-    right_words: &[String],
+    left_words: &MatcherWords,
+    right_words: &MatcherWords,
     similarity: f64,
 ) -> bool {
     matchers_compatible(left, right, left_words, right_words)
         && similarity >= PARAMETERIZATION_SIMILARITY_GATE
-        && matcher_change_word_span(left_words, right_words) <= MAX_PARAMETERIZED_CHANGE_WORDS
+        && has_parameterizable_word_span(left_words, right_words)
 }
 
 /// Same matcher syntax and no negation/opposite-word conflict between the matchers' words — the
 /// shared prerequisite for treating two matchers as variants of one step.
+#[cfg(test)]
 fn matchers_compatible(
     left: &StepDefinition,
     right: &StepDefinition,
-    left_words: &[String],
-    right_words: &[String],
+    left_words: &MatcherWords,
+    right_words: &MatcherWords,
 ) -> bool {
+    matchers_share_syntax(left, right) && !has_polarity_conflict(left_words, right_words)
+}
+
+/// Checks matcher kind and dialect flags without splitting the normalized text.
+pub(super) fn matchers_share_syntax(left: &StepDefinition, right: &StepDefinition) -> bool {
     left.matcher_kind == right.matcher_kind
         && left
             .analysis_profile()
             .dialect()
             .similarity_flags_match(&left.matcher_flags, &right.matcher_flags)
-        && !has_polarity_conflict(left_words, right_words)
+}
+
+/// Whether one parameter can stand in for the changed region of these matcher words.
+pub(super) fn has_parameterizable_word_span(left: &MatcherWords, right: &MatcherWords) -> bool {
+    matcher_change_word_span(left, right) <= MAX_PARAMETERIZED_CHANGE_WORDS
 }
 
 /// The number of words that differ between two matchers' word lists after stripping their common
 /// leading and trailing words — the size of the region a single parameter would have to stand in
 /// for.
-fn matcher_change_word_span(left: &[String], right: &[String]) -> usize {
+fn matcher_change_word_span(left: &MatcherWords, right: &MatcherWords) -> usize {
     let min = left.len().min(right.len());
     let mut prefix = 0;
-    while prefix < min && left[prefix] == right[prefix] {
+    while prefix < min && left.word(prefix) == right.word(prefix) {
         prefix += 1;
     }
     let mut suffix = 0;
-    while suffix < min - prefix && left[left.len() - 1 - suffix] == right[right.len() - 1 - suffix]
+    while suffix < min - prefix
+        && left.word(left.len() - 1 - suffix) == right.word(right.len() - 1 - suffix)
     {
         suffix += 1;
     }
-    let left_change = &left[prefix..left.len() - suffix];
-    let right_change = &right[prefix..right.len() - suffix];
+    let left_change = prefix..left.len() - suffix;
+    let right_change = prefix..right.len() - suffix;
     // One parameter can stand in for a single contiguous change. A word shared between the trimmed
     // change regions splits them into two separate edits only when it sits *strictly inside* a
     // region — a word both before and after it — as "button" does in "red button shown" vs "blue
     // button hidden". A shared word that only ever sits at a region edge is an overlap within one
     // shifted value ("New York" vs "York City"), which a single parameter still covers.
-    if splits_into_separate_changes(left_change, right_change) {
+    if splits_into_separate_changes(left, left_change.clone(), right, right_change.clone()) {
         return usize::MAX;
     }
     left_change.len().max(right_change.len())
@@ -126,25 +217,33 @@ fn matcher_change_word_span(left: &[String], right: &[String]) -> usize {
 
 /// Whether a word shared between the two change regions is flanked (has both a preceding and a
 /// following word) in either region, marking two disjoint edits rather than one shifted value.
-fn splits_into_separate_changes(left: &[String], right: &[String]) -> bool {
-    let flanked = |region: &[String], word: &String| {
-        region
-            .iter()
-            .enumerate()
-            .any(|(index, candidate)| candidate == word && index > 0 && index + 1 < region.len())
+fn splits_into_separate_changes(
+    left: &MatcherWords,
+    left_change: std::ops::Range<usize>,
+    right: &MatcherWords,
+    right_change: std::ops::Range<usize>,
+) -> bool {
+    let flanked = |words: &MatcherWords, change: &std::ops::Range<usize>, word: &str| {
+        (change.start + 1..change.end.saturating_sub(1))
+            .any(|position| words.word(position) == word)
     };
-    left.iter()
-        .any(|word| right.contains(word) && (flanked(left, word) || flanked(right, word)))
+    left_change.clone().any(|position| {
+        let word = left.word(position);
+        right_change
+            .clone()
+            .any(|position| right.word(position) == word)
+            && (flanked(left, &left_change, word) || flanked(right, &right_change, word))
+    })
 }
 
 /// Whether exactly one word list contains a negation word, or any word pair is a prefixed
 /// opposite. Negation on both sides is not a conflict by itself; a prefixed opposite still is.
-fn has_polarity_conflict(left: &[String], right: &[String]) -> bool {
+pub(super) fn has_polarity_conflict(left: &MatcherWords, right: &MatcherWords) -> bool {
     const NEGATIONS: [&str; 8] = [
         "not", "no", "never", "cannot", "cant", "without", "unable", "neither",
     ];
-    let left_negative = left.iter().any(|word| NEGATIONS.contains(&word.as_str()));
-    let right_negative = right.iter().any(|word| NEGATIONS.contains(&word.as_str()));
+    let left_negative = left.iter().any(|word| NEGATIONS.contains(&word));
+    let right_negative = right.iter().any(|word| NEGATIONS.contains(&word));
     if left_negative != right_negative {
         return true;
     }
@@ -155,13 +254,11 @@ fn has_polarity_conflict(left: &[String], right: &[String]) -> bool {
     })
 }
 
-/// Lowercased runs of alphanumeric chars; every other char separates words.
-fn words(value: &str) -> Vec<String> {
+/// Runs of alphanumeric chars; every other char separates words.
+fn words(value: &str) -> impl Iterator<Item = &str> + Clone {
     value
         .split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect()
 }
 
 /// Whether `negative` is an enable/disable inflection of `positive`, or `positive` (4+ bytes)
