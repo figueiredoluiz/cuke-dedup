@@ -116,13 +116,13 @@ fn ruby_callback_free_required_load_read_errors_remain_visible() {
     if denied {
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(2), "{stderr}");
-        let cause = if cfg!(target_os = "linux") {
-            "failed to read"
+        let (cause, site) = if cfg!(target_os = "linux") {
+            ("failed to read", "helper.rb")
         } else {
-            "dependency is unresolved"
+            ("dependency is unresolved", "entry.rb:2:1")
         };
         assert!(stderr.contains(cause), "{stderr}");
-        assert!(stderr.contains("helper"), "{stderr}");
+        assert!(stderr.contains(site), "{stderr}");
         if cfg!(target_os = "macos") {
             ruby_assert_report(
                 root,
