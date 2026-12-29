@@ -133,6 +133,7 @@ the proof limit. Suites that use only direct step registrations are unaffected.
 | Unique definition comparisons and static overlap pairs | 2,000,000 |
 | Structural proposals per handler class | 250,000 |
 | Raw overlap witness proposals | Four times the remaining unique-pair budget |
+| Static overlap witness preparation | 64 Mi work units and 16 MiB of estimated storage, shared across mixed suites |
 | Overlap witness index scans | Four times the configured unique-pair limit |
 | Retained overlap findings | 10,000 |
 | Retained unused-definition findings | 10,000 records / 16 MiB of retained evidence |
@@ -148,6 +149,8 @@ the proof limit. Suites that use only direct step registrations are unaffected.
 
 Project configuration and CLI flags may lower candidate and structural limits but cannot raise the
 hard ceilings. Matcher similarity is evaluated before reserving expensive handler-LCS work.
+
+Static overlap checks reserve space for each example step before building its text. If preparation reaches a limit, analysis keeps findings from the examples that fit and marks the result incomplete. A preparation cutoff alone does not count as a skipped comparison.
 
 Direct feature matching charges each regex-set or fallback-regex scan separately from each emitted definition match. The cache-fitting path scans all distinct texts once. If retained authoritative match rows would exceed 64 MiB, CukeDedup recomputes complete text batches and releases each batch before continuing; discarded overflow attempts and their smaller retries each consume work from the same allowances. If either CPU allowance is exhausted, findings from completed batches remain available, the run is marked incomplete, unused-definition findings and static overlap are disabled, and no partial row becomes a finding or proof. A retained outline location with unresolved values reports its known expansion count as a lower bound with an identity distinct from a complete count.
 

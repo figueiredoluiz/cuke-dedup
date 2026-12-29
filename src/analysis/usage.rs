@@ -9,7 +9,7 @@ use crate::model::{
     FeatureStep, Finding, FindingEvidence, MatcherKind, Rule, Severity, StepDefinition,
 };
 use crate::resource_limits::{
-    compile_regex_with_limits, MAX_AMBIGUITY_GROUPS, MAX_AMBIGUITY_MEMBERSHIPS,
+    compile_regex_with_limits, WorkBudget, MAX_AMBIGUITY_GROUPS, MAX_AMBIGUITY_MEMBERSHIPS,
     MAX_AMBIGUITY_PAYLOAD_BYTES, MAX_DIRECT_MATCHES, MAX_DIRECT_MATCH_CACHE_BYTES,
     MAX_DIRECT_MATCH_SCANS, MAX_REGEX_PATTERN_BYTES, MAX_STATIC_OVERLAP_FINDINGS,
 };
@@ -29,6 +29,8 @@ use matching_budget::MatchingBudget;
 static FALLBACK_PLACEHOLDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{([^{}]+)\}").expect("static placeholder regex"));
 const MAX_OVERLAP_SUPPRESSION_WORK: u64 = 100_000_000;
+const MAX_OVERLAP_WITNESS_WORK: usize = 64 * 1024 * 1024;
+const MAX_OVERLAP_WITNESS_STORAGE: usize = 16 * 1024 * 1024;
 const MAX_USAGE_SUPPRESSION_WORK: u64 = 100_000_000;
 const OVERLAP_PROPOSAL_WORK_MULTIPLIER: usize = 4;
 
@@ -992,52 +994,18 @@ fn analyze_matcher_overlap(
     }
     let proposal_budget = work_budget.saturating_mul(OVERLAP_PROPOSAL_WORK_MULTIPLIER);
 
-    // Representatives, chosen exactly as a single pass would: first authoritative member of each
-    // equivalent-matcher group, in definition order. Equivalent matchers are already connected by
-    // the duplicate rules, so one representative witness preserves every cross-group overlap
-    // without evaluating an identical witness once per group member.
-    //
-    // This is why witnesses cannot be built before the first walk and folded into it, which would
-    // avoid compiling every matcher twice. `witness_for` needs only the definition, but *choosing*
-    // the representative needs `authoritative`, which exists only after compiling. Dropping that
-    // filter would let a non-authoritative member claim its group's slot and yield no witness,
-    // silently losing the overlap coverage of every authoritative member behind it.
-    let mut witnessed_groups = HashSet::new();
-    let mut witnesses: Vec<(usize, String)> = Vec::new();
-    // A parameter type's sample is derived per domain and name once, however many matchers use it.
-    let mut samples = HashMap::new();
-    // Scanning a witness evaluates no comparison, so it is bounded by the configured limit rather
-    // than by what the pair stage left: at an exact limit, witnesses that accept nothing complete.
+    // An index scan costs work even when it finds no candidates. Use the configured bound rather
+    // than the pair budget so a scan with no proposals can finish at an exact pair limit.
     let witness_scan_budget = config.analysis_allowance(
         config
             .max_candidate_comparisons
             .saturating_mul(OVERLAP_PROPOSAL_WORK_MULTIPLIER),
     );
-    for (left, definition) in definitions.iter().enumerate() {
-        if !summaries[left].authoritative {
-            continue;
-        }
-        if !witnessed_groups.insert((definition.matcher_kind, &definition.normalized_matcher)) {
-            continue;
-        }
-        if let Some(witness) = witness_for(definition, &config.parameter_types, &mut samples) {
-            witnesses.push((left, witness));
-        }
-    }
-
-    // A witness has to be matched against every definition, so the windows are walked again and
-    // each witness accumulates its matches across all of them. Only proposable matches are kept —
-    // the same three filters a single pass applies — so this holds the pairs the replay below
-    // would consider and nothing more, capped by the proposal budget.
-    // Every witness costs the same full-index scan, so the number the budget affords is exact and
-    // the cut is a uniform prefix of witnesses. Charging this before scanning restores the bound a
-    // single pass had — otherwise witnesses that accept nothing would sweep every window while
-    // advancing no budget at all.
-    let affordable = witness_scan_budget
+    let scan_capacity = witness_scan_budget
         .checked_div(scan_work)
-        .unwrap_or(witnesses.len());
-    let scan_truncated = witnesses.len() > affordable;
-    witnesses.truncate(affordable);
+        .unwrap_or(usize::MAX);
+    let (witnesses, witness_cutoff) =
+        collect_overlap_witnesses(definitions, summaries, config, scan_capacity);
 
     let (proposals, overflow, _source) = collect_overlap_proposals(
         definitions,
@@ -1055,7 +1023,7 @@ fn analyze_matcher_overlap(
     let mut evidence_remaining = config.analysis_allowance(MAX_FINDING_EVIDENCE_BYTES);
     let finding_limit = config.analysis_allowance(MAX_STATIC_OVERLAP_FINDINGS);
     let suppression_limit = config.analysis_work_allowance(MAX_OVERLAP_SUPPRESSION_WORK);
-    let mut truncated = scan_truncated || overflow;
+    let mut truncated = matches!(witness_cutoff, Some(WitnessCutoff::Scan)) || overflow;
     let mut suppression_work = 0_u64;
     'definitions: for ((left, witness), accepted) in witnesses.iter().zip(proposals.iter()) {
         for right in accepted.iter().copied() {
@@ -1160,12 +1128,69 @@ fn analyze_matcher_overlap(
             evaluated,
             skipped: u64::from(truncated),
         },
-        incomplete: truncated.then(|| {
-            format!(
+        incomplete: if truncated {
+            Some(format!(
                 "static matcher-overlap analysis is incomplete: evaluated {evaluated} definition comparisons and skipped at least 1 after safety limits; partial findings are available"
-            )
-        }),
+            ))
+        } else {
+            witness_cutoff.map(|_| {
+                "static matcher-overlap analysis is incomplete: witness preparation reached its safety limits; partial findings are available".to_owned()
+            })
+        },
     }
+}
+
+/// Keeps the longest affordable prefix of authoritative, distinct expression witnesses.
+fn collect_overlap_witnesses(
+    definitions: &[StepDefinition],
+    summaries: &[MatcherSummary],
+    config: &Config,
+    scan_capacity: usize,
+) -> (Vec<(usize, String)>, Option<WitnessCutoff>) {
+    let limits = (MAX_OVERLAP_WITNESS_WORK, MAX_OVERLAP_WITNESS_STORAGE);
+    #[cfg(test)]
+    let limits = config.witness_limits.unwrap_or(limits);
+    let mut budget = WitnessBudget::new((
+        config.analysis_allowance(limits.0),
+        config.analysis_allowance(limits.1),
+    ));
+    let mut groups = HashSet::new();
+    let mut witnesses = Vec::new();
+    let mut samples = HashMap::new();
+    for (left, definition) in definitions.iter().enumerate() {
+        // A non-authoritative member must not claim the slot of an authoritative member behind it.
+        // Regexes can still accept a witness in the proposal pass.
+        if !summaries[left].authoritative
+            || definition.matcher_kind != MatcherKind::CucumberExpression
+        {
+            continue;
+        }
+        let key = (definition.matcher_kind, &definition.normalized_matcher);
+        // Allow for both the membership check and insertion, even for an empty expression.
+        let lookup = definition.normalized_matcher.len().saturating_mul(2);
+        if !budget.work.admit(lookup.saturating_add(1)) {
+            return (witnesses, Some(WitnessCutoff::Preparation));
+        }
+        if groups.contains(&key) {
+            continue;
+        }
+        if !budget.storage.admit(4 * std::mem::size_of_val(&key)) {
+            return (witnesses, Some(WitnessCutoff::Preparation));
+        }
+        groups.insert(key);
+        match witness_for(
+            definition,
+            &config.parameter_types,
+            &mut samples,
+            &mut budget,
+            witnesses.len() < scan_capacity,
+        ) {
+            Ok(Some(witness)) => witnesses.push((left, witness)),
+            Ok(None) => {}
+            Err(cutoff) => return (witnesses, Some(cutoff)),
+        }
+    }
+    (witnesses, None)
 }
 
 /// Each witness's proposable matches across every window, storing at most `budget` of them; the
@@ -1282,97 +1307,162 @@ fn cached_overlap_proposals(
 /// Parameter-type samples already derived, by comparison domain label and type name.
 type ParameterSamples = HashMap<&'static str, HashMap<String, Option<String>>>;
 
-/// Builds one concrete step text a Cucumber Expression would accept, or `None` when unknown.
+/// Construction and retained-storage allowances for static overlap witnesses.
+struct WitnessBudget {
+    work: WorkBudget,
+    storage: WorkBudget,
+}
+
+impl WitnessBudget {
+    /// Starts with separate allowances for work and retained storage.
+    fn new((work, storage): (usize, usize)) -> Self {
+        Self {
+            work: WorkBudget::new(work),
+            storage: WorkBudget::new(storage),
+        }
+    }
+}
+
+/// Distinguishes a resource cutoff from an expression with no known sample.
+#[derive(Clone, Copy, Debug)]
+enum WitnessCutoff {
+    Preparation,
+    Scan,
+}
+
+/// Builds one concrete text an authoritative Cucumber Expression can accept.
 fn witness_for(
     definition: &StepDefinition,
     parameter_types: &BTreeMap<String, String>,
     samples: &mut ParameterSamples,
-) -> Option<String> {
+    budget: &mut WitnessBudget,
+    scan_fits: bool,
+) -> Result<Option<String>, WitnessCutoff> {
     if definition.matcher_kind != MatcherKind::CucumberExpression {
-        return None;
+        return Ok(None);
     }
-    let mut witness = String::with_capacity(definition.matcher.len());
+
+    // The two passes traverse the input for placeholders and literal fragments. Count rendered
+    // bytes separately before allocating or copying them.
+    if !budget
+        .work
+        .admit(definition.matcher.len().saturating_mul(4))
+    {
+        return Err(WitnessCutoff::Preparation);
+    }
+    let mut bytes = 0_usize;
+    let supported = visit_witness(definition, parameter_types, samples, budget, |fragment| {
+        bytes = bytes.saturating_add(fragment.len());
+    })?;
+    if !supported {
+        return Ok(None);
+    }
+
+    // Account for the retained witness and its proposal row, including vector spare capacity.
+    let row_bytes =
+        4 * (std::mem::size_of::<(usize, String)>() + std::mem::size_of::<Vec<usize>>());
+    if !scan_fits {
+        return Err(WitnessCutoff::Scan);
+    }
+    if !budget.work.admit(bytes) || !budget.storage.admit(bytes.saturating_add(row_bytes)) {
+        return Err(WitnessCutoff::Preparation);
+    }
+
+    let mut witness = String::with_capacity(bytes);
+    let supported = visit_witness(definition, parameter_types, samples, budget, |fragment| {
+        witness.push_str(fragment);
+    })?;
+    debug_assert!(supported && witness.len() == bytes);
+    Ok(Some(witness))
+}
+
+/// Visits the literal slices and known samples that make up a witness.
+fn visit_witness(
+    definition: &StepDefinition,
+    parameter_types: &BTreeMap<String, String>,
+    samples: &mut ParameterSamples,
+    budget: &mut WitnessBudget,
+    mut emit: impl FnMut(&str),
+) -> Result<bool, WitnessCutoff> {
     let mut offset = 0;
     for capture in FALLBACK_PLACEHOLDER.captures_iter(&definition.matcher) {
         let whole = capture.get(0).expect("whole match");
-        witness.push_str(&witness_literal(&definition.matcher[offset..whole.start()]));
+        witness_literal(&definition.matcher[offset..whole.start()], &mut emit);
         let sample = match &capture[1] {
-            "int" => "1".to_owned(),
-            "float" => "1.5".to_owned(),
-            "word" => "sample".to_owned(),
-            "string" => "\"sample\"".to_owned(),
-            // A declared type contributes a sample only when its pattern is plainly enumerable.
-            // An undeclared type is unknown outright, and a pattern with real regex syntax has no
-            // sample that can be derived soundly, so both leave the matcher without a witness.
+            "int" => "1",
+            "float" => "1.5",
+            "word" => "sample",
+            "string" => "\"sample\"",
             name => {
-                let pattern = parameter_types.get(name)?;
+                let Some(pattern) = parameter_types.get(name) else {
+                    return Ok(false);
+                };
                 let profile = definition.analysis_profile();
                 let by_name = samples.entry(profile.domain.label).or_default();
                 if !by_name.contains_key(name) {
-                    by_name.insert(name.to_owned(), profile.dialect().parameter_sample(pattern));
+                    let bytes = name.len().saturating_add(pattern.len());
+                    let row_bytes = 4 * std::mem::size_of::<(String, Option<String>)>();
+                    if !budget.work.admit(bytes)
+                        || !budget.storage.admit(bytes.saturating_add(row_bytes))
+                    {
+                        return Err(WitnessCutoff::Preparation);
+                    }
+                    // Built-in samples fit the reserved pattern bytes. A caller dialect can
+                    // return a longer sample or keep excess capacity even for a short value.
+                    let sample = profile.dialect().parameter_sample(pattern);
+                    let capacity = sample.as_ref().map_or(0, String::capacity);
+                    if !budget.storage.admit(capacity.saturating_sub(pattern.len())) {
+                        return Err(WitnessCutoff::Preparation);
+                    }
+                    by_name.insert(name.to_owned(), sample);
                 }
-                by_name[name].clone()?
+                let Some(sample) = by_name.get(name).and_then(Option::as_deref) else {
+                    return Ok(false);
+                };
+                sample
             }
         };
-        witness.push_str(&sample);
+        emit(sample);
         offset = whole.end();
     }
-    witness.push_str(&witness_literal(&definition.matcher[offset..]));
-    Some(witness)
+    witness_literal(&definition.matcher[offset..], &mut emit);
+    Ok(true)
 }
 
-/// Resolves Cucumber Expression literal syntax into one concrete rendering.
-///
-/// `(s)` optionals are taken, `a/b` alternations take the first branch, and `\` escapes are
-/// unwrapped, matching how the equivalent regex would accept the produced text.
-fn witness_literal(literal: &str) -> String {
-    let mut output = String::with_capacity(literal.len());
-    let characters: Vec<_> = literal.chars().collect();
-    let mut offset = 0;
-    while offset < characters.len() {
-        match characters[offset] {
-            '\\' => {
-                offset += 1;
-                if let Some(character) = characters.get(offset) {
-                    output.push(*character);
-                    offset += 1;
-                }
+/// Emits one rendering of optional groups, alternatives and escapes without a character buffer.
+fn witness_literal(mut literal: &str, emit: &mut impl FnMut(&str)) {
+    // A parenthesis without any closer must not rescan the rest of the literal.
+    let closing_suffix = literal.rfind(')').map(|index| literal.len() - index);
+    while !literal.is_empty() {
+        match literal.as_bytes()[0] {
+            b'\\' => {
+                literal = &literal[1..];
+                let escaped = literal.chars().next().map_or(0, char::len_utf8);
+                emit(&literal[..escaped]);
+                literal = &literal[escaped..];
             }
-            '(' => {
-                let end = characters[offset + 1..]
-                    .iter()
-                    .position(|character| *character == ')')
-                    .map(|position| offset + position + 1);
-                match end {
-                    Some(end) => {
-                        output.extend(&characters[offset + 1..end]);
-                        offset = end + 1;
-                    }
-                    None => {
-                        output.push('(');
-                        offset += 1;
-                    }
-                }
+            b'(' if closing_suffix.is_some_and(|suffix| literal.len() > suffix) => {
+                let end = literal
+                    .find(')')
+                    .expect("closing parenthesis checked above");
+                emit(&literal[1..end]);
+                literal = &literal[end + 1..];
             }
-            '/' => {
-                // Keep the first alternative: drop everything up to the next separator.
-                while offset < characters.len()
-                    && !characters[offset].is_whitespace()
-                    && (characters[offset] == '/' || offset == 0 || characters[offset] != ' ')
-                {
-                    offset += 1;
-                    if offset < characters.len() && characters[offset].is_whitespace() {
-                        break;
-                    }
-                }
+            b'(' => {
+                emit("(");
+                literal = &literal[1..];
             }
-            character => {
-                output.push(character);
-                offset += 1;
+            b'/' => {
+                let end = literal.find(char::is_whitespace).unwrap_or(literal.len());
+                literal = &literal[end..];
+            }
+            _ => {
+                let end = literal.find(['\\', '(', '/']).unwrap_or(literal.len());
+                emit(&literal[..end]);
+                literal = &literal[end..];
             }
         }
     }
-    output
 }
 
 /// Marks definitions reached by statically known indirect step texts (`step 'x'`) as used.

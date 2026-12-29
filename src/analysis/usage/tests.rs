@@ -513,6 +513,90 @@ impl crate::source_adapter::semantics::RegexDialect for IdentityDialect {
 static IDENTITY_DOMAIN: crate::source_adapter::semantics::DomainSpec =
     crate::source_adapter::semantics::DomainSpec::new("identity", &IdentityDialect);
 
+/// A caller dialect can keep spare capacity even for a short, valid sample.
+struct PaddedDialect;
+
+impl crate::source_adapter::semantics::RegexDialect for PaddedDialect {
+    /// Retains the identity dialect's regex translation.
+    fn translate(&self, matcher: &str, flags: &str) -> Option<crate::matcher::TranslatedRegex> {
+        IdentityDialect.translate(matcher, flags)
+    }
+
+    /// Keeps the same key as the control.
+    fn regex_key(&self) -> crate::matcher::RegexKey {
+        IdentityDialect.regex_key()
+    }
+
+    /// Preserves the control's identity flags.
+    fn identity_flags(&self) -> crate::matcher::IdentityFlags {
+        IdentityDialect.identity_flags()
+    }
+
+    /// Uses the same comparison policy as the control.
+    fn similarity_flags_match(&self, left: &str, right: &str) -> bool {
+        IdentityDialect.similarity_flags_match(left, right)
+    }
+
+    /// Reserves a larger buffer than needed for the literal.
+    fn parameter_sample(&self, pattern: &str) -> Option<String> {
+        let mut sample = String::with_capacity(1024);
+        sample.push_str(pattern);
+        Some(sample)
+    }
+}
+
+/// Charges the allocation retained by a caller's sample before caching it or reporting overlaps.
+#[test]
+fn witness_storage_counts_caller_sample_capacity() {
+    use crate::source_adapter::semantics::{
+        DomainSpec, HandlerScope, StepMatching, StreamEvidence,
+    };
+    static DOMAIN: DomainSpec = DomainSpec::new("padded", &PaddedDialect);
+    let mut steps =
+        definitions("Given('a {shade}', () => first()); Given(/^a red$/, () => second());");
+    assert_eq!(steps.len(), 2);
+    for step in &mut steps {
+        step.analysis_policy = crate::source_adapter::AnalysisPolicy::new(
+            &DOMAIN,
+            HandlerScope::Shared,
+            StepMatching::ByText,
+            StreamEvidence::Complete,
+            false,
+        );
+    }
+    let (_directory, mut config) = config();
+    config.parameter_types.insert("shade".into(), "red".into());
+    // Isolate cache admission from the later allocation for the expanded witness.
+    let exact = 4 * size_of::<(String, Option<String>)>() + "shade".len() + 1024;
+    for (bytes, admitted) in [(exact - 1, false), (exact, true)] {
+        let mut samples = ParameterSamples::new();
+        let mut budget = WitnessBudget::new((4096, bytes));
+        let result = witness_for(
+            &steps[0],
+            &config.parameter_types,
+            &mut samples,
+            &mut budget,
+            false,
+        );
+        if admitted {
+            assert!(matches!(result, Err(WitnessCutoff::Scan)));
+        } else {
+            assert!(matches!(result, Err(WitnessCutoff::Preparation)));
+        }
+        assert_eq!(
+            samples.values().any(|group| group.contains_key("shade")),
+            admitted
+        );
+    }
+    for (limit, complete) in [(1024, false), (2048, true)] {
+        config.witness_limits = Some((4096, limit));
+        let (findings, outcome) = static_overlap(&steps, &config, 8);
+        assert_eq!(outcome.incomplete.is_empty(), complete);
+        assert_eq!(findings.len(), usize::from(complete));
+        assert_eq!(outcome.overlap_census.skipped, 0);
+    }
+}
+
 /// Checks a regex at the pattern-byte limit compiles and one byte over is rejected.
 #[test]
 fn regex_pattern_limit_is_inclusive() {
@@ -630,6 +714,70 @@ fn matcher_overlap_charges_index_scans_before_candidate_generation() {
     assert_eq!(outcome.census.skipped, 1);
     assert!(outcome.incomplete.is_some());
     assert!(findings.is_empty());
+}
+
+/// Keeps only the overlaps that fit when a shared parameter expands twice per expression.
+#[test]
+fn ruby_matcher_overlap_admits_witness_construction_and_storage() {
+    let definitions = crate::analysis::tests::ruby_definitions(
+        r#"
+Given('first {shade} {shade}') { first() }
+Given(/^first ultramarine ultramarine$/) { second() }
+Given('other {shade} {shade}') { third() }
+Given(/^other ultramarine ultramarine$/) { fourth() }
+"#,
+    );
+    assert_eq!(definitions.len(), 4);
+    let (_directory, mut config) = config();
+    config
+        .parameter_types
+        .insert("shade".into(), "ultramarine".into());
+    let expanded = "first ultramarine ultramarine";
+    let sample_bytes = "shade".len() + "ultramarine".len();
+    assert!(expanded.len() > definitions[0].matcher.len());
+    let first_work = definitions[0].normalized_matcher.len() * 2
+        + 1
+        + definitions[0].matcher.len() * 4
+        + sample_bytes
+        + expanded.len();
+    let row = 4
+        * (size_of::<(MatcherKind, &String)>()
+            + size_of::<(usize, String)>()
+            + size_of::<Vec<usize>>())
+        + expanded.len();
+    let cache = 4 * size_of::<(String, Option<String>)>() + sample_bytes;
+    // The second suite must have its own share even when the first could use every byte.
+    config.witness_limits = Some((2048, 2 * (cache + row)));
+    config.mixed_candidate_allowance = Some(8);
+    let (findings, outcome) = static_overlap(&definitions, &config, 8);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(outcome.incomplete.len(), 1);
+    config.mixed_candidate_allowance = None;
+
+    for (work, bytes, expected) in [
+        (1024, cache + 2 * row, 2),
+        (1024, cache + 2 * row - 1, 1),
+        (1024, cache + row, 1),
+        (1024, cache + row - 1, 0),
+        (first_work, 1024, 1),
+        (first_work - 1, 1024, 0),
+        (first_work - expanded.len() - 1, 1024, 0),
+        (first_work / 2, 1024, 0),
+        (1024, cache - 1, 0),
+        (0, 1024, 0),
+        (1024, 0, 0),
+    ] {
+        config.witness_limits = Some((work, bytes));
+        let (findings, outcome) = static_overlap(&definitions, &config, 8);
+        assert_eq!(findings.len(), expected, "{work} {bytes}");
+        assert_eq!(outcome.overlap_census.evaluated, expected);
+        assert_eq!(outcome.overlap_census.skipped, 0);
+        assert_eq!(outcome.incomplete.is_empty(), expected == 2);
+        if let Some(first) = findings.first() {
+            assert_eq!(first.rule, Rule::OverlappingMatcher);
+            assert!(first.message.contains(expanded));
+        }
+    }
 }
 
 /// Stored overlap proposals never exceed the budget, even when one witness's match list crosses
@@ -1089,6 +1237,22 @@ fn non_authoritative_matchers_cannot_prove_a_definition_unused() {
     assert!(findings.is_empty());
 }
 
+/// Builds the sample for syntax tests with the standard preparation allowances.
+fn witness_for_test(
+    definition: &StepDefinition,
+    parameter_types: &BTreeMap<String, String>,
+    samples: &mut ParameterSamples,
+) -> Option<String> {
+    witness_for(
+        definition,
+        parameter_types,
+        samples,
+        &mut WitnessBudget::new((MAX_OVERLAP_WITNESS_WORK, MAX_OVERLAP_WITNESS_STORAGE)),
+        true,
+    )
+    .unwrap()
+}
+
 /// Checks witness generation handles built-ins and literal alternatives while withholding unsupported parameter samples.
 #[test]
 fn witness_generation_covers_builtins_declared_literals_and_unknowns() {
@@ -1096,29 +1260,47 @@ fn witness_generation_covers_builtins_declared_literals_and_unknowns() {
         "Given('I have {int} item(s) in red/blue', () => work());\nGiven(/^regex$/, () => work());",
     );
     assert_eq!(
-        witness_for(&definitions[0], &BTreeMap::new(), &mut HashMap::new()).as_deref(),
+        witness_for_test(&definitions[0], &BTreeMap::new(), &mut HashMap::new()).as_deref(),
         Some("I have 1 items in red")
     );
-    assert!(witness_for(&definitions[1], &BTreeMap::new(), &mut HashMap::new()).is_none());
+    assert!(witness_for_test(&definitions[1], &BTreeMap::new(), &mut HashMap::new()).is_none());
     definitions[0].matcher = "a {colour}".to_owned();
-    assert!(witness_for(&definitions[0], &BTreeMap::new(), &mut HashMap::new()).is_none());
+    assert!(witness_for_test(&definitions[0], &BTreeMap::new(), &mut HashMap::new()).is_none());
     // A sample is derived once per domain and type name: a shared memo answers from the first
     // pattern, where a fresh one derives from the second.
     let mut memo = HashMap::new();
     let first = BTreeMap::from([("colour".to_owned(), "red|green".to_owned())]);
     let second = BTreeMap::from([("colour".to_owned(), "blue|green".to_owned())]);
     assert_eq!(
-        witness_for(&definitions[0], &first, &mut memo).as_deref(),
+        witness_for_test(&definitions[0], &first, &mut memo).as_deref(),
         Some("a red")
     );
     assert_eq!(
-        witness_for(&definitions[0], &second, &mut memo).as_deref(),
+        witness_for_test(&definitions[0], &second, &mut memo).as_deref(),
         Some("a red")
     );
     assert_eq!(
-        witness_for(&definitions[0], &second, &mut HashMap::new()).as_deref(),
+        witness_for_test(&definitions[0], &second, &mut HashMap::new()).as_deref(),
         Some("a blue")
     );
+    // With no scan capacity, only a supported sample should report a cutoff.
+    for (pattern, needs_scan) in [("red", true), ("[a-z]+", false)] {
+        let types = BTreeMap::from([("colour".to_owned(), pattern.to_owned())]);
+        let cache = 4 * size_of::<(String, Option<String>)>() + "colour".len() + pattern.len();
+        let mut budget = WitnessBudget::new((1024, cache));
+        let result = witness_for(
+            &definitions[0],
+            &types,
+            &mut HashMap::new(),
+            &mut budget,
+            false,
+        );
+        if needs_scan {
+            assert!(matches!(result, Err(WitnessCutoff::Scan)));
+        } else {
+            assert!(matches!(result, Ok(None)));
+        }
+    }
     for (pattern, expected) in [
         ("red|green", Some("red")),
         ("(red|green)", Some("red")),
@@ -1168,8 +1350,17 @@ fn witness_generation_covers_builtins_declared_literals_and_unknowns() {
             .as_deref(),
         Some("red")
     );
-    assert_eq!(witness_literal(r"a\(b) c/d"), "a(b) c");
-    assert_eq!(witness_literal("open(unclosed"), "open(unclosed");
+    for (literal, expected) in [
+        (r"a\(b) c/d", "a(b) c"),
+        ("open(unclosed", "open(unclosed"),
+        (r"caf\é(s) rouge/bleu noir", "cafés rouge noir"),
+        ("茶(葉) hot/cold\u{2003}drink", "茶葉 hot\u{2003}drink"),
+        (r"unfinished\", "unfinished"),
+    ] {
+        let mut rendered = String::new();
+        witness_literal(literal, &mut |chunk| rendered.push_str(chunk));
+        assert_eq!(rendered, expected, "{literal}");
+    }
 }
 
 /// Checks fallback expressions handle optional text, alternatives, declared parameters, and approximate unknown parameters.

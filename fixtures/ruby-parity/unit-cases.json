@@ -1425,6 +1425,13 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "witness_storage_counts_caller_sample_capacity",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-analysis",
+          "rationale": "A caller dialect returns a short sample in a larger allocation. The shared cache must charge its capacity before retaining it and preserve affordable overlaps.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "regex_pattern_limit_is_inclusive",
           "requiredStatus": "engine-invariant",
           "stage": "regex-compiler",
@@ -1457,6 +1464,16 @@
           },
           "rationale": "Five Ruby `value {name}` definitions with `<name>-only` types run at CUKE_DEDUP_MATCHER_WINDOW=1: limit 1 and limit 2 both report evaluated 0 / skipped 1, no finding and one diagnostic, while the single-window control at limit 2 reports skipped 0, so only the per-window scan charge truncates.",
           "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "ruby_matcher_overlap_admits_witness_construction_and_storage",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "src/analysis/usage/tests.rs",
+            "name": "ruby_matcher_overlap_admits_witness_construction_and_storage"
+          },
+          "rationale": "Ruby expressions with a repeated custom parameter retain both overlaps, the first or neither at exact and one-short witness limits.",
+          "behaviorClass": "ruby-behavior"
         },
         {
           "name": "matcher_overlap_proposals_stop_at_the_budget_inside_one_match_list",
@@ -1997,13 +2014,13 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
-          "name": "report_analysis_completeness_tracks_indirect_usage_outcome",
+          "name": "report_analysis_completeness_tracks_usage_and_witness_outcomes",
           "requiredStatus": "rust-evidence",
           "evidenceTest": {
             "file": "src/cli/tests.rs",
-            "name": "report_analysis_completeness_tracks_indirect_usage_outcome"
+            "name": "report_analysis_completeness_tracks_usage_and_witness_outcomes"
           },
-          "rationale": "Ordinary Ruby extraction and injected indirect-usage uncertainty exercise the machine-report completeness flag and strict mode.",
+          "rationale": "Ruby extraction with known and unknown indirect usage or bounded witness preparation checks findings, strict exits and report completeness.",
           "behaviorClass": "ruby-behavior"
         },
         {

@@ -300,6 +300,10 @@ pub struct Config {
     pub(crate) mixed_feature_selection: MixedFeatureSelection,
     #[serde(skip)]
     pub(crate) mixed_candidate_allowance: Option<usize>,
+    /// Per-fixture construction and storage allowances for static overlap.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) witness_limits: Option<(usize, usize)>,
     /// Private to the current changed-file scan and shared by all source readers.
     #[serde(skip)]
     pub(crate) index_links: Option<std::sync::Arc<crate::modes::IndexLinks>>,
@@ -601,6 +605,8 @@ impl Config {
             explicit_config_file: false,
             mixed_feature_selection: MixedFeatureSelection::Disabled,
             mixed_candidate_allowance: None,
+            #[cfg(test)]
+            witness_limits: None,
             index_links: None,
         }
     }
