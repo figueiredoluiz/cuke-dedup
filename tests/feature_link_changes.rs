@@ -5,28 +5,14 @@ use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::process::Command as GitCommand;
+#[path = "common/fixture_git.rs"]
+mod fixture_git;
 
 const FEATURE: &str = "Feature: Linked\n  Scenario: One\n    Given ready\n";
 
 /// Runs a fixture-owned Git command without the caller's repository environment.
 fn git(root: &Path, args: &[&str]) {
-    let mut command = GitCommand::new("git");
-    for (name, _) in std::env::vars_os() {
-        if name
-            .to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("GIT_")
-        {
-            command.env_remove(name);
-        }
-    }
-    let output = command.current_dir(root).args(args).output().unwrap();
-    assert!(
-        output.status.success(),
-        "{args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    fixture_git::run(root, args);
 }
 
 /// Commits a completed fixture so change filters compare against a stable base.

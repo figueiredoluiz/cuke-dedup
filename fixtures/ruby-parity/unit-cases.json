@@ -10646,9 +10646,13 @@
       "tests": [
         {
           "name": "callback_required_dependency_link_completeness",
-          "requiredStatus": "partial",
-          "rationale": "Required skipped sources retain strict incompleteness while independent findings remain available; eligible materialization restores completeness. Shared Ruby evidence is tracked by feature_symlinks_verify_promoted_ruby_sources in tests/common/feature_links/index.rs. Completion still needs runnable Ruby evidence for this nested CLI test.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "Ruby literal require and require_relative, including transitive loads, preserve strict incompleteness for indexed placeholders in entry files and providers, with and without registrations. Unreferenced and materialized controls are complete; exact independent and local duplicate-matcher findings remain active. Ruby loads are effectful without callback evidence; TypeScript erased imports and CommonJS callback/export provenance have no Ruby syntax counterpart.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/ruby_load_boundaries.rs",
+            "name": "ruby_required_load_links_preserve_completeness_and_findings"
+          }
         },
         {
           "name": "callback_import_equals_loader_provenance",
@@ -10658,21 +10662,33 @@
         },
         {
           "name": "callback_consumer_bare_link_completeness",
-          "requiredStatus": "partial",
-          "rationale": "Required skipped sources retain strict incompleteness while independent findings remain available; eligible materialization restores completeness. Shared Ruby evidence is tracked by feature_symlinks_verify_promoted_ruby_sources in tests/common/feature_links/index.rs. Completion still needs runnable Ruby evidence for this nested CLI test.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "Ruby literal require and require_relative, including transitive loads, preserve strict incompleteness for indexed placeholders in entry files and providers, with and without registrations. Unreferenced and materialized controls are complete; exact independent and local duplicate-matcher findings remain active. Ruby loads are effectful without callback evidence; TypeScript erased imports and CommonJS callback/export provenance have no Ruby syntax counterpart.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/ruby_load_boundaries.rs",
+            "name": "ruby_required_load_links_preserve_completeness_and_findings"
+          }
         },
         {
           "name": "required_imports_without_callback_evidence",
-          "requiredStatus": "partial",
-          "rationale": "Required skipped sources retain strict incompleteness without callback evidence and keep independent findings. Shared Ruby evidence is tracked by feature_symlinks_verify_promoted_ruby_sources in tests/common/feature_links/index.rs. Completion still needs runnable Ruby evidence for this nested CLI test.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "Ruby literal require and require_relative, including transitive loads, preserve strict incompleteness for indexed placeholders in entry files and providers, with and without registrations. Unreferenced and materialized controls are complete; exact independent and local duplicate-matcher findings remain active. Ruby loads are effectful without callback evidence; TypeScript erased imports and CommonJS callback/export provenance have no Ruby syntax counterpart.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/ruby_load_boundaries.rs",
+            "name": "ruby_required_load_links_preserve_completeness_and_findings"
+          }
         },
         {
           "name": "required_imports_without_callbacks_preserve_refusal",
-          "requiredStatus": "partial",
-          "rationale": "Required loads retain resource incompleteness and operational read errors without callback evidence while independent findings remain available. Shared Ruby loader behavior needs runnable evidence for this nested CLI test.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "A required Ruby helper at exactly 8 MiB contributes two definitions and its own duplicate-matcher finding; one byte over is refused with strict incompleteness and its named cause. Unreferenced controls never contribute helper definitions or findings. Independent findings and direct registrations before or after refusal remain available, including callback-free entry files; this is static Ruby evidence, not CommonJS callback snapshot transfer. The Linux/macOS read-error test separately preserves native causes and readable controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/ruby_load_boundaries.rs",
+            "name": "ruby_required_load_refusal_preserves_independent_and_local_findings"
+          }
         }
       ]
     },
@@ -10750,9 +10766,13 @@
         },
         {
           "name": "callback_refused_load_snapshot_order",
-          "requiredStatus": "partial",
-          "rationale": "Required-load work refusal and preservation of independently completed findings are shared resource/completeness invariants. Completion still needs runnable Ruby evidence for this nested CLI test; CommonJS callback snapshot syntax is language-specific.",
-          "behaviorClass": "shared-engine-invariant"
+          "requiredStatus": "rust-evidence",
+          "rationale": "A required Ruby helper at exactly 8 MiB contributes two definitions and its own duplicate-matcher finding; one byte over is refused with strict incompleteness and its named cause. Unreferenced controls never contribute helper definitions or findings. Independent findings and direct registrations before or after refusal remain available, including callback-free entry files; this is static Ruby evidence, not CommonJS callback snapshot transfer. The Linux/macOS read-error test separately preserves native causes and readable controls.",
+          "behaviorClass": "shared-engine-invariant",
+          "evidenceTest": {
+            "file": "tests/ruby_load_boundaries.rs",
+            "name": "ruby_required_load_refusal_preserves_independent_and_local_findings"
+          }
         },
         {
           "name": "callback_initializer_pattern_property_targets",
@@ -11072,6 +11092,44 @@
           },
           "rationale": "Actual mixed Ruby/JS analysis and reference subtraction retain a newly unused definition after an uncertain historical alias disappears, subtract a known old duplicate and preserve an independent new duplicate. Case-policy-disabled controls allow subtraction when that ownership uncertainty is absent.",
           "behaviorClass": "ruby-behavior"
+        }
+      ]
+    },
+    "tests/ruby_load_boundaries.rs": {
+      "tests": [
+        {
+          "name": "ruby_required_load_links_preserve_completeness_and_findings",
+          "requiredStatus": "rust-evidence",
+          "rationale": "Ruby entry/provider, direct/transitive, registration/no-registration and placeholder/materialized controls assert exact active findings, definition counts, strict completeness and dependency diagnostics.",
+          "behaviorClass": "ruby-behavior",
+          "evidenceTest": {
+            "file": "tests/ruby_load_boundaries.rs",
+            "name": "ruby_required_load_links_preserve_completeness_and_findings"
+          }
+        },
+        {
+          "name": "ruby_required_load_refusal_preserves_independent_and_local_findings",
+          "requiredStatus": "rust-evidence",
+          "rationale": "Only a required exact-limit Ruby helper contributes its definitions and duplicate-matcher finding; over-limit and unreferenced controls do not. Independent and local findings survive refusal across registration order, including callback-free loads.",
+          "behaviorClass": "ruby-behavior",
+          "evidenceTest": {
+            "file": "tests/ruby_load_boundaries.rs",
+            "name": "ruby_required_load_refusal_preserves_independent_and_local_findings"
+          }
+        },
+        {
+          "name": "ruby_callback_free_required_load_read_errors_remain_visible",
+          "requiredStatus": "rust-evidence",
+          "rationale": "Linux and macOS callback-free required loads retain their qualified native read-error or unresolved-dependency cause. Readable controls require exact independent findings; macOS nonfatal denied-load reports also retain them. The compile cfg matches these two evidence platforms; privileged runners probe actual denied access.",
+          "behaviorClass": "ruby-behavior",
+          "evidenceTest": {
+            "file": "tests/ruby_load_boundaries.rs",
+            "name": "ruby_callback_free_required_load_read_errors_remain_visible",
+            "platforms": [
+              "darwin",
+              "linux"
+            ]
+          }
         }
       ]
     }
