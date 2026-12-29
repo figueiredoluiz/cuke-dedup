@@ -792,6 +792,10 @@
     "message": "char-class value at end of range",
     "test": "tests/ruby.rs::ruby_local_mixins_validate_compiled_regex_literals"
   },
+  "f83a2bfd944642f833733194103de60480126102edd058bd8e40e743a39c52d6": {
+    "message": "expected an `end` to close the `def` statement",
+    "test": "src/ruby/semantics/tests.rs::overridden_step_methods_disable_unused_definition_findings"
+  },
   "f8e1cb88fd5898646c4c319c5aad1c762297f3ab3e3735a49167341af46e3197": {
     "message": "unterminated heredoc; can't find string \"DOC\" anywhere before EOF",
     "test": "tests/ruby.rs::ruby_nul_lexical_context_preserves_only_executed_registrations"
