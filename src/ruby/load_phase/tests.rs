@@ -29,7 +29,7 @@ fn load_phase_statements_follow_the_allowlist() {
         ("class Empty; end\n", true),
         ("x = 1\n", false),
         ("puts 'x'\n", false),
-        ("def top; end\n", false),
+        ("def top; end\n", true),
         ("World(Support)\n", false),
         ("BEGIN { work }\n", false),
         ("Given('x') { work }\n__END__\ndata\n", false),
@@ -89,8 +89,87 @@ fn session_less_extraction_keeps_the_conservative_rule() {
     );
 }
 
+/// Checks finalized registration trust and preserves uncertainty for computed scenario dispatch.
+fn assert_root_helper_identity(name: &str, trusted: bool) {
+    use crate::source_adapter::{adapter_for_language, SourceExtractionSession, SourceFile};
+    let directory = tempfile::tempdir().unwrap();
+    let source = format!("def {name}(*args); logger.send(level); end\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+    let file = SourceFile {
+        path: directory.path().join("steps.rb"),
+        language: crate::ruby::RUBY,
+    };
+    std::fs::write(&file.path, &source).unwrap();
+    let adapter = adapter_for_language(file.language).unwrap();
+    let mut session = SourceExtractionSession::new(directory.path());
+    adapter
+        .prepare_session(std::slice::from_ref(&file), &mut session)
+        .unwrap();
+    let mut extraction = adapter
+        .extract_with_session(&source, &file, &mut session)
+        .unwrap();
+    assert!(
+        extraction.indirect_usage.as_ref().unwrap().unknown,
+        "{source}"
+    );
+    let result = session
+        .finalize(&[file], &mut extraction.definitions)
+        .unwrap();
+    assert_eq!(
+        extraction.definitions.len(),
+        if trusted { 2 } else { 0 },
+        "{source}: {result:?}"
+    );
+    assert_eq!(
+        result.uncertainties.is_empty(),
+        trusted,
+        "{source}: {result:?}"
+    );
+}
+
+/// Fresh helpers differ from preloaded root methods and implicit conversion/runner hooks.
+#[test]
+fn root_helpers_require_fresh_method_identities() {
+    for name in ["dormant", "log", "ordinary_helper"] {
+        assert_root_helper_identity(name, true);
+    }
+    for name in [
+        "Given",
+        "Before",
+        "BeforeAll",
+        "AfterAll",
+        "InstallPlugin",
+        "if_nil",
+        "method_added",
+        "const_missing",
+        "to_s",
+        "initialize",
+        "puts",
+        "to_custom",
+        "deconstruct",
+        "deconstruct_keys",
+        "coerce",
+        "marshal_dump",
+        "marshal_load",
+        "_dump",
+        "_load",
+        "encode_with",
+        "init_with",
+    ] {
+        assert_root_helper_identity(name, false);
+    }
+}
+
+/// Loop modes preload additional Kernel identities, unlike a fresh ordinary helper.
+#[test]
+fn root_helpers_keep_conditional_kernel_identities() {
+    assert_root_helper_identity("dormant", true);
+    for name in ["chomp", "chop", "gsub", "sub"] {
+        assert_root_helper_identity(name, false);
+    }
+}
+
 /// A call has a containing declaration only directly in an instance method of a class or
-/// module body; singleton methods, top-level defs, nested defs and blocks have none.
+/// module body, or directly at the root; singleton methods and nested definitions have none.
 #[test]
 fn contained_calls_sit_in_instance_methods_of_load_phase_declarations() {
     let cases = [
@@ -100,7 +179,8 @@ fn contained_calls_sit_in_instance_methods_of_load_phase_declarations() {
             true,
         ),
         ("class C\n  def self.a\n    x.send(n)\n  end\nend\n", false),
-        ("def a\n  x.send(n)\nend\n", false),
+        ("def a\n  x.send(n)\nend\n", true),
+        ("if condition; def a; x.send(n); end; end", false),
         (
             "class C\n  def a\n    def b\n      x.send(n)\n    end\n  end\nend\n",
             false,

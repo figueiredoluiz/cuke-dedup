@@ -115,13 +115,11 @@ fn assert_local_mixin_outcome(
     );
 }
 
-/// Checks exact retained matcher locations, strict completeness and contrary withdrawal.
-fn assert_closed_helper_outcome(prelude: &str, trusted: bool) {
-    let first = prelude.bytes().filter(|byte| *byte == b'\n').count() + 2;
-    let source = format!("{prelude}\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
-    let (exit, rows, stderr) = ruby_records_run(
+/// Runs a helper prelude with one selected feature and strict completeness enabled.
+fn closed_helper_records(source: &str) -> (i32, Vec<Value>, String) {
+    ruby_records_run(
         &[
-            ("steps.rb", &source),
+            ("steps.rb", source),
             (
                 "usage.feature",
                 "Feature: Usage\n Scenario: One\n  Given same\n",
@@ -129,9 +127,11 @@ fn assert_closed_helper_outcome(prelude: &str, trusted: bool) {
         ],
         None,
         &["--fail-on-incomplete"],
-    );
-    let rows = rows.as_slice();
-    assert_local_mixin_outcome(exit, rows, &stderr, trusted, &source);
+    )
+}
+
+/// Checks both retained matcher locations or their complete withdrawal.
+fn assert_matcher_pair(rows: &[Value], first: usize, trusted: bool, context: &str) {
     let expected = if trusted {
         vec![format!("steps.rb:{first} steps.rb:{}", first + 1)]
     } else {
@@ -140,8 +140,18 @@ fn assert_closed_helper_outcome(prelude: &str, trusted: bool) {
     assert_eq!(
         ruby_rule_locations(rows, "duplicate-matcher"),
         expected,
-        "{source}"
+        "{context}"
     );
+}
+
+/// Checks exact retained matcher locations, strict completeness and contrary withdrawal.
+fn assert_closed_helper_outcome(prelude: &str, trusted: bool) {
+    let first = prelude.bytes().filter(|byte| *byte == b'\n').count() + 2;
+    let source = format!("{prelude}\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+    let (exit, rows, stderr) = closed_helper_records(&source);
+    let rows = rows.as_slice();
+    assert_local_mixin_outcome(exit, rows, &stderr, trusted, &source);
+    assert_matcher_pair(rows, first, trusted, &source);
     if trusted {
         assert_eq!(stderr, "", "{source}");
     } else {
@@ -15753,5 +15763,258 @@ fn ruby_report_completeness_after_matcher_refusal() {
         }
         let html = fs::read_to_string(reports.join("cuke-dedup.html")).unwrap();
         assert_eq!(html.contains("Analysis is incomplete:"), refused);
+    }
+}
+
+/// Compares reported handler members without treating unknown indirect usage as authority.
+fn handler_members(rows: &[Value]) -> std::collections::BTreeSet<(String, Vec<String>)> {
+    rows.iter()
+        .filter_map(|row| {
+            let rule = row["rule"].as_str()?;
+            rule.contains("handler")
+                .then(|| (rule.to_owned(), ruby_rule_locations(rows, rule)))
+        })
+        .collect()
+}
+
+/// Dynamic root helpers retain equivalent handlers without granting extra comparison trust.
+#[test]
+fn ruby_deferred_dispatch_preserves_handler_comparison_boundaries() {
+    for (left, right, duplicate) in [
+        ("work(1)", "work(1)", true),
+        ("first()", "second()", false),
+        (
+            "expect(value).to eq('red')",
+            "expect(value).to eq('blue')",
+            false,
+        ),
+    ] {
+        let outcomes = [false, true].map(|dynamic| {
+            let body = if dynamic { "logger.send(level)" } else { "nil" };
+            let source = format!("def dormant(level); {body}; end\nGiven('first') {{ {left} }}\nThen('second') {{ {right} }}\n");
+            let (exit, rows, stderr) = ruby_records_run(
+                &[("steps.rb", &source), ("usage.feature", "Feature: Usage\n Scenario: One\n  Given first\n")],
+                None,
+                &["--fail-on-incomplete"],
+            );
+            assert_discovery(&rows, 2, dynamic, &source);
+            assert_eq!(exit == 2, dynamic, "{source}: {stderr}");
+            let identical = rows.iter().any(|row| row["rule"] == "duplicate-handler" && row["active"] == true);
+            (handler_members(&rows), identical)
+        });
+        assert!(
+            outcomes[1].0.is_subset(&outcomes[0].0),
+            "{left}: {right}: {outcomes:?}"
+        );
+        assert_eq!(outcomes[1].1, duplicate, "{left}: {right}: {outcomes:?}");
+    }
+}
+
+/// Checks exact registrations and matcher locations without clearing dynamic usage uncertainty.
+fn assert_deferred_dispatch(prelude: &str, trusted: bool) {
+    let first = prelude.bytes().filter(|byte| *byte == b'\n').count() + 2;
+    let source = format!("{prelude}\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+    let (exit, rows, stderr) = closed_helper_records(&source);
+    let rows = rows.as_slice();
+    assert_eq!(exit, 2, "{source}: {stderr}");
+    assert_discovery(rows, if trusted { 2 } else { 0 }, true, &source);
+    assert_matcher_pair(rows, first, trusted, &format!("{source}: {stderr}"));
+    if trusted {
+        assert!(
+            stderr.contains("indirect step usage is unresolved"),
+            "{source}: {stderr}"
+        );
+    }
+    assert_eq!(
+        stderr.contains("withdrawn by") || stderr.contains("can run during load"),
+        !trusted,
+        "{source}: {stderr}"
+    );
+}
+
+/// Ordinary root helpers defer dispatch, including their default arguments and nested blocks.
+#[test]
+fn ruby_deferred_dispatch_preserves_root_and_class_helpers() {
+    for operation in ["send", "public_send", "__send__"] {
+        for body in [
+            format!("def dormant(level); logger.{operation}(level); end"),
+            format!("def dormant(level); self.{operation}(level); end"),
+            format!("def dormant(level); [level].each {{ |name| logger.{operation}(name) }}; end"),
+            format!("def dormant(level = logger.{operation}(name)); end"),
+            format!("def dormant(level) = logger.{operation}(level)"),
+        ] {
+            assert_deferred_dispatch(&body, true);
+            assert_deferred_dispatch(&format!("class Helper\n{body}\nend"), true);
+        }
+    }
+}
+
+/// Existing local composition and constant proofs consume the same root-helper closure.
+#[test]
+fn ruby_deferred_dispatch_preserves_composed_helpers() {
+    for prelude in [
+        "module Formatting; def format; :ok; end; end\nclass Receiver; include Formatting; end",
+        "VALUE = 1\nVALUE",
+        "class Shape < Struct.new(:name); def ordinary; :ok; end; end",
+    ] {
+        assert_deferred_dispatch(
+            &format!("{prelude}\ndef dormant(level); logger.send(level); end"),
+            true,
+        );
+    }
+}
+
+/// Root helpers cannot replace preloaded methods, callbacks or implicit conversion hooks.
+#[test]
+fn ruby_deferred_dispatch_refuses_root_protocols_and_protected_names() {
+    for name in [
+        "Given",
+        "Before",
+        "require",
+        "method_missing",
+        "to_proc",
+        "initialize",
+        "to_s",
+        "respond_to?",
+        "is_a?",
+        "puts",
+        "load",
+        "method_added",
+        "const_missing",
+        "inherited",
+        "included",
+        "to_ary",
+        "to_custom",
+        "deconstruct",
+        "deconstruct_keys",
+        "coerce",
+        "marshal_dump",
+        "marshal_load",
+        "_dump",
+        "_load",
+        "encode_with",
+        "init_with",
+    ] {
+        assert_deferred_dispatch(
+            &format!("def {name}(*args); logger.send(level); end"),
+            false,
+        );
+    }
+    // Ruby loop modes preload these Kernel methods even when normal mode does not.
+    for name in ["chomp", "chop", "gsub", "sub"] {
+        assert_deferred_dispatch(&format!("def {name}; logger.send(level); end"), false);
+    }
+    // Protocol names on an unexposed fresh class keep the existing containment behavior.
+    assert_deferred_dispatch("class Helper; def to_s; logger.send(level); end; end", true);
+}
+
+/// Eager re-entry, changed scopes and open load statements must keep suite-wide withdrawal.
+#[test]
+fn ruby_deferred_dispatch_requires_closed_loading_and_direct_root_scope() {
+    for source in [
+        "def dormant(level); logger.send(level); end\ndormant(:info)",
+        "def dormant(level); logger.send(level); end\nself.dormant(:info)",
+        "def dormant(level); logger.send(level); end\n-> { dormant(:info) }.call",
+        "def dormant(level); logger.send(level); end\nBeforeAll { dormant(:info) }",
+        "def dormant(level); logger.send(level); end\nrequire 'unavailable_example_gem'",
+        "def dormant(level); logger.send(level); end\nVALUE = unknown()",
+        "if condition; def dormant(level); logger.send(level); end; end",
+        "def self.dormant(level); logger.send(level); end",
+        "def outer; def dormant(level); logger.send(level); end; end",
+        "module Local; end\nLocal.class_exec { def dormant(level); logger.send(level); end }",
+        "def dormant; def Given(*args); end; logger.send(level); end",
+    ] {
+        assert_deferred_dispatch(source, false);
+    }
+    assert_deferred_dispatch("def dormant(level); logger.send(level); end", true);
+}
+
+/// Checks reached helper source and exact report members for one load composition.
+fn assert_loaded_dispatch(load: &str, extra: &str, trusted: bool) {
+    let helper = "# helper context\n\ndef dormant(level)\n    logger.send(level)\nend\n";
+    let source = format!("{load}\nGiven('same') {{ first() }}\nThen('same') {{ second() }}\n");
+    let (exit, rows, stderr) = ruby_records_run(
+        &[
+            ("steps.rb", &source),
+            ("lib/helper.rb", helper),
+            ("a_extra.rb", extra),
+            ("z_extra.rb", extra),
+            (
+                "usage.feature",
+                "Feature: Usage\n Scenario: One\n  Given same\n",
+            ),
+        ],
+        None,
+        &["--fail-on-incomplete"],
+    );
+    assert_eq!(exit, 2, "{source}: {extra}: {stderr}");
+    assert_discovery(
+        &rows,
+        if trusted { 2 } else { 0 },
+        true,
+        &format!("{source}: {extra}: {stderr}"),
+    );
+    let first = load.lines().count() + 1;
+    assert_matcher_pair(
+        &rows,
+        first,
+        trusted,
+        &format!("{source}: {extra}: {stderr}"),
+    );
+    if trusted {
+        assert!(
+            stderr.contains("indirect step usage is unresolved"),
+            "{source}: {stderr}"
+        );
+    }
+    if !trusted {
+        assert!(stderr.contains("helper.rb:4:5"), "{source}: {stderr}");
+    }
+}
+
+/// Every selected or reached source participates in closure, regardless of selection order.
+#[test]
+fn ruby_deferred_dispatch_checks_all_loaded_and_selected_files() {
+    for (load, extra, trusted) in [
+        ("require_relative 'lib/helper'", "# closed", true),
+        // Repeated declarations cannot establish the existing unique constant proof.
+        ("require_relative 'lib/helper'", "VALUE = 1", false),
+        ("require_relative 'lib/helper'", "unknown()", false),
+        (
+            "require_relative 'lib/helper'\ndormant(:info)",
+            "# closed",
+            false,
+        ),
+    ] {
+        assert_loaded_dispatch(load, extra, trusted);
+    }
+}
+
+/// A prepared closed proof cannot survive a helper source changing before finalization.
+#[test]
+fn ruby_deferred_dispatch_rechecks_prepared_sources() {
+    for changed_at in [None, Some("prepare"), Some("extract")] {
+        let directory = tempfile::tempdir().unwrap();
+        let helper = directory.path().join("helper.rb");
+        std::fs::write(&helper, "def dormant(level); logger.send(level); end\n").unwrap();
+        std::fs::write(directory.path().join("steps.rb"), "require_relative 'helper'\nVALUE = 1\nGiven('same') { first() }\nThen('same') { second() }\n").unwrap();
+        let (config, selected) = discover_mixin_project(directory.path(), "steps.rb");
+        let change = || std::fs::write(&helper, "execute_early()\n").unwrap();
+        assert_discovered_mixin(
+            &config,
+            &selected,
+            || {
+                if changed_at == Some("prepare") {
+                    change();
+                }
+            },
+            || {
+                if changed_at == Some("extract") {
+                    change();
+                }
+            },
+            changed_at.is_none(),
+            changed_at.unwrap_or("unchanged"),
+        );
     }
 }

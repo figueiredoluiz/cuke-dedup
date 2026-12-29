@@ -382,7 +382,7 @@ impl SourceAdapter for RubyAdapter {
                 ownership::ContainedKind::QualifiedDeclaration => ("qualified declaration", "may dispatch dynamically during namespace lookup"),
             };
             format!(
-                "Ruby {construct} at {}:{}:{} {risk} because the suite's load-time code is not limited to registrations, literal loads and plain class definitions",
+                "Ruby {construct} at {}:{}:{} {risk} because the suite's load-time code is not closed",
                 site.path.display(),
                 site.line,
                 site.column
