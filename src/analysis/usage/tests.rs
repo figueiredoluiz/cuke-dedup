@@ -1077,13 +1077,17 @@ fn matcher_index_resolves_singleton_failures_by_the_individual_compile() {
 
     // Each started 4 KiB of source in one set adds a unit even for an empty input.
     for (length, units) in [(4096, 1), (4097, 2)] {
-        let pattern = format!("^{}$", "a".repeat(length - 2));
-        let index = MatcherIndex::build(&prepared(&[&pattern]));
-        assert_eq!(index.sets.len(), 1);
-        assert!(!index.matches("", &mut matches, &mut WorkBudget::new(units - 1)));
-        assert!(matches.is_empty());
-        assert!(index.matches("", &mut matches, &mut WorkBudget::new(units)));
-        assert!(matches.is_empty());
+        let required = format!("^{}$", "a".repeat(length - "^$".len()));
+        let optional = format!("^(?:{})?$", "a".repeat(length - "^(?:)?$".len()));
+        for (pattern, expected) in [(required, &[][..]), (optional, &[0][..])] {
+            assert_eq!(pattern.len(), length);
+            let index = MatcherIndex::build(&prepared(&[&pattern]));
+            assert_eq!(index.sets.len(), 1);
+            assert!(!index.matches("", &mut matches, &mut WorkBudget::new(units - 1)));
+            assert!(matches.is_empty());
+            assert!(index.matches("", &mut matches, &mut WorkBudget::new(units)));
+            assert_eq!(matches, expected);
+        }
     }
 }
 
