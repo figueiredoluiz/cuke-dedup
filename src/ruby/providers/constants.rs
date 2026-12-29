@@ -5,8 +5,8 @@ use crate::ruby::{descendants, load_phase};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Only complete eager statements can extend the closed-load allowlist.
-pub(super) fn candidate(node: Node<'_>) -> bool {
-    statement_shape(node)
+pub(super) fn candidate(node: Node<'_>, source: &str) -> bool {
+    statement_shape(node, source)
         && node.parent().is_some_and(|parent| {
             parent.kind() == "program"
                 || (parent.kind() == "body_statement"
@@ -19,8 +19,8 @@ pub(super) fn candidate(node: Node<'_>) -> bool {
 
 type Namespaces<'graph, 'tree> = BTreeMap<&'graph str, (usize, Node<'tree>)>;
 
-/// Call-valued captures belong to other provider proofs and cannot close a load phase.
-fn statement_shape(node: Node<'_>) -> bool {
+/// Only scalar/reference syntax and the finite core constructor can become value candidates.
+fn statement_shape(node: Node<'_>, source: &str) -> bool {
     match node.kind() {
         "constant" | "scope_resolution" => true,
         "assignment" => node
@@ -30,6 +30,7 @@ fn statement_shape(node: Node<'_>) -> bool {
             .is_some_and(|(_, value)| {
                 load_phase::literal_candidate(value)
                     || matches!(value.kind(), "constant" | "scope_resolution")
+                    || load_phase::version_candidate(node, source).is_some()
             }),
         _ => false, // fail-closed: only constant statement shapes can acquire these facts.
     }
@@ -45,9 +46,11 @@ impl<'a> Graph<'a> {
                 Some(&superclasses[unit]),
                 &|node| mixins::candidate_mixin_call(node, &input.source),
                 &|node| {
-                    candidate(node)
+                    candidate(node, &input.source)
                         && self.inert_constant_value(node, unit).is_some_and(|value| {
-                            load_phase::literal(value) || constant(value, &input.source).is_some()
+                            load_phase::literal(value)
+                                || constant(value, &input.source).is_some()
+                                || load_phase::version_constructor(node, &input.source)
                         })
                 },
             )
@@ -63,6 +66,7 @@ impl<'a> Graph<'a> {
         let namespaces = self.constant_namespaces()?;
         for (unit, node, value) in self.constant_statements() {
             if load_phase::literal(value)
+                || load_phase::version_constructor(node, &self.units[unit].source)
                 || self
                     .reference(value, unit)
                     .is_some_and(|key| self.load_constant_available(&key, value, unit, &namespaces))
@@ -85,7 +89,7 @@ impl<'a> Graph<'a> {
             .flat_map(move |(unit, input)| {
                 descendants(input.tree.root_node())
                     .into_iter()
-                    .filter(|node| candidate(*node))
+                    .filter(|node| candidate(*node, &input.source))
                     .filter_map(move |node| {
                         self.inert_constant_value(node, unit)
                             .map(|value| (unit, node, value))
@@ -164,7 +168,7 @@ impl<'a> Graph<'a> {
         if let Some(definitions) = self.definitions.get(key) {
             definitions.first().is_some_and(|definition| {
                 definitions.len() == 1
-                    && candidate(definition.assignment)
+                    && candidate(definition.assignment, &self.units[definition.unit].source)
                     && !self.namespaces.contains_key(key)
                     && self.available(
                         position,

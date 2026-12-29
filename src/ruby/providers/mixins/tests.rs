@@ -277,6 +277,10 @@ fn ruby_load_constant_candidates_require_eager_plain_scope() {
         ("later do; class Helper; VALUE = 1; end; end", false),
         ("module Outer::Inner; VALUE = 1; end", false),
         ("class Helper < Base; VALUE = 1; end", false),
+        ("VALUE = Gem::Version.new('1.2')", true),
+        ("module Local; VALUE = ::Gem::Version.new('1.2'); end", true),
+        ("module Local; VALUE = Gem::Version.new('1.2'); end", false),
+        ("VALUE = UnknownGem::Version.new('1.2')", false),
     ] {
         let input = test_unit(source);
         let assignment = crate::ruby::descendants(input.tree.root_node())
@@ -284,7 +288,7 @@ fn ruby_load_constant_candidates_require_eager_plain_scope() {
             .find(|node| matches!(node.kind(), "assignment" | "operator_assignment"))
             .unwrap();
         assert_eq!(
-            crate::ruby::providers::constants::candidate(assignment),
+            crate::ruby::providers::constants::candidate(assignment, source),
             expected,
             "{source}"
         );

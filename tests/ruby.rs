@@ -435,6 +435,9 @@ fn ruby_resolved_load_constants_require_ordered_dependencies() {
         (false, "module Local; VALUE = 1; end", false),
         (true, "module Local; VALUE = work(); end", false),
         (true, "module Local; VALUE = 1; VALUE = 2; end", false),
+        (true, "module Local; VALUE = ::Gem::Version.new('1.2'); end", true),
+        (false, "module Local; VALUE = ::Gem::Version.new('1.2'); end", false),
+        (true, "module Local; VALUE = ::Gem::Version.new('1..2'); end", false),
         (
             true,
             "require_relative 'missing'\nmodule Local; VALUE = 1; end",
@@ -15993,10 +15996,19 @@ fn ruby_deferred_dispatch_checks_all_loaded_and_selected_files() {
 /// A prepared closed proof cannot survive a helper source changing before finalization.
 #[test]
 fn ruby_deferred_dispatch_rechecks_prepared_sources() {
-    for changed_at in [None, Some("prepare"), Some("extract")] {
+    for (changed_at, prefix) in [None, Some("prepare"), Some("extract")]
+        .into_iter()
+        .flat_map(|phase| {
+            ["", "MINIMUM = ::Gem::Version.new('1.2')\n"].map(|prefix| (phase, prefix))
+        })
+    {
         let directory = tempfile::tempdir().unwrap();
         let helper = directory.path().join("helper.rb");
-        std::fs::write(&helper, "def dormant(level); logger.send(level); end\n").unwrap();
+        std::fs::write(
+            &helper,
+            format!("{prefix}def dormant(level); logger.send(level); end\n"),
+        )
+        .unwrap();
         std::fs::write(directory.path().join("steps.rb"), "require_relative 'helper'\nVALUE = 1\nGiven('same') { first() }\nThen('same') { second() }\n").unwrap();
         let (config, selected) = discover_mixin_project(directory.path(), "steps.rb");
         let change = || std::fs::write(&helper, "execute_early()\n").unwrap();
@@ -16016,5 +16028,114 @@ fn ruby_deferred_dispatch_rechecks_prepared_sources() {
             changed_at.is_none(),
             changed_at.unwrap_or("unchanged"),
         );
+    }
+}
+
+/// Exercises version initialization through the same closed-suite composition and finding checks.
+fn assert_core_version_outcome(prelude: &str, trusted: bool) {
+    assert_closed_helper_outcome(
+        &format!("module Formatting; end\nclass Receiver; include Formatting; end\n{prelude}"),
+        trusted,
+    );
+}
+
+/// Numeric version constants retain findings without conferring namespace or indirect-usage trust.
+#[test]
+fn ruby_core_versions_preserve_literal_values() {
+    for prelude in [
+        "MINIMUM = Gem::Version.new('1.2.3')",
+        "MINIMUM = ::Gem::Version.new('0')\nMINIMUM",
+        "MINIMUM = ::Gem::Version.new('001.002')\nCOPY = MINIMUM\nCOPY",
+        "MINIMUM = ::Gem::Version.new \"1.2\"",
+        r#"MINIMUM = ::Gem::Version.new("\x31.\u0032")"#,
+        "module Local; MINIMUM = ::Gem::Version.new('1.2'); MINIMUM; end\nLocal::MINIMUM",
+        "module Local; module Gem; class Version; end; end; MINIMUM = ::Gem::Version.new('1.2'); end",
+    ] {
+        assert_core_version_outcome(prelude, true);
+    }
+    assert_closed_helper_outcome("# frozen_string_literal: true\nmodule Formatting; end\nclass Receiver; include Formatting; end\nMINIMUM = ::Gem::Version.new('1.2')", true);
+    assert_deferred_dispatch(
+        "MINIMUM = ::Gem::Version.new('1.2')\ndef dormant(level); logger.send(level); end",
+        true,
+    );
+}
+
+/// Unsupported arguments, identities and uses cannot acquire the finite constructor proof.
+#[test]
+fn ruby_core_versions_refuse_uncertain_operations() {
+    for prelude in [
+        "MINIMUM = ::Gem::Version.new('1..2')",
+        "MINIMUM = ::Gem::Version.new('')",
+        "MINIMUM = ::Gem::Version.new('1.2.pre')",
+        "MINIMUM = ::Gem::Version.new(' 1.2 ')",
+        "MINIMUM = ::Gem::Version.new(1)",
+        "MINIMUM = ::Gem::Version.new",
+        "MINIMUM = ::Gem::Version.new('1', '2')",
+        "MINIMUM = ::Gem::Version.new(version: '1.2')",
+        "MINIMUM = ::Gem::Version.new(*['1.2'])",
+        "MINIMUM = ::Gem::Version.new(%q{1.2})",
+        "MINIMUM = ::Gem::Version.new(\"#{value}\")",
+        "MINIMUM = ::Gem::Version.new('1.2') { execute_early() }",
+        "MINIMUM = ::Gem::Version::new('1.2')",
+        "MINIMUM = ::Gem::Version&.new('1.2')",
+        "MINIMUM = ::Gem::Version.send(:new, '1.2')",
+        "MINIMUM = UnknownGem::Version.new('1.2')",
+        "module Local; MINIMUM = Gem::Version.new('1.2'); end",
+        "module Local; module Gem; class Version; end; end; MINIMUM = Gem::Version.new('1.2'); end",
+        "module Gem; end\nMINIMUM = ::Gem::Version.new('1.2')",
+        "Gem = Object\nMINIMUM = ::Gem::Version.new('1.2')",
+        "class Gem::Version; end\nMINIMUM = ::Gem::Version.new('1.2')",
+        "MINIMUM = ::Gem::Version.new('1.2')\nmodule Gem; end",
+        "TYPE = ::Gem::Version\nMINIMUM = TYPE.new('1.2')",
+        "MINIMUM = ::Gem::Version.new('1.2')\nMINIMUM = 1",
+        "MINIMUM = ::Gem::Version.new('1.2')\nMINIMUM::VALUE",
+        "MINIMUM = ::Gem::Version.new('1.2')\nmodule MINIMUM; end",
+        "MINIMUM = ::Gem::Version.new('1.2')\nclass Child < MINIMUM; end",
+        "MINIMUM = ::Gem::Version.new('1.2')\nclass Child; include MINIMUM; end",
+        "MINIMUM = ::Gem::Version.new('1.2')\nrequire 'unknown_example_gem'",
+        "MINIMUM = ::Gem::Version.new('1.2')\nexecute_early()",
+        "::Gem::Version.new('1.2')",
+    ] {
+        assert_core_version_outcome(prelude, false);
+    }
+}
+
+/// Both source and decoded-value limits have accepted and refused final-output controls.
+#[test]
+fn ruby_core_versions_bound_literal_work() {
+    for (count, trusted) in [(64, true), (65, false)] {
+        assert_core_version_outcome(
+            &format!("MINIMUM = ::Gem::Version.new('{}')", "1".repeat(count)),
+            trusted,
+        );
+    }
+    for (count, trusted) in [(6, true), (7, false)] {
+        let literal = format!("\"{}{}\"", r"\x31".repeat(30), "1".repeat(count));
+        assert_eq!(literal.len(), 122 + count);
+        assert_core_version_outcome(&format!("MINIMUM = ::Gem::Version.new({literal})"), trusted);
+    }
+}
+
+/// Constructor admission preserves positive, conflicting and uncertain handler comparisons.
+#[test]
+fn ruby_core_versions_preserve_comparison_boundaries() {
+    for (left, right, duplicate) in [
+        ("work()", "work()", true),
+        ("first()", "second()", false),
+        (
+            "expect(value).to eq('red')",
+            "expect(value).to eq('blue')",
+            false,
+        ),
+    ] {
+        let outcomes = ["1", "::Gem::Version.new('1.2')"].map(|value| {
+            let source = format!("MINIMUM = {value}\nmodule Formatting; end\nclass Receiver; include Formatting; end\nGiven('first') {{ {left} }}\nThen('second') {{ {right} }}\n");
+            let (exit, rows, stderr) = ruby_records_run(&[("steps.rb", &source), ("usage.feature", "Feature: Usage\n Scenario: One\n  Given first\n")], None, &["--fail-on-incomplete"]);
+            assert_ne!(exit, 2, "{source}: {stderr}");
+            assert_discovery(&rows, 2, false, &source);
+            assert_eq!(rows.iter().any(|row| row["rule"] == "duplicate-handler" && row["active"] == true), duplicate, "{source}: {stderr}");
+            handler_members(&rows)
+        });
+        assert_eq!(outcomes[0], outcomes[1], "{left}: {right}");
     }
 }
