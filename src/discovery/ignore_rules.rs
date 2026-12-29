@@ -4,16 +4,19 @@
 //!
 //! - per directory level, `.cuke-dedupignore` > `.ignore` > `.gitignore` > git exclude, each class
 //!   decided by the deepest level with a match, then the global excludes file;
-//! - the root's ancestors are levels too; their ignore files and the global file are read as
-//!   before, while git metadata is classified by its own location;
+//! - ancestors contribute ordinary files only. Global excludes retain their own policy,
+//!   and Git pointer destinations are classified by location;
 //! - an ignore match prunes the entry, a whitelist keeps it even when hidden, no match leaves it to
 //!   the hidden filter;
 //! - load errors under the root are dropped (the crate attaches them to an entry nobody reads); an
 //!   ancestor error is one walk error, unless it is a file's single I/O error.
 
 use crate::config::canonical_platform_path;
+use crate::contained_read::input::open_unlinked_file;
 use crate::contained_read::{candidate_exists, Contained, LINK_REMEDY};
-use crate::resource_limits::{is_fatal_input_error, read_bytes, MAX_CONFIG_INPUT_BYTES};
+use crate::resource_limits::{
+    is_fatal_input_error, read_bytes, read_file_bytes, MAX_CONFIG_INPUT_BYTES,
+};
 use anyhow::Result;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{DirEntry, Match};
@@ -32,10 +35,11 @@ struct Level([Option<Gitignore>; 4]);
 #[derive(Default)]
 struct Surfaced(bool);
 
-/// Whether a file under the root is read contained, or a file outside it as before.
+/// Read policy for a discovered file, retaining the analysis root for Git pointer destinations.
 #[derive(Clone, Copy)]
 enum Located<'a> {
     Inside(&'a Contained<'a>),
+    Ancestor(&'a Contained<'a>, &'a Path),
     Outside(&'a Contained<'a>),
 }
 
@@ -43,7 +47,9 @@ impl Located<'_> {
     /// Keeps a metadata entry contained when either its lexical or resolved parent is in-root.
     /// An unresolved parent cannot establish an external location.
     fn of(self, path: &Path) -> Self {
-        let (Located::Inside(contained) | Located::Outside(contained)) = self;
+        let (Located::Inside(contained)
+        | Located::Ancestor(contained, _)
+        | Located::Outside(contained)) = self;
         let parent = path.parent().and_then(|parent| {
             let parent = if parent.as_os_str().is_empty() {
                 Path::new(".")
@@ -82,6 +88,14 @@ impl Located<'_> {
                 }
                 contained.read_bytes(path, "ignore file", MAX_CONFIG_INPUT_BYTES)
             }
+            Located::Ancestor(_, dir) => match open_unlinked_file(dir, path.strip_prefix(dir)?) {
+                Ok(Some(file)) => {
+                    read_file_bytes(file, path, "ignore file", MAX_CONFIG_INPUT_BYTES)
+                }
+                Ok(None) => return Ok(None),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => Err(error.into()),
+            },
             Located::Outside(_) => {
                 // pattern-ok: outside-root sources preserve the existing optional-file behavior.
                 if !path.is_file() {
@@ -179,8 +193,8 @@ fn load_level(dir: &Path, located: Located<'_>, surfaced: &mut Surfaced) -> Resu
             level.0[slot] = Some(matcher(dir, &path, &bytes, surfaced));
         }
     }
-    if let Some(exclude) = exclude_path(dir, located, surfaced)? {
-        if let Some(bytes) = located.of(&exclude).read(&exclude)? {
+    if let Some((policy, exclude)) = exclude_path(dir, located, surfaced)? {
+        if let Some(bytes) = policy.read(&exclude)? {
             level.0[3] = Some(matcher(dir, &exclude, &bytes, surfaced));
         }
     }
@@ -189,14 +203,22 @@ fn load_level(dir: &Path, located: Located<'_>, surfaced: &mut Surfaced) -> Resu
 
 /// `info/exclude` of the git directory at `dir`, following a `.git` file and its `commondir` as
 /// `ignore` does; `None` without a `.git` entry or when the file does not name a git directory.
-fn exclude_path(
+fn exclude_path<'a>(
     dir: &Path,
-    located: Located<'_>,
+    located: Located<'a>,
     surfaced: &mut Surfaced,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<(Located<'a>, PathBuf)>> {
     let dot_git = dir.join(".git");
-    if dot_git.metadata().is_ok_and(|metadata| metadata.is_dir()) {
-        return Ok(Some(dot_git.join("info/exclude")));
+    let metadata = match located {
+        Located::Ancestor(..) => match dot_git.symlink_metadata() {
+            Ok(entry) if entry.is_file() || entry.is_dir() => Ok(entry),
+            // fail-closed: a missing, linked or special ancestor entry grants no Git rules.
+            _ => return Ok(None),
+        },
+        Located::Inside(_) | Located::Outside(_) => dot_git.metadata(),
+    };
+    if metadata.is_ok_and(|metadata| metadata.is_dir()) {
+        return Ok(Some((located, dot_git.join("info/exclude"))));
     }
     // Use the same line reader as `ignore`: absent, empty and invalid lines are distinct.
     let first_line = |bytes: Vec<u8>, surfaced: &mut Surfaced| match bytes.as_slice().lines().next()
@@ -230,7 +252,8 @@ fn exclude_path(
     } else {
         PathBuf::from(common)
     };
-    Ok(Some(common.join("info/exclude")))
+    let exclude = common.join("info/exclude");
+    Ok(Some((located.of(&exclude), exclude)))
 }
 
 /// Ignore matching for one walk under a canonical root.
@@ -254,7 +277,7 @@ impl IgnoreRules {
         let ancestors = root
             .ancestors()
             .skip(1)
-            .map(|dir| load_level(dir, Located::Outside(&contained), &mut surfaced))
+            .map(|dir| load_level(dir, Located::Ancestor(&contained, dir), &mut surfaced))
             .collect::<Result<_>>()?;
         let ancestor_error = surfaced.0;
         let rules = Self {

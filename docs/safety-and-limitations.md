@@ -48,12 +48,9 @@ when CI must reject degraded analysis.
 
 ## Automatic file containment
 
-Configuration and ignore files that CukeDedup finds on its own are read only when they resolve to
-a regular file inside the analysis root. A file that is a link, or sits under a linked directory,
-whose target is outside the root fails the run with exit 2 before any of its content is read. The
-check assumes no other process changes links under the root while the run reads them. Links that
-stay inside the root are followed. An explicit `--config` file may be outside the root. Ignore files in the root's
-parent directories and the global git excludes file apply as git applies them.
+Under the analysis root, automatically discovered configuration and ignore files must resolve to regular files inside the root. Links that stay inside the root are followed. A link that leads outside the root fails the run with exit 2 before any content is read. The check assumes no other process changes links under the root during the run. An explicit `--config` file may be outside the root.
+
+For a subdirectory scan, discovery also checks the canonical root’s parent directories. It skips links in parent `.gitignore`, `.ignore`, `.cuke-dedupignore`, `.git` and `.git/info/exclude` paths. Ordinary Git worktree pointer files still select Git metadata by location.
 
 Global git excludes remain exempt from containment regardless of their configured location; the ignore-file byte limit still applies.
 

@@ -258,6 +258,74 @@ fn git_file_forms_match_the_crate_walker() {
     }
 }
 
+/// Ordinary ancestor rules apply at each depth. A link must not contribute rules or a walk error.
+#[test]
+fn ancestor_rules_require_ordinary_files() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link_file;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as link_file;
+
+    for kind in KINDS.into_iter().chain([".git"]) {
+        for depth in ["", "nested"] {
+            let outer = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let root = materialize(&outer.path().join(depth), &[(0, 0), (0, 2)], &[]);
+            let rule = outer.path().join(kind);
+            fs::create_dir_all(rule.parent().unwrap()).unwrap();
+            let target = outside.path().join("rules");
+            if kind == ".git" {
+                let admin = outside.path().join("admin");
+                write_git_admin(&admin);
+                fs::write(&target, format!("gitdir: {}\n", admin.display())).unwrap();
+            } else {
+                fs::write(&target, "x.feature\n").unwrap();
+            }
+            fs::copy(&target, &rule).unwrap();
+            assert_eq!(
+                discovered(&root, false).unwrap(),
+                (BTreeSet::from(["z.feature".into()]), 0),
+                "ordinary {kind} {depth}"
+            );
+            fs::remove_file(&rule).unwrap();
+            match link_file(&target, &rule) {
+                Ok(()) => (),
+                #[cfg(windows)]
+                Err(error) if error.raw_os_error() == Some(1314) => continue,
+                Err(error) => panic!("cannot link {kind}: {error}"),
+            }
+            assert_eq!(
+                discovered(&root, false).unwrap(),
+                (BTreeSet::from(["x.feature".into(), "z.feature".into()]), 0),
+                "linked {kind} {depth}"
+            );
+        }
+    }
+}
+
+/// Linked Git directories above the scan root cannot supply an implicit exclude file.
+#[test]
+fn ancestor_rules_skip_linked_git_directories() {
+    for name in [".git", ".git/info"] {
+        let outer = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = materialize(outer.path(), &[(0, 0), (0, 2)], &[(0, 0, vec![2], false)]);
+        write_git_admin(&outside.path().join(".git"));
+        let link = outer.path().join(name);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let target = outside.path().join(name);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        windows::junction(&link, &target);
+        assert_eq!(
+            discovered(&root, false).unwrap(),
+            (BTreeSet::from(["x.feature".into()]), 0),
+            "{name}"
+        );
+    }
+}
+
 /// An ignore file above the root past the input limit fails discovery.
 #[test]
 fn an_oversized_ancestor_ignore_file_is_fatal() {
@@ -627,7 +695,7 @@ mod windows {
     use super::*;
 
     /// Creates a directory alias without requiring symbolic-link privilege.
-    fn junction(link: &Path, target: &Path) {
+    pub(super) fn junction(link: &Path, target: &Path) {
         let result = std::process::Command::new("cmd")
             .args(["/d", "/c", "mklink", "/J"])
             // cmd parses forward slashes as switches; use native component separators.
@@ -640,6 +708,48 @@ mod windows {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
+    }
+
+    /// Named rules remain readable without permission to enumerate their parent directories.
+    #[test]
+    fn ancestor_rules_do_not_require_directory_listing() {
+        for (kind, restricted) in [(0, ""), (3, ".git"), (3, ".git/info")] {
+            let outer = tempfile::tempdir().unwrap();
+            let root = materialize(
+                outer.path(),
+                &[(0, 0), (0, 2)],
+                &[(PARENT, kind, vec![0], false)],
+            );
+            let directory = outer
+                .path()
+                .join(restricted)
+                .components()
+                .collect::<PathBuf>();
+            let acl = |args: [&str; 2]| {
+                let result = std::process::Command::new("icacls.exe")
+                    .arg(&directory)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+            };
+            acl(["/deny", "*S-1-1-0:(RD)"]);
+            let listing = fs::read_dir(&directory);
+            let named = fs::read(outer.path().join(KINDS[usize::from(kind)]));
+            let actual = discovered(&root, false);
+            acl(["/remove:d", "*S-1-1-0"]);
+
+            assert_eq!(
+                listing.unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+            assert_eq!(named.unwrap(), b"x.feature");
+            assert_eq!(
+                actual.unwrap(),
+                (BTreeSet::from(["z.feature".into()]), 0),
+                "{restricted}"
+            );
+        }
     }
 
     /// Windows metadata spellings cannot turn an in-root junction into external policy.
