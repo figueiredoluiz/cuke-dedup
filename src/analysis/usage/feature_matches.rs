@@ -232,8 +232,7 @@ pub(super) fn match_text(
     if !budget.admit_scans(index.scan_work()) {
         return false;
     }
-    index.matches(text, local);
-    budget.admit_matches(local.len())
+    index.matches(text, local, &mut budget.scan_bytes) && budget.admit_matches(local.len())
 }
 
 impl<'a> FeatureMatches<'a> {

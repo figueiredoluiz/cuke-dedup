@@ -300,6 +300,10 @@ pub struct Config {
     pub(crate) mixed_feature_selection: MixedFeatureSelection,
     #[serde(skip)]
     pub(crate) mixed_candidate_allowance: Option<usize>,
+    /// Per-fixture weighted scan allowance, before any mixed scope split.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) matcher_scan_bytes: Option<usize>,
     /// Per-fixture construction and storage allowances for static overlap.
     #[cfg(test)]
     #[serde(skip)]
@@ -605,6 +609,8 @@ impl Config {
             explicit_config_file: false,
             mixed_feature_selection: MixedFeatureSelection::Disabled,
             mixed_candidate_allowance: None,
+            #[cfg(test)]
+            matcher_scan_bytes: None,
             #[cfg(test)]
             witness_limits: None,
             index_links: None,

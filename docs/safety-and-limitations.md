@@ -128,6 +128,7 @@ the proof limit. Suites that use only direct step registrations are unaffected.
 | Work | Limit |
 | --- | ---: |
 | Direct feature matcher automaton scans | 64,000,000 |
+| Weighted scan bytes | 256 MiB each for direct feature steps, Ruby indirect steps and compiled overlap witnesses |
 | Emitted direct feature matches | 64,000,000 |
 | Retained direct feature matching cache | 64 MiB before complete-batch recomputation |
 | Unique definition comparisons and static overlap pairs | 2,000,000 |
@@ -152,7 +153,9 @@ hard ceilings. Matcher similarity is evaluated before reserving expensive handle
 
 Static overlap checks reserve space for each example step before building its text. If preparation reaches a limit, analysis keeps findings from the examples that fit and marks the result incomplete. A preparation cutoff alone does not count as a skipped comparison.
 
-Direct feature matching charges each regex-set or fallback-regex scan separately from each emitted definition match. The cache-fitting path scans all distinct texts once. If retained authoritative match rows would exceed 64 MiB, CukeDedup recomputes complete text batches and releases each batch before continuing; discarded overflow attempts and their smaller retries each consume work from the same allowances. If either CPU allowance is exhausted, findings from completed batches remain available, the run is marked incomplete, unused-definition findings and static overlap are disabled, and no partial row becomes a finding or proof. A retained outline location with unresolved values reports its known expansion count as a lower bound with an identity distinct from a complete count.
+Before scanning a text, CukeDedup charges its UTF-8 length (at least one byte) for each regex set and each fallback regex. Each started 4 KiB of regex source in that set or fallback adds one copy of the input length to the charge, with a minimum weight of one. Each pass shares its byte allowance across windows and retries. Mixed suites divide each allowance equally between scopes. Reusing a complete cached row costs no scan bytes. If a compiled witness scan exceeds its allowance, the report keeps the overlap findings already established and marks analysis incomplete.
+
+Direct feature matching charges each regex-set or fallback-regex scan separately from each emitted definition match. The cache-fitting path scans all distinct texts once. If retained authoritative match rows would exceed 64 MiB, CukeDedup recomputes complete text batches and releases each batch before continuing; discarded overflow attempts and their smaller retries each consume work from the same allowances. If any CPU allowance is exhausted, findings from completed batches remain available, the run is marked incomplete, unused-definition findings and static overlap are disabled, and no partial row becomes a finding or proof. A retained outline location with unresolved values reports its known expansion count as a lower bound with an identity distinct from a complete count.
 
 Ruby indirect usage has independent limits of 64,000,000 automaton scans and 64,000,000 emitted matches per analysis. Exhaustion disables unused-definition reporting and marks the run incomplete. Complete direct findings remain available.
 

@@ -26,6 +26,8 @@ pub(crate) const MAX_STATIC_OVERLAP_FINDINGS: usize = 10_000;
 pub(crate) const MAX_AMBIGUITY_MEMBERSHIPS: usize = 1_000_000;
 pub(crate) const MAX_AMBIGUITY_GROUPS: usize = 25_000;
 pub(crate) const MAX_AMBIGUITY_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+/// Weighted input bytes per direct, indirect or compiled witness matching pass.
+pub(crate) const MAX_MATCH_SCAN_BYTES: usize = 256 * 1024 * 1024;
 pub(crate) const MAX_DIRECT_MATCH_SCANS: usize = 64_000_000;
 pub(crate) const MAX_DIRECT_MATCHES: usize = 64_000_000;
 pub(crate) const MAX_DIRECT_MATCH_CACHE_BYTES: usize = 64 * 1024 * 1024;
