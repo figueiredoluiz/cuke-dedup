@@ -155,7 +155,7 @@ const PRELOADED_METHODS: &[&str] = &[
 /// Admits a fresh root method while leaving runtime, callback and conversion identities intact.
 pub(super) fn ordinary_root_method(name: &str) -> bool {
     ordinary_method(name)
-        && PRELOADED_METHODS.binary_search(&name).is_err()
+        && !PRELOADED_METHODS.contains(&name)
         && !name.starts_with("to_")
         && !matches!(
             name,
