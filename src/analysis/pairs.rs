@@ -4,9 +4,13 @@ use super::evidence::{
 };
 use super::pair_records::{PairRecord, PairRecords};
 use super::similarity::{
-    event_overlap_available, handler_runtime_compatible, handler_similarity_with_relationship,
-    is_near_matcher, is_parameterizable_matcher, matcher_similarity, matcher_words, round_score,
+    bounded_matcher_words, event_overlap_available, handler_runtime_compatible,
+    handler_similarity_with_relationship, has_parameterizable_word_span, has_polarity_conflict,
+    matcher_similarity, matchers_share_syntax, near_matcher_similarity_gate, round_score,
+    MatcherWords, PARAMETERIZATION_SIMILARITY_GATE,
 };
+#[cfg(test)]
+use super::similarity::{is_near_matcher, matcher_words};
 use super::suppression::SuppressionIndex;
 use super::{AnalysisCensus, CandidateSourceCensus};
 use crate::config::Config;
@@ -15,8 +19,8 @@ use crate::model::{
     BehaviorEventRef, BehaviorIdentity, DefinitionCluster, Finding, FindingEvidence, MatcherKind,
     Rule, Severity, SourceLocation, StepDefinition, Suppression,
 };
+use crate::resource_limits::WorkBudget;
 use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
@@ -36,6 +40,7 @@ const MAX_PAIR_MATRIX_WORK: u64 = 100_000_000;
 #[cfg(test)]
 const MAX_PAIR_MATRIX_WORK: u64 = 1_000_000;
 const MAX_TOTAL_PAIR_SIMILARITY_WORK: u64 = 1_000_000_000;
+const MAX_PAIR_WORD_CACHE_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const MAX_TOTAL_PAIR_SUPPRESSION_WORK: u64 = 100_000_000;
 const PAIR_LINEAR_SCAN_MULTIPLIER: u64 = 4;
 const HANDLER_SIMILARITY_GATE: f64 = 0.5;
@@ -167,7 +172,26 @@ pub(super) fn analyze_definition_pairs(
     config: &Config,
     suppressions: &SuppressionIndex<'_>,
     findings: &mut Vec<Finding>,
+    records: Option<&mut PairRecords>,
+) -> PairAnalysis {
+    analyze_definition_pairs_with_word_storage(
+        definitions,
+        config,
+        suppressions,
+        findings,
+        records,
+        config.analysis_allowance(MAX_PAIR_WORD_CACHE_BYTES),
+    )
+}
+
+/// Verifies candidates with an independently supplied matcher-word storage allowance.
+fn analyze_definition_pairs_with_word_storage(
+    definitions: &[StepDefinition],
+    config: &Config,
+    suppressions: &SuppressionIndex<'_>,
+    findings: &mut Vec<Finding>,
     mut records: Option<&mut PairRecords>,
+    word_storage: usize,
 ) -> PairAnalysis {
     let first_pair_finding = findings.len();
     let mut generated = definition_pair_candidates(definitions, config);
@@ -175,12 +199,10 @@ pub(super) fn analyze_definition_pairs(
         .iter()
         .map(|definition| definition.normalized_matcher.chars().count())
         .collect::<Vec<_>>();
-    // A definition takes part in many pairs; splitting its matcher once keeps word checks linear,
-    // and splitting it lazily spares definitions whose pairs never reach a word-based gate.
-    let word_cache = definitions
-        .iter()
-        .map(|_| OnceCell::new())
-        .collect::<Vec<_>>();
+    let mut word_cache = MatcherWordCache {
+        entries: HashMap::new(),
+        storage: WorkBudget::new(word_storage),
+    };
     let comparison_bytes = definitions
         .iter()
         .map(definition_comparison_bytes)
@@ -263,10 +285,13 @@ pub(super) fn analyze_definition_pairs(
             && !normalized_matcher
             && meaningful_handlers;
         let rule_is_active = |rule| config.severity(rule) != Severity::Off;
+        let parameterization_needed =
+            structural_handler && rule_is_active(Rule::ParameterizationCandidate);
+        let near_matcher_needed = near_handler && rule_is_active(Rule::NearDuplicateStep);
         let matcher_is_needed = !normalized_matcher
             && ((duplicate_handler && rule_is_active(Rule::DuplicateHandler))
-                || (structural_handler && rule_is_active(Rule::ParameterizationCandidate))
-                || (near_handler && rule_is_active(Rule::NearDuplicateStep)));
+                || parameterization_needed
+                || near_matcher_needed);
 
         if matcher_is_needed
             && !charge_matrix_work(
@@ -283,29 +308,36 @@ pub(super) fn analyze_definition_pairs(
         } else {
             0.0
         };
-        let words = |index| cached_words(&word_cache, definitions, index);
-        let parameterization_candidate = structural_handler
-            && is_parameterizable_matcher(
-                left,
-                right,
-                words(left_index),
-                words(right_index),
-                matcher_similarity,
-            );
-        let near_duplicate_candidate = !parameterization_candidate
-            && near_handler
-            && matcher_is_needed
-            && is_near_matcher(
-                left,
-                right,
-                words(left_index),
-                words(right_index),
-                matcher_similarity,
-            );
+        let parameterization_text_passes =
+            parameterization_needed && matcher_similarity >= PARAMETERIZATION_SIMILARITY_GATE;
+        let near_text_passes = near_matcher_needed
+            && matcher_similarity
+                >= near_matcher_similarity_gate(
+                    matcher_lengths[left_index].max(matcher_lengths[right_index]),
+                );
+        let (parameterization_candidate, near_duplicate_candidate) =
+            if (parameterization_text_passes || near_text_passes)
+                && matchers_share_syntax(left, right)
+            {
+                if !word_cache.admit(left_index, left) || !word_cache.admit(right_index, right) {
+                    break;
+                }
+                let left_words = &word_cache.entries[&left_index];
+                let right_words = &word_cache.entries[&right_index];
+                let polarity_matches = !has_polarity_conflict(left_words, right_words);
+                (
+                    parameterization_text_passes
+                        && polarity_matches
+                        && has_parameterizable_word_span(left_words, right_words),
+                    near_text_passes && polarity_matches,
+                )
+            } else {
+                (false, false)
+            };
         let handler_is_needed = normalized_rule.is_some_and(rule_is_active)
             || (duplicate_handler && rule_is_active(Rule::DuplicateHandler))
-            || (parameterization_candidate && rule_is_active(Rule::ParameterizationCandidate))
-            || (near_duplicate_candidate && rule_is_active(Rule::NearDuplicateStep));
+            || parameterization_candidate
+            || near_duplicate_candidate;
         if handler_is_needed
             && !charge_matrix_work(
                 &mut similarity_work,
@@ -330,17 +362,15 @@ pub(super) fn analyze_definition_pairs(
         let normalized_finding = normalized_rule.filter(|rule| rule_is_active(*rule));
         let duplicate_finding = (duplicate_handler && rule_is_active(Rule::DuplicateHandler))
             .then_some(Rule::DuplicateHandler);
-        let handler_finding =
-            if parameterization_candidate && rule_is_active(Rule::ParameterizationCandidate) {
-                Some(Rule::ParameterizationCandidate)
-            } else if near_duplicate_candidate
-                && handler_similarity >= config.near_duplicate_handler_similarity
-                && rule_is_active(Rule::NearDuplicateStep)
-            {
-                Some(Rule::NearDuplicateStep)
-            } else {
-                None
-            };
+        let handler_finding = if parameterization_candidate {
+            Some(Rule::ParameterizationCandidate)
+        } else if near_duplicate_candidate
+            && handler_similarity >= config.near_duplicate_handler_similarity
+        {
+            Some(Rule::NearDuplicateStep)
+        } else {
+            None
+        };
         let finding_rules = [normalized_finding, duplicate_finding, handler_finding];
         let finding_count = finding_rules.iter().flatten().count();
         let evidence_work = pair_similarity_work(&pair_work, PairSimilarityWork::Evidence)
@@ -522,13 +552,29 @@ pub(super) fn analyze_definition_pairs(
     }
 }
 
-/// The lowercase word list of `definitions[index]`, split on first use and reused afterwards.
-fn cached_words<'a>(
-    cache: &'a [OnceCell<Vec<String>>],
-    definitions: &[StepDefinition],
-    index: usize,
-) -> &'a [String] {
-    cache[index].get_or_init(|| matcher_words(&definitions[index]))
+/// Matchers split on first use, with an allowance for the retained lists and map entries.
+struct MatcherWordCache {
+    entries: HashMap<usize, MatcherWords>,
+    storage: WorkBudget,
+}
+
+impl MatcherWordCache {
+    /// Reuses the complete cached list or admits its storage before inserting it.
+    fn admit(&mut self, index: usize, definition: &StepDefinition) -> bool {
+        if self.entries.contains_key(&index) {
+            return true;
+        }
+        // Include spare buckets and their control bytes, including the first allocation.
+        let entry_bytes = 4 * std::mem::size_of::<(usize, MatcherWords)>() + 64;
+        if !self.storage.admit(entry_bytes) {
+            return false;
+        }
+        let Some(words) = bounded_matcher_words(definition, &mut self.storage) else {
+            return false;
+        };
+        self.entries.insert(index, words);
+        true
+    }
 }
 
 /// Estimated cost of one similarity stage for a pair. Matcher: a matrix over normalized-matcher

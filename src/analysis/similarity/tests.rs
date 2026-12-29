@@ -121,7 +121,43 @@ fn cached_word_helpers_keep_pre_cache_answers() {
         answers("switches to dark theme", "switches to light theme"),
         (false, 1, true, true, true)
     );
+    for (matcher, expected) in [
+        ("TeST", &["test"][..]),
+        ("茶葉", &["茶葉"][..]),
+        ("K", &["k"][..]),
+        ("ΟΣ—İtem", &["ος", "i\u{307}tem"][..]),
+    ] {
+        let mixed_case = definition(matcher, MatcherKind::CucumberExpression);
+        let bytes = 2 * 32
+            + expected.len() * std::mem::size_of::<usize>()
+            + expected.iter().map(|word| word.len()).sum::<usize>();
+        let words = bounded_matcher_words(&mixed_case, &mut WorkBudget::new(bytes)).unwrap();
+        assert!(words.iter().eq(expected.iter().copied()), "{matcher}");
+        assert!(bounded_matcher_words(&mixed_case, &mut WorkBudget::new(bytes - 1)).is_none());
+    }
 }
+
+/// Retains short words in two shared allocations within the exact storage allowance.
+#[test]
+fn cached_short_words_share_retained_allocations() {
+    let matcher = definition(&"a ".repeat(256), MatcherKind::CucumberExpression);
+    let mut below_overhead = WorkBudget::new(2 * 32 - 1);
+    assert!(bounded_matcher_words(&matcher, &mut below_overhead).is_none());
+    assert_eq!(below_overhead.spent(), 0);
+
+    let expected = ["a"; 256];
+    let bytes = 2 * 32 + expected.len() * (std::mem::size_of::<usize>() + 1);
+    let mut storage = WorkBudget::new(bytes);
+    let words = bounded_matcher_words(&matcher, &mut storage).unwrap();
+    assert!(words.iter().eq(expected));
+    assert_eq!(
+        words.text.len() + std::mem::size_of_val(&*words.ends),
+        bytes - 64
+    );
+    assert_eq!(storage.spent(), bytes);
+    assert!(bounded_matcher_words(&matcher, &mut WorkBudget::new(bytes - 1)).is_none());
+}
+
 /// Empty matchers score 1.0; same alpha with equal events scores 1.0 and same structure 0.95
 /// with or without event similarity; otherwise LCS overlap only when available, 0.0 for empty
 /// streams; LCS length; three-decimal rounding.

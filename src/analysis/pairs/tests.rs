@@ -558,6 +558,174 @@ fn matcher_blocking_survivors_retain_computed_similarity_evidence() {
         "Handlers share 60.0% ordered behavior"
     );
     assert!(finding.evidence.comparison.is_some());
+
+    let mut capped_findings = Vec::new();
+    let capped = analyze_definition_pairs_with_word_storage(
+        &definitions,
+        &config,
+        &suppressions,
+        &mut capped_findings,
+        None,
+        0,
+    );
+    assert!(capped_findings.is_empty());
+    assert!(capped.incomplete.is_some());
+    assert!(capped.census.incomplete);
+    assert!(capped.census.truncated);
+    assert_eq!(capped.census.candidate_comparisons_evaluated, 0);
+    assert_eq!(capped.census.skipped_candidate_comparisons, 1);
+    assert_eq!(
+        capped.census.candidate_sources["matcherBlocking"].evaluated,
+        0
+    );
+    assert_eq!(
+        capped.census.candidate_sources["matcherBlocking"].skipped,
+        1
+    );
+}
+
+/// Keeps visited matcher-only findings and reports the later unfunded word-based pair.
+#[test]
+fn ruby_matcher_word_cutoff_preserves_verified_prefix() {
+    let definitions = crate::analysis::tests::ruby_definitions(
+        r#"
+Given('initial dispatch confirmation') { send_dispatch() }
+Given('initial dispatch confirmation') { view_dispatch() }
+Then('the save button is shown') { page.choose('left') }
+Then('the cancel button is shown') { page.choose('right') }
+"#,
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let config = Config::load(directory.path(), Default::default()).unwrap();
+    let suppressions = SuppressionIndex::new(&config, &definitions);
+    assert_eq!(definitions.len(), 4);
+    let mut cache = MatcherWordCache {
+        entries: HashMap::new(),
+        storage: WorkBudget::new(1024),
+    };
+    assert!(cache.admit(2, &definitions[2]));
+    let first_charge = cache.storage.spent();
+    assert!(cache.admit(2, &definitions[2]));
+    assert_eq!(cache.storage.spent(), first_charge);
+    assert!(cache.entries[&2]
+        .iter()
+        .eq(["the", "save", "button", "is", "shown"]));
+    assert!(cache.admit(3, &definitions[3]));
+    let exact = cache.storage.spent();
+
+    for (limit, expected_evaluated, expected_skipped, wants_parameterization) in [
+        (exact, 2, 0, true),
+        (exact - 1, 1, 1, false),
+        (0, 1, 1, false),
+    ] {
+        let mut findings = Vec::new();
+        let mut records = PairRecords::default();
+        let analysis = analyze_definition_pairs_with_word_storage(
+            &definitions,
+            &config,
+            &suppressions,
+            &mut findings,
+            Some(&mut records),
+            limit,
+        );
+        assert!(findings
+            .iter()
+            .any(|finding| finding.rule == Rule::DuplicateMatcher));
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding.rule == Rule::ParameterizationCandidate),
+            wants_parameterization,
+        );
+        assert_eq!(
+            analysis.census.candidate_comparisons_evaluated,
+            expected_evaluated
+        );
+        assert_eq!(
+            analysis.census.skipped_candidate_comparisons,
+            expected_skipped
+        );
+        assert_eq!(analysis.incomplete.is_some(), !wants_parameterization);
+        assert_eq!(analysis.census.incomplete, !wants_parameterization);
+        assert_eq!(analysis.census.truncated, !wants_parameterization);
+        let mut output = Vec::new();
+        crate::analysis::pair_records::write_pairs(
+            &definitions,
+            &records,
+            &config.root,
+            &mut output,
+        )
+        .unwrap();
+        let rows = std::str::from_utf8(&output).unwrap().lines().count();
+        assert_eq!(rows, expected_evaluated);
+        assert_eq!(
+            analysis.census.candidate_sources["normalizedMatcher"].evaluated,
+            1
+        );
+        assert_eq!(
+            analysis.census.candidate_sources["structuralHandler"].skipped,
+            expected_skipped
+        );
+    }
+}
+
+/// Processes pairs whose matcher shape or similarity already rules out word-based findings.
+#[test]
+fn ruby_matcher_word_budget_does_not_cut_ineligible_pairs() {
+    let mut left =
+        crate::analysis::tests::ruby_definitions("Given('control') { open(); fill(); save() }")
+            .remove(0);
+    left.matcher = "the account record is enabled".to_owned();
+    left.normalized_matcher = left.matcher.clone();
+    let mut right = left.clone();
+    let directory = tempfile::tempdir().unwrap();
+    let config = Config::load(directory.path(), Default::default()).unwrap();
+
+    for (matcher, kind, shares_handler) in [
+        ("close", MatcherKind::CucumberExpression, true),
+        (
+            "the account records are enabled",
+            MatcherKind::RegularExpression,
+            true,
+        ),
+        ("close", MatcherKind::CucumberExpression, false),
+    ] {
+        right.matcher = matcher.to_owned();
+        right.normalized_matcher = right.matcher.clone();
+        right.matcher_kind = kind;
+        if !shares_handler {
+            right.handler.alpha_normalized = "independent value".to_owned();
+        }
+        let definitions = [left.clone(), right.clone()];
+        let suppressions = SuppressionIndex::new(&config, &definitions);
+        for limit in [usize::MAX, 0] {
+            let mut findings = Vec::new();
+            let analysis = analyze_definition_pairs_with_word_storage(
+                &definitions,
+                &config,
+                &suppressions,
+                &mut findings,
+                None,
+                limit,
+            );
+            assert!(
+                analysis.incomplete.is_none(),
+                "{matcher} {kind:?} at {limit}"
+            );
+            assert_eq!(analysis.census.candidate_comparisons_evaluated, 1);
+            assert_eq!(
+                findings
+                    .iter()
+                    .map(|finding| finding.rule)
+                    .collect::<Vec<_>>(),
+                if shares_handler {
+                    vec![Rule::DuplicateHandler]
+                } else {
+                    vec![]
+                },
+            );
+        }
+    }
 }
 
 /// Checks that either enabled rule retains real similarity evidence when the other pair rule is disabled.
@@ -599,8 +767,14 @@ fn disabled_source_rules_do_not_leak_placeholder_similarity_evidence() {
     config.rules.insert(Rule::NearDuplicateStep, Severity::Off);
     let suppressions = SuppressionIndex::new(&config, &definitions);
     let mut findings = Vec::new();
-    let analysis =
-        analyze_definition_pairs(&definitions, &config, &suppressions, &mut findings, None);
+    let analysis = analyze_definition_pairs_with_word_storage(
+        &definitions,
+        &config,
+        &suppressions,
+        &mut findings,
+        None,
+        0,
+    );
 
     assert!(!analysis.census.truncated);
     assert!(!findings
