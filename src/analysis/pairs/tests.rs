@@ -3,12 +3,11 @@ use crate::discovery::SourceFile;
 use crate::typescript::TYPESCRIPT;
 use std::path::PathBuf;
 
-/// Behaviour event ids of `definitions` in order, sorted, and their anchors.
-fn event_views(definitions: &[StepDefinition]) -> [Vec<Vec<usize>>; 3] {
-    let events = behavior_event_ids(definitions);
-    let mut sorted = events.clone();
+/// Sorted behaviour event ids and their anchors for matcher blocking.
+fn event_views(definitions: &[StepDefinition]) -> [Vec<Vec<usize>>; 2] {
+    let mut sorted = behavior_event_ids(definitions);
     sorted.iter_mut().for_each(|events| events.sort_unstable());
-    [events, sorted, behavior_anchor_event_ids(definitions)]
+    [sorted, behavior_anchor_event_ids(definitions)]
 }
 
 /// First TypeScript definition extracted from `Given('abc', ...)` with a three-call handler.
@@ -129,16 +128,8 @@ fn cluster_reporting_does_not_cross_suppression_partitions() {
 /// Derives classes, event and anchor ids for `definitions`; runs matcher blocking into `builder`.
 fn insert_blocking_candidates(definitions: &[StepDefinition], builder: &mut CandidateBuilder) {
     let classes = comparison_classes(definitions);
-    let events = behavior_event_ids(definitions);
     let anchor_events = behavior_anchor_event_ids(definitions);
-    insert_matcher_blocking_candidates(
-        definitions,
-        &classes,
-        &events,
-        &anchor_events,
-        builder,
-        false,
-    );
+    insert_matcher_blocking_candidates(definitions, &classes, &anchor_events, builder, false);
 }
 
 /// Inserting a source sets only its own flag; a normalized-matcher-only set cannot feed near.
@@ -231,7 +222,6 @@ fn matcher_blocking_fails_closed_when_a_work_budget_is_exceeded() {
     assert!(!try_insert_matcher_blocking_candidate(
         relationships,
         BehaviorEventViews {
-            ordered: &behavior_event_ids(&definitions),
             sorted: &sorted_events,
             anchors: &anchor_events,
         },
@@ -255,7 +245,7 @@ fn matcher_blocking_fails_closed_when_a_work_budget_is_exceeded() {
     right.handler.behavior_signature = vec!["method:instance sync".to_owned()];
     let definitions = [left, right];
     let classes = comparison_classes(&definitions);
-    let [events, sorted_events, anchor_events] = event_views(&definitions);
+    let [sorted_events, anchor_events] = event_views(&definitions);
     let mut considered = HashSet::new();
     let mut proposal_work = MAX_MATCHER_BLOCKING_PROPOSAL_WORK;
     let mut event_work = 0;
@@ -263,7 +253,6 @@ fn matcher_blocking_fails_closed_when_a_work_budget_is_exceeded() {
     assert!(!consider_matcher_blocking_pair(
         &definitions,
         &classes,
-        &events,
         &sorted_events,
         &anchor_events,
         0,
@@ -338,12 +327,10 @@ fn handler_prefilters_are_safe_upper_bounds_for_the_near_rule() {
             right.into_iter().map(str::to_owned).collect();
         let definitions = [left_definition, right_definition];
         let classes = comparison_classes(&definitions);
-        let [events, sorted_events, anchor_events] = event_views(&definitions);
+        let [sorted_events, anchor_events] = event_views(&definitions);
         assert_eq!(
             can_reach_handler_similarity_gate(
                 classes.relationships(0, 1),
-                &events[0],
-                &events[1],
                 &sorted_events[0],
                 &sorted_events[1],
                 &anchor_events[0],
@@ -360,11 +347,13 @@ fn handler_prefilters_are_safe_upper_bounds_for_the_near_rule() {
     let classes = comparison_classes(&definitions);
     assert!(!classes.relationships(0, 1).same_handler);
     assert!(classes.relationships(0, 1).same_handler_structure);
+    let different_events = PairRelationships {
+        same_ordered_events: false,
+        ..classes.relationships(0, 1)
+    };
     // Equal AST shapes cannot bypass conflicting assertion behavior before insertion.
     assert!(!can_reach_handler_similarity_gate(
-        classes.relationships(0, 1),
-        &[1],
-        &[2],
+        different_events,
         &[1],
         &[2],
         &[1],
@@ -373,18 +362,14 @@ fn handler_prefilters_are_safe_upper_bounds_for_the_near_rule() {
     // Reordered events cannot use the exact-sequence shortcut, but the multiset overlap remains
     // a safe upper bound: final ordered similarity decides whether the candidate is retained.
     assert!(can_reach_handler_similarity_gate(
-        classes.relationships(0, 1),
-        &[1, 2, 3],
-        &[3, 2, 1],
+        different_events,
         &[1, 2, 3],
         &[1, 2, 3],
         &[1, 2, 3],
         &[1, 2, 3],
     ));
     assert!(can_reach_handler_similarity_gate(
-        classes.relationships(0, 1),
-        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-        &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        different_events,
         &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         &[1, 2, 3, 4, 5, 6, 7, 8, 9],
         &[1],
@@ -392,8 +377,6 @@ fn handler_prefilters_are_safe_upper_bounds_for_the_near_rule() {
     ));
     assert!(can_reach_handler_similarity_gate(
         classes.relationships(0, 1),
-        &empty_events,
-        &empty_events,
         &empty_events,
         &empty_events,
         &empty_events,
@@ -433,6 +416,27 @@ fn handler_prefilters_are_safe_upper_bounds_for_the_near_rule() {
 /// score 0.0 handler similarity.
 #[test]
 fn behavior_events_are_interned_before_pairwise_sequence_comparison() {
+    let mut definitions = located_definitions(6);
+    for (definition, events) in definitions.iter_mut().zip([
+        &["call:a", "call:b", "call:a"][..],
+        &["method:async", "call:a", "call:b", "call:a"],
+        &["call:a", "call:a", "call:b"],
+        &["call:a", "call:b"],
+        &["method:sync"],
+        &[],
+    ]) {
+        definition.handler.behavior_signature = events.iter().map(|s| s.to_string()).collect();
+    }
+    let classes = comparison_classes(&definitions);
+    for (left, right, equal) in [(0, 1, true), (0, 2, false), (0, 3, false), (4, 5, true)] {
+        let pair = classes.relationships(left, right);
+        assert_eq!(pair.same_ordered_events, equal);
+        assert!(serde_json::to_value(pair)
+            .unwrap()
+            .get("sameOrderedEvents")
+            .is_none());
+    }
+
     let prefix = "x".repeat(4_096);
     let mut left = definition();
     let mut right = definition();
@@ -862,6 +866,7 @@ fn work_accounting_contract_charges_similarity_stages_and_enforces_boundaries() 
         same_handler_structure: false,
         same_structure: false,
         same_deferred_assertions: true,
+        same_ordered_events: false,
     };
     let work = |pair: &[StepDefinition; 2], relationships, stage| {
         let input = PairWorkInput {
@@ -1251,6 +1256,48 @@ fn mixed_near_profiles_preserve_outcomes_and_budget_in_both_orders() {
     }
 }
 
+/// Identical Ruby actions can parameterize literals but cannot justify a wording match.
+#[test]
+fn ruby_pair_event_streams_preserve_rule_selection() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = Config::load(directory.path(), Default::default()).unwrap();
+    let prefix = "page.open(); ".repeat(32);
+    for (tail, expected) in [
+        (
+            "page.choose('right')",
+            Some(Rule::ParameterizationCandidate),
+        ),
+        ("page.choose(2)", None),
+        ("page.confirm('right')", Some(Rule::NearDuplicateStep)),
+    ] {
+        let mut definitions = crate::analysis::tests::ruby_definitions(&format!(
+            "Given('the parcel status is verified') {{ {prefix}page.choose('left') }}\n\
+             Given('the parcel status is now verified') {{ {prefix}{tail} }}"
+        ));
+        assert_eq!(definitions.len(), 2);
+        assert!(definitions
+            .iter()
+            .all(|d| d.handler.effect_stream == crate::model::EffectStream::ActionOnly));
+        for _ in 0..2 {
+            let suppressions = SuppressionIndex::new(&config, &definitions);
+            let mut findings = Vec::new();
+            let analysis =
+                analyze_definition_pairs(&definitions, &config, &suppressions, &mut findings, None);
+            assert!(!analysis.census.incomplete);
+            assert_eq!(
+                analysis.census.candidate_comparisons_evaluated,
+                usize::from(expected.is_some()),
+                "{tail}"
+            );
+            assert!(
+                findings.iter().map(|f| f.rule).eq(expected),
+                "{tail}: {findings:?}"
+            );
+            definitions.reverse();
+        }
+    }
+}
+
 /// An action-only stream on either side turns identical event streams behind different handlers
 /// into value-only differences, never near duplicates; two complete streams stay near.
 #[test]
@@ -1396,7 +1443,7 @@ fn matcher_blocking_stores_each_charged_pair_once_under_its_own_key() {
         })
         .collect::<Vec<_>>();
     let classes = comparison_classes(&definitions);
-    let [events, sorted_events, anchor_events] = event_views(&definitions);
+    let [sorted_events, anchor_events] = event_views(&definitions);
     let mut considered = HashSet::new();
     let mut proposal_work = 0;
     let mut event_work = 0;
@@ -1406,7 +1453,6 @@ fn matcher_blocking_stores_each_charged_pair_once_under_its_own_key() {
             assert!(consider_matcher_blocking_pair(
                 &definitions,
                 &classes,
-                &events,
                 &sorted_events,
                 &anchor_events,
                 left,

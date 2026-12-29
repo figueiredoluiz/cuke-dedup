@@ -131,6 +131,9 @@ pub(super) struct PairRelationships {
     same_handler_structure: bool,
     same_structure: bool,
     same_deferred_assertions: bool,
+    // Internal shortcut only. The exported relationship axes stay unchanged.
+    #[serde(skip)]
+    same_ordered_events: bool,
 }
 
 struct ComparisonClasses {
@@ -141,6 +144,8 @@ struct ComparisonClasses {
     structural_handler: Vec<usize>,
     structure_and_behavior: Vec<usize>,
     deferred_assertions: Vec<usize>,
+    ordered_event_classes: Vec<usize>,
+    behavior_events: Vec<Vec<usize>>,
 }
 
 impl ComparisonClasses {
@@ -155,6 +160,8 @@ impl ComparisonClasses {
                 && self.structural_handler[left] == self.structural_handler[right],
             same_structure: available
                 && self.structure_and_behavior[left] == self.structure_and_behavior[right],
+            same_ordered_events: self.ordered_event_classes[left]
+                == self.ordered_event_classes[right],
             same_deferred_assertions: available
                 && self.deferred_assertions[left] == self.deferred_assertions[right],
         }
@@ -208,7 +215,6 @@ fn analyze_definition_pairs_with_word_storage(
         .map(definition_comparison_bytes)
         .collect::<Vec<_>>();
     let classes = &generated.comparison_classes;
-    let behavior_events = &generated.behavior_events;
     let mut forests = FindingForests::new(
         definitions.len(),
         config.analysis_allowance(MAX_FINDING_EVIDENCE_BYTES),
@@ -270,24 +276,18 @@ fn analyze_definition_pairs_with_word_storage(
             && meaningful_handlers;
         let requires_identical_handler = left.analysis_profile().requires_identical_handler
             || right.analysis_profile().requires_identical_handler;
-        let near_handler = (!requires_identical_handler || same_handler)
-            && !value_only_difference(
-                left,
-                right,
-                same_handler,
-                &behavior_events[left_index],
-                &behavior_events[right_index],
-            )
-            && candidate.sources.can_feed_near_matcher()
-            && !(positional && same_handler)
-            && relationships.same_deferred_assertions
-            && !structural_handler
-            && !normalized_matcher
-            && meaningful_handlers;
         let rule_is_active = |rule| config.severity(rule) != Severity::Off;
         let parameterization_needed =
             structural_handler && rule_is_active(Rule::ParameterizationCandidate);
-        let near_matcher_needed = near_handler && rule_is_active(Rule::NearDuplicateStep);
+        let near_matcher_needed = !structural_handler
+            && !normalized_matcher
+            && candidate.sources.can_feed_near_matcher()
+            && !(positional && same_handler)
+            && (!requires_identical_handler || same_handler)
+            && relationships.same_deferred_assertions
+            && meaningful_handlers
+            && rule_is_active(Rule::NearDuplicateStep)
+            && !value_only_difference(left, right, relationships);
         let matcher_is_needed = !normalized_matcher
             && ((duplicate_handler && rule_is_active(Rule::DuplicateHandler))
                 || parameterization_needed
@@ -352,8 +352,8 @@ fn analyze_definition_pairs_with_word_storage(
                 same_handler,
                 relationships.same_structure,
                 event_overlap_available(left, right),
-                &behavior_events[left_index],
-                &behavior_events[right_index],
+                &classes.behavior_events[left_index],
+                &classes.behavior_events[right_index],
             )
         } else {
             0.0
@@ -642,10 +642,20 @@ fn charge_matrix_work(total: &mut u64, work: u64) -> bool {
     work <= MAX_PAIR_MATRIX_WORK && charge_similarity_work(total, work)
 }
 
-/// Assigns each definition a class id per comparison axis: deferred-assertion events, exact matcher
+/// Assigns class ids for ordered events, deferred assertions, exact matcher
 /// (kind, source text, effective identity flags), normalized-matcher partition, alpha-normalized
 /// handler with behaviour identity, structural handler, and structure with behaviour identity.
 fn comparison_classes(definitions: &[StepDefinition]) -> ComparisonClasses {
+    let behavior_events = behavior_event_ids(definitions);
+    // Intern borrowed slices once per definition. Order and repetitions matter, but method
+    // metadata, stream policy and capture scope are separate from executable event equality.
+    let ordered_event_classes = {
+        let mut sequences = HashMap::new();
+        behavior_events
+            .iter()
+            .map(|events| intern_class(&mut sequences, events.as_slice()))
+            .collect()
+    };
     let mut exact_matchers = HashMap::new();
     let mut normalized_matchers = HashMap::new();
     let mut alpha_handlers = HashMap::new();
@@ -653,6 +663,8 @@ fn comparison_classes(definitions: &[StepDefinition]) -> ComparisonClasses {
     let mut structures_and_behavior = HashMap::new();
     let mut deferred_assertions = HashMap::new();
     let mut classes = ComparisonClasses {
+        ordered_event_classes,
+        behavior_events,
         exact_matcher: Vec::with_capacity(definitions.len()),
         normalized_matcher: Vec::with_capacity(definitions.len()),
         handler_available: Vec::with_capacity(definitions.len()),
@@ -846,7 +858,6 @@ pub(super) fn definition_pair_candidates(
     config: &Config,
 ) -> CandidateGeneration {
     let comparison_classes = comparison_classes(definitions);
-    let behavior_events = behavior_event_ids(definitions);
     let behavior_anchor_events = behavior_anchor_event_ids(definitions);
     let mut normalized_matchers: HashMap<MatcherPartition<'_>, Vec<usize>> = HashMap::new();
     let mut handlers: HashMap<(&str, BehaviorIdentity<'_>), Vec<usize>> = HashMap::new();
@@ -1027,7 +1038,6 @@ pub(super) fn definition_pair_candidates(
     insert_matcher_blocking_candidates(
         definitions,
         &comparison_classes,
-        &behavior_events,
         &behavior_anchor_events,
         &mut builder,
         config.mixed_analysis(),
@@ -1038,7 +1048,6 @@ pub(super) fn definition_pair_candidates(
         census,
         truncated_structural_classes,
         comparison_classes,
-        behavior_events,
     }
 }
 
@@ -1093,7 +1102,6 @@ fn insert_multipartite_spanning(
 fn insert_matcher_blocking_candidates(
     definitions: &[StepDefinition],
     classes: &ComparisonClasses,
-    behavior_events: &[Vec<usize>],
     behavior_anchor_events: &[Vec<usize>],
     builder: &mut CandidateBuilder,
     mixed_analysis: bool,
@@ -1122,7 +1130,8 @@ fn insert_matcher_blocking_candidates(
         shingles.push(definition_shingles);
     }
 
-    let sorted_events = behavior_events
+    let sorted_events = classes
+        .behavior_events
         .iter()
         .map(|events| {
             let mut events = events.clone();
@@ -1164,7 +1173,6 @@ fn insert_matcher_blocking_candidates(
                 if !consider_matcher_blocking_pair(
                     definitions,
                     classes,
-                    behavior_events,
                     &sorted_events,
                     behavior_anchor_events,
                     posting.indices[left_offset],
@@ -1202,7 +1210,6 @@ fn insert_matcher_blocking_candidates(
             if !consider_matcher_blocking_pair(
                 definitions,
                 classes,
-                behavior_events,
                 &sorted_events,
                 behavior_anchor_events,
                 pair[0],
@@ -1295,14 +1302,12 @@ fn encode_matcher_characters(characters: &[char]) -> u64 {
 fn value_only_difference(
     left: &StepDefinition,
     right: &StepDefinition,
-    same_handler: bool,
-    left_events: &[usize],
-    right_events: &[usize],
+    relationships: PairRelationships,
 ) -> bool {
     (left.analysis_profile().excludes_identical_event_streams
         || right.analysis_profile().excludes_identical_event_streams)
-        && !same_handler
-        && left_events == right_events
+        && !relationships.same_handler
+        && relationships.same_ordered_events
 }
 
 /// True when the handler is comparable and not trivial.
@@ -1322,14 +1327,12 @@ fn covered_by_structural_source(relationships: PairRelationships) -> bool {
 /// `HANDLER_SIMILARITY_GATE` of the longer list.
 fn can_reach_handler_similarity_gate(
     relationships: PairRelationships,
-    left_ordered_events: &[usize],
-    right_ordered_events: &[usize],
     left_events: &[usize],
     right_events: &[usize],
     left_anchor_events: &[usize],
     right_anchor_events: &[usize],
 ) -> bool {
-    if relationships.same_handler_structure && left_ordered_events == right_ordered_events {
+    if relationships.same_handler_structure && relationships.same_ordered_events {
         return true;
     }
     let longest = left_events.len().max(right_events.len());
@@ -1383,7 +1386,6 @@ fn sorted_events_overlap(left: &[usize], right: &[usize]) -> bool {
 fn consider_matcher_blocking_pair(
     definitions: &[StepDefinition],
     classes: &ComparisonClasses,
-    behavior_events: &[Vec<usize>],
     sorted_events: &[Vec<usize>],
     anchor_events: &[Vec<usize>],
     left: usize,
@@ -1416,20 +1418,13 @@ fn consider_matcher_blocking_pair(
     // it must not take a candidate slot from a pair that can.
     if !relationships.same_deferred_assertions
         || !handler_runtime_compatible(&definitions[left], &definitions[right])
-        || value_only_difference(
-            &definitions[left],
-            &definitions[right],
-            relationships.same_handler,
-            &behavior_events[left],
-            &behavior_events[right],
-        )
+        || value_only_difference(&definitions[left], &definitions[right], relationships)
     {
         return true;
     }
     try_insert_matcher_blocking_candidate(
         relationships,
         BehaviorEventViews {
-            ordered: behavior_events,
             sorted: sorted_events,
             anchors: anchor_events,
         },
@@ -1442,7 +1437,6 @@ fn consider_matcher_blocking_pair(
 
 #[derive(Clone, Copy)]
 struct BehaviorEventViews<'a> {
-    ordered: &'a [Vec<usize>],
     sorted: &'a [Vec<usize>],
     anchors: &'a [Vec<usize>],
 }
@@ -1478,8 +1472,6 @@ fn try_insert_matcher_blocking_candidate(
     }
     !(can_reach_handler_similarity_gate(
         relationships,
-        &events.ordered[left],
-        &events.ordered[right],
         &events.sorted[left],
         &events.sorted[right],
         &events.anchors[left],
@@ -1610,7 +1602,6 @@ pub(super) struct CandidateGeneration {
     pub(super) census: AnalysisCensus,
     truncated_structural_classes: Vec<SourceLocation>,
     comparison_classes: ComparisonClasses,
-    behavior_events: Vec<Vec<usize>>,
 }
 
 #[cfg(test)]
