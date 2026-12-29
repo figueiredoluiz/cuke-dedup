@@ -596,36 +596,52 @@ fn write_fixture_reports(
     serde_json::from_slice(&bytes).unwrap()
 }
 
-/// Injects indirect-usage uncertainty after extraction and checks the report census and exit policy.
+/// Checks strict and default reports for unresolved usage and refused overlap preparation.
 #[test]
-fn report_analysis_completeness_tracks_indirect_usage_outcome() {
-    for (unknown_usage, strict, unused, expected_exit) in [
-        (false, false, Severity::Warning, 0),
-        (false, true, Severity::Warning, 0),
-        (true, false, Severity::Warning, 0),
-        (true, true, Severity::Warning, 2),
-        (true, true, Severity::Off, 2),
+fn report_analysis_completeness_tracks_usage_and_witness_outcomes() {
+    enum Gap {
+        Complete,
+        Indirect,
+        Witness,
+    }
+    for (gap, strict, severity, expected_exit) in [
+        (Gap::Complete, false, Severity::Warning, 0),
+        (Gap::Complete, true, Severity::Warning, 0),
+        (Gap::Indirect, false, Severity::Warning, 0),
+        (Gap::Indirect, true, Severity::Warning, 2),
+        (Gap::Indirect, true, Severity::Off, 2),
+        (Gap::Witness, false, Severity::Warning, 0),
+        (Gap::Witness, true, Severity::Warning, 2),
+        (Gap::Witness, true, Severity::Off, 0),
     ] {
+        let unknown_usage = matches!(gap, Gap::Indirect);
+        let limited = matches!(gap, Gap::Witness);
+        let enabled = severity != Severity::Off;
+        let partial = unknown_usage || (limited && enabled);
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         std::fs::write(
             root.join("steps.rb"),
-            "Given('a receipt') { view_receipt() }; Given('a refund') { approve_refund() }",
+            "Given('item {int}') { inspect_item() }; Given(/^item 1$/) { view_item() }",
         )
         .unwrap();
         std::fs::write(
-            root.join("receipt.feature"),
-            "Feature: Receipt\n  Scenario: View\n    Given a receipt\n",
+            root.join("item.feature"),
+            "Feature: Item\n  Scenario: View\n    Given item 2\n",
         )
         .unwrap();
         let overrides = ConfigOverrides {
             definitions: Some(vec!["steps.rb".to_owned()]),
-            features: Some(vec!["receipt.feature".to_owned()]),
+            features: Some(vec!["item.feature".to_owned()]),
             ..ConfigOverrides::default()
         };
         let mut config = Config::load(root, overrides).unwrap();
         config.fail_on_incomplete = strict;
-        config.rules.insert(Rule::UnusedDefinition, unused);
+        config.rules.insert(Rule::UnusedDefinition, severity);
+        config.rules.insert(Rule::OverlappingMatcher, severity);
+        if limited {
+            config.witness_limits = Some((0, 1024));
+        }
         config.reporters = vec![ReporterKind::Json, ReporterKind::Html, ReporterKind::Sarif];
         let (files, mut corpus, mut diagnostics) = extract_fixture(&config);
         assert!(!corpus.incomplete);
@@ -647,9 +663,17 @@ fn report_analysis_completeness_tracks_indirect_usage_outcome() {
                 .iter()
                 .filter(|finding| finding.rule == Rule::UnusedDefinition)
                 .count(),
-            usize::from(!unknown_usage && unused == Severity::Warning),
+            usize::from(!unknown_usage && enabled),
         );
-        assert_eq!(analyzed.run_incomplete, unknown_usage);
+        assert_eq!(
+            analyzed
+                .result
+                .findings
+                .iter()
+                .any(|finding| finding.rule == Rule::OverlappingMatcher),
+            enabled && !limited,
+        );
+        assert_eq!(analyzed.run_incomplete, partial);
         assert_eq!(analyzed.census.skipped_candidate_comparisons, 0);
         assert_eq!(
             diagnostics
@@ -658,6 +682,14 @@ fn report_analysis_completeness_tracks_indirect_usage_outcome() {
                 .chain(diagnostics.warnings.iter())
                 .any(|message| message.contains("indirect step usage is unresolved")),
             unknown_usage,
+        );
+        assert_eq!(
+            diagnostics
+                .errors
+                .iter()
+                .chain(diagnostics.warnings.iter())
+                .any(|message| message.contains("witness preparation reached its safety limits")),
+            limited && enabled,
         );
         assert_eq!(
             determine_exit_code(
@@ -672,9 +704,9 @@ fn report_analysis_completeness_tracks_indirect_usage_outcome() {
         );
         let mut census = analysis::AnalysisCensus::default();
         census.merge(analyzed.census.clone());
-        assert_eq!(census.incomplete, unknown_usage);
+        assert_eq!(census.incomplete, partial);
         census.merge(analysis::AnalysisCensus::default());
-        assert_eq!(census.incomplete, unknown_usage);
+        assert_eq!(census.incomplete, partial);
 
         let json = write_fixture_reports(
             &config,
@@ -685,20 +717,20 @@ fn report_analysis_completeness_tracks_indirect_usage_outcome() {
         );
         assert_eq!(json["corpus"]["incomplete"], false);
         assert_eq!(json["analysis"]["truncated"], false);
-        assert_eq!(json["analysis"]["incomplete"], unknown_usage);
+        assert_eq!(json["analysis"]["incomplete"], partial);
         let html = std::fs::read_to_string(config.output_path("cuke-dedup.html")).unwrap();
         assert_eq!(
             html.contains("Analysis is incomplete: some analysis work could not finish."),
-            unknown_usage
+            partial
         );
         let sarif: serde_json::Value =
             serde_json::from_slice(&std::fs::read(config.output_path("cuke-dedup.sarif")).unwrap())
                 .unwrap();
         let invocation = &sarif["runs"][0]["invocations"][0];
-        assert_eq!(invocation["executionSuccessful"], !unknown_usage);
+        assert_eq!(invocation["executionSuccessful"], !partial);
         let analysis = &invocation["properties"]["analysis"];
         assert_eq!(analysis["truncated"], false);
-        assert_eq!(analysis["incomplete"], unknown_usage);
+        assert_eq!(analysis["incomplete"], partial);
     }
 }
 
