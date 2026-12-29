@@ -124,6 +124,28 @@ enum Entry {
     Link(PathBuf),
 }
 
+/// Opens a fixed relative file by handle, declining any link in the component chain.
+pub(crate) fn open_unlinked_file(dir: &Path, relative: &Path) -> io::Result<Option<File>> {
+    // Windows may allow a named child without allowing directory enumeration.
+    let directory = Access::Directory { list: false };
+    let mut parent = platform::open_root(dir, directory)?;
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            // fail-closed: only direct child names can be opened against the retained handle.
+            return Ok(None);
+        };
+        let leaf = components.peek().is_none();
+        let access = if leaf { Access::Git } else { directory };
+        match platform::open_component(&parent, name, leaf, access, false, leaf, false)? {
+            Entry::Directory(next) => parent = next,
+            Entry::File(file) => return Ok(Some(file)),
+            Entry::Link(_) => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
 /// Opens an existing Git input by walking verified parent handles under the checkout.
 pub(crate) fn open_repository_input(
     repository: &Path,

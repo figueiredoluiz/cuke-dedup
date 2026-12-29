@@ -12,6 +12,30 @@ mod spelling;
 #[cfg(windows)]
 mod windows_spelling;
 
+/// The unlinked reader accepts only child names under its selected directory.
+#[test]
+fn unlinked_file_requires_named_children() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("parent");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::write(temp.path().join("outside"), "outside").unwrap();
+    std::fs::write(parent.join("inside"), "inside").unwrap();
+    for path in [
+        Path::new(""),
+        Path::new("../outside"),
+        &temp.path().join("outside"),
+    ] {
+        assert!(
+            open_unlinked_file(&parent, path).unwrap().is_none(),
+            "{path:?}"
+        );
+    }
+    let file = open_unlinked_file(&parent, Path::new("inside"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::io::read_to_string(file).unwrap(), "inside");
+}
+
 /// A missing or unreadable candidate permits fallback; an infrastructure failure stops lookup.
 #[test]
 fn source_candidate_io_outcomes_preserve_unknowns() {

@@ -134,10 +134,7 @@ features/generated/*
 !features/generated/reviewed.generated.ts
 ```
 
-`.cuke-dedupignore` applies in addition to `.gitignore`, built-in exclusions, and configured
-`exclude` patterns. An ignore file under the analysis root that resolves outside it is fatal (exit
-2); ignore files above the root and the global git excludes file still apply. `--no-default-excludes` disables only the built-in list. A configured exclude
-is a hard exclusion and cannot be negated from an ignore file.
+`.cuke-dedupignore` applies in addition to `.gitignore`, built-in exclusions, and configured `exclude` patterns. An ignore file under the analysis root that resolves outside it is fatal (exit 2). Parent directories still contribute ordinary ignore files. Discovery skips linked parent ignore files and links in a parent's `.git/info/exclude` path. Global Git excludes still apply. `--no-default-excludes` disables only the built-in list. A configured exclude is a hard exclusion and cannot be negated from an ignore file.
 
 ## Custom registration wrappers
 

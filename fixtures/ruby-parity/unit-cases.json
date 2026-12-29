@@ -2674,6 +2674,20 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "ancestor_rules_require_ordinary_files",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Ordinary parent ignore files and Git pointers apply at both depths. Links in their place leave the selected features unchanged.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "ancestor_rules_skip_linked_git_directories",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "A parent Git directory or info directory reached through a link supplies no excludes. Root rules still apply.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "an_oversized_ancestor_ignore_file_is_fatal",
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
@@ -2692,6 +2706,13 @@
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
           "rationale": "Adapter-independent automatic-file validation: Lexical and resolved-parent metadata locations retain containment, while genuinely external metadata preserves pinned-walker file selection.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "ancestor_rules_do_not_require_directory_listing",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Readable parent rules and Git excludes still filter features when Windows denies directory listing.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
@@ -10062,6 +10083,13 @@
     },
     "src/contained_read/input/tests.rs": {
       "tests": [
+        {
+          "name": "unlinked_file_requires_named_children",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The handle-relative reader admits ordinary child files and refuses empty, parent and absolute paths.",
+          "behaviorClass": "shared-engine-invariant"
+        },
         {
           "name": "source_candidate_io_outcomes_preserve_unknowns",
           "requiredStatus": "engine-invariant",
