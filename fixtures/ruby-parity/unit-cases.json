@@ -11160,6 +11160,30 @@
           }
         }
       ]
+    },
+    "tests/ruby_withdrawal_boundaries.rs": {
+      "tests": [
+        {
+          "name": "ruby_contained_effects_require_a_closed_selected_load_graph",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/ruby_withdrawal_boundaries.rs",
+            "name": "ruby_contained_effects_require_a_closed_selected_load_graph"
+          },
+          "rationale": "Fresh root and class helpers, protected call methods, local mixins and qualified owners retain exact duplicate-matcher locations under closed selected loads; unresolved or effectful loads withdraw registrations in all six source/load/registration orders while dynamic usage remains incomplete.",
+          "behaviorClass": "ruby-behavior"
+        },
+        {
+          "name": "ruby_callback_and_owner_boundaries_keep_opposite_final_outcomes",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/ruby_withdrawal_boundaries.rs",
+            "name": "ruby_callback_and_owner_boundaries_keep_opposite_final_outcomes"
+          },
+          "rationale": "Trusted Cucumber callbacks and independent registrations retain exact findings even with an unresolved dependency. Foreign or chained callbacks, unknown mixins, superclass and namespace owners withdraw registrations without granting trust. Selected-file counts, strict exit and completeness are asserted independently.",
+          "behaviorClass": "ruby-behavior"
+        }
+      ]
     }
   }
 }
