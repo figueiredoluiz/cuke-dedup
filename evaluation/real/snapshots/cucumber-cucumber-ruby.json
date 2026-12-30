@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "suite": "cucumber-cucumber-ruby",
+  "repo": "https://github.com/cucumber/cucumber-ruby",
+  "commit": "41c9013df6e1639df191301f10e57d23ce213724",
+  "root": "examples/i18n/bg",
+  "framework": "cucumber-ruby",
+  "exit": 1,
+  "census": {
+    "definitions": 6,
+    "featureSteps": 23,
+    "definitionFiles": 3,
+    "featureFiles": 3,
+    "corpusIncomplete": true,
+    "frameworks": {
+      "cucumber-ruby": 6
+    },
+    "findings": {
+      "duplicate-handler": 2
+    },
+    "truncatedFindings": 0,
+    "suppressed": 0,
+    "pairs": {
+      "evaluated": 3,
+      "byRule": {
+        "duplicate-handler": 2
+      },
+      "bySource": {
+        "identicalHandler": 2,
+        "matcherBlocking": 1
+      }
+    },
+    "candidates": {
+      "truncated": false,
+      "evaluated": 3,
+      "skipped": 0,
+      "truncatedStructuralClasses": 0,
+      "sources": {
+        "identicalHandler": {
+          "evaluated": 2,
+          "skipped": 0
+        },
+        "matcherBlocking": {
+          "evaluated": 1,
+          "skipped": 0
+        },
+        "matcherOverlap": {
+          "evaluated": 0,
+          "skipped": 0
+        },
+        "normalizedMatcher": {
+          "evaluated": 0,
+          "skipped": 0
+        },
+        "structuralHandler": {
+          "evaluated": 0,
+          "skipped": 0
+        }
+      }
+    }
+  },
+  "findings": {
+    "duplicate-handler": [
+      {"id":"03013ae1c53771a0","fp":"05aed2a92de8a9b5"},
+      {"id":"879c8606d6ef7b9a","fp":"f15f31126ec8ceb2"}
+    ]
+  }
+}

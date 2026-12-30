@@ -531,3 +531,24 @@ test("committed snapshots are sanitized and match the manifest pins", () => {
     assert.equal(parsed.framework, pinned.framework);
   }
 });
+
+/** Cucumber Ruby uses the existing guarded snapshot pipeline without admitting mismatched framework evidence. */
+test("Ruby corpus snapshots require matching observed framework and remain sanitized", () => {
+  for (const framework of ["playwright-bdd", "cucumber-js", "cucumber-ruby"]) {
+    for (const incomplete of [false, true]) {
+      const [entry] = validateManifest(manifest(suite({ framework })));
+      const definitions = [definition("steps.rb", 1, "f1", framework), definition("steps.rb", 2, "f2", framework)];
+      const report = reportOf({ corpus: { definitionFiles: 1, featureFiles: 1, incomplete }, summary: { definitionsAnalyzed: 2, featureStepsAnalyzed: 1 }, findings: [finding("duplicate-handler", [["steps.rb", 1], ["steps.rb", 2]])] });
+      const { snapshot } = buildSnapshot(entry, observe({ report, definitions }));
+      assert.equal(snapshot.framework, framework);
+      assert.equal(snapshot.census.corpusIncomplete, incomplete);
+      assert.deepEqual(Object.entries(snapshot.census.frameworks), [[framework, 2]]);
+      assert.equal(snapshot.findings["duplicate-handler"].length, 1);
+      assert.deepEqual(JSON.parse(formatSnapshot(snapshot)), snapshot);
+      assert.doesNotThrow(() => assertSanitized(snapshot));
+      assert.throws(() => assertSanitized({ ...snapshot, source: "private source" }), /top-level keys/);
+    }
+  }
+  assert.throws(() => validateManifest(manifest(suite({ framework: "ruby" }))), /framework must be/);
+  assert.throws(() => buildSnapshot(suite({ framework: "cucumber-ruby" }), observe()), /no definition was recognised as cucumber-ruby/);
+});

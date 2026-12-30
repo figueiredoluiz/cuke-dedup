@@ -16,6 +16,14 @@
       "root": ".",
       "framework": "cucumber-js",
       "expectedExits": [0, 1]
+    },
+    {
+      "name": "cucumber-cucumber-ruby",
+      "repo": "https://github.com/cucumber/cucumber-ruby",
+      "commit": "41c9013df6e1639df191301f10e57d23ce213724",
+      "root": "examples/i18n/bg",
+      "framework": "cucumber-ruby",
+      "expectedExits": [0, 1]
     }
   ]
 }

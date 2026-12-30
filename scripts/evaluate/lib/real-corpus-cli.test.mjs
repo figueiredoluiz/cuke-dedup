@@ -214,3 +214,50 @@ test("sample and verdicts keep labels local and count reviewed verdicts only", {
   writeFileSync(path, JSON.stringify(written));
   assert.equal(cli(["verdicts", "--labels", labels]).status, 2);
 });
+
+/** Ruby observations flow through update, drift, sampling and verdict checks without accepting a different framework. */
+test("Cucumber Ruby snapshots and verdicts retain framework guards", { skip: !POSIX }, () => {
+  const ruby = spec([[1, 2]]);
+  for (const record of ruby.definitions) {
+    record.path = "steps.rb";
+    record.framework = "cucumber-ruby";
+  }
+  for (const finding of ruby.report.findings) {
+    finding.primary.path = "steps.rb";
+    for (const place of finding.related) place.path = "steps.rb";
+  }
+  const labels = join(work, "ruby-labels");
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed child of the fresh test-only temporary directory.
+  mkdirSync(labels, { recursive: true });
+  const path = join(labels, "fake-suite.json");
+  writeManifest(commit, { framework: "cucumber-ruby" });
+  try {
+    const update = cli(["run", "--update"], ruby);
+    assert.equal(update.status, 0, update.err);
+    const gate = cli(["run", "--gate"], ruby);
+    assert.deepEqual([gate.status, /no drift/.test(gate.out)], [0, true], gate.err);
+    const wrong = cli(["run", "--gate"]);
+    assert.equal(wrong.status, 2);
+    assert.match(wrong.err, /no definition was recognised as cucumber-ruby/);
+    const sampled = cli(["sample", "--suite", "fake-suite", "--labels", path], ruby);
+    assert.equal(sampled.status, 0, sampled.err);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed child of the fresh test-only temporary directory.
+    const written = JSON.parse(readFileSync(path, "utf8"));
+    assert.equal(written.samples.length, 1);
+    assert.equal(written.samples[0].verdict, null);
+    written.samples[0].verdict = "true-positive";
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed child of the fresh test-only temporary directory.
+    writeFileSync(path, JSON.stringify(written));
+    const verdicts = cli(["verdicts", "--labels", labels]);
+    assert.equal(verdicts.status, 0, verdicts.err);
+    assert.match(verdicts.out, /100\.0% \(n=1\)/);
+    written.commit = "0".repeat(40);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed child of the fresh test-only temporary directory.
+    writeFileSync(path, JSON.stringify(written));
+    assert.equal(cli(["verdicts", "--labels", labels]).status, 2);
+  } finally {
+    writeManifest(commit);
+    const restore = cli(["run", "--update"]);
+    assert.equal(restore.status, 0, restore.err);
+  }
+});

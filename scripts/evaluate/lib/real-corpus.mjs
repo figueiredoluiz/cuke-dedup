@@ -14,8 +14,8 @@ import { parseRecords } from "../../check/lib/negative-isolation.mjs";
 import { definitionKey } from "../../check/lib/pair-join.mjs";
 import { PAIR_RULES } from "./candidate-recall.mjs";
 
-/** Framework labels a suite may declare; they are the labels the analyzer writes per definition. The lane starts with Playwright-BDD and Cucumber.js; another suite kind is added here and in the docs. */
-export const FRAMEWORKS = Object.freeze(["playwright-bdd", "cucumber-js"]);
+/** Built-in framework labels admitted to real-project observations and sanitized snapshots. */
+export const FRAMEWORKS = Object.freeze(["playwright-bdd", "cucumber-js", "cucumber-ruby"]);
 
 /** Exit statuses accepted by default: no findings, or findings. Anything else is a tool failure. */
 const DEFAULT_EXITS = Object.freeze([0, 1]);
