@@ -38,4 +38,18 @@ A green regression gate means the recorded behavior is stable, not complete. The
 
 The completion command remains the acceptance gate for full Ruby completion. Experimental releases use the regression gate and ordinary release checks, with documented limitations and explicit assessment of serious regressions and security exposure; they do not require the completion census to reach zero.
 
+## Unit census and corpus labels
+
+`unit-cases.json` is an unlabelled test census. Its `behaviorClass` and `requiredStatus` describe evidence obligations; they are separate from the corpus labels on executable groups.
+
 Every group oracle in `manifest.json` and the group manifests carries the corpus labels described in the [recall corpus README](../recall/README.md). A group that mirrors a recall or behavior case (named in `sourceCase`, or named after it with an optional `equivalent-` or `equivalent-handlers-` prefix) takes that case's axes and origin; a test enforces this. The checker validates the labels' format and that `role` is `positive` exactly when the group requires a finding.
+
+
+| Artifact | Classification | Validation |
+| --- | --- | --- |
+| Group oracles in `manifest.json` and its `groupManifests` | Corpus labels: `role`, `origin`, `language`, `frameworks`, `verdict`, `classifiedAt` and `axes` | Shared label format and positive/negative role consistency with required findings |
+| Entries in `unit-cases.json` | `behaviorClass`, `requiredStatus` and the evidence required by that status | Test inventory, allowed class/status combinations and referenced evidence; corpus labels are not required or validated on these entries |
+
+A `covered` census entry references a group and an oracle clause; `rust-evidence` references a named Rust test, with explicit platform restrictions where needed. Neither status assigns the group's corpus labels to that Rust test or turns a mapped entry into an independently labelled corpus case. The status/evidence rules above remain mandatory.
+
+Passing `--inventory-only` validates the census and references without running the analyzer. It does not establish implementation parity, reviewed real-project verdicts or Ruby graduation. Use the regression and completion modes described above for their respective execution checks.
