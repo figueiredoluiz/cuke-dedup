@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import units from "../../../fixtures/ruby-parity/unit-cases.json" with { type: "json" };
 import { TEST_FN_PATTERN, cargoTestArgs, completionPassed, corpusCoverageDeficits, evidenceBatches, evidenceTargets, executesEvidence, functionBody, isRubySuite, oracleClauseResolves, parityDeficits, evidenceFailures, partitionEvidenceTargets, residueResolves, rubySuiteEvidence, testBodyMentionsRuby, testOutcomes, testSummary, validateOracle, validateUnitEntry } from "./ruby-parity.mjs";
 
 const oracle = {
@@ -382,4 +383,29 @@ test("libtest variants and captured output neither hide nor forge evidence", () 
   assert.equal(testSummary(forged), "test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out");
   assert.equal(testSummary("no summary"), null);
   assert.equal(testSummary(undefined), null);
+});
+
+/** Keeps native reference evidence mandatory on supported hosts without admitting Linux-only projection elsewhere. */
+test("committed native reference evidence runs on every supported platform", () => {
+  const targets = evidenceTargets(units);
+  const reference = targets.filter((target) => target.file === "tests/reference_feature_links.rs");
+  const names = [
+    "reference_feature_links_keep_current_selection_and_partial_scopes",
+    "reference_feature_links_keep_incomplete_update_refusal",
+    "reference_feature_links_keep_strict_and_missing_scope_refusals",
+    "reference_feature_links_reject_zero_comparable_features",
+    "reference_feature_links_subtract_unchanged_complete_and_partial_scopes",
+    "ruby_reference_and_changed_links_preserve_new_findings",
+  ];
+  assert.deepEqual(reference.map((target) => target.name).sort(), names);
+  const projection = targets.filter((target) => target.file === "tests/feature_link_changes.rs" && target.name === "ruby_git_feature_link_change_contracts");
+  assert.equal(projection.length, 1);
+  for (const platform of ["darwin", "linux", "win32"]) {
+    const native = partitionEvidenceTargets(reference, platform);
+    assert.deepEqual(native.applicable.map((target) => target.name).sort(), names, platform);
+    assert.deepEqual(native.deferred, [], platform);
+    const linux = partitionEvidenceTargets(projection, platform);
+    assert.equal(linux.applicable.length, platform === "linux" ? 1 : 0, platform);
+    assert.equal(linux.deferred.length, platform === "linux" ? 0 : 1, platform);
+  }
 });
