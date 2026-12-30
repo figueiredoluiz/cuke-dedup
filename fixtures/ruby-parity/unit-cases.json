@@ -11028,10 +11028,11 @@
             "name": "reference_feature_links_keep_current_selection_and_partial_scopes",
             "platforms": [
               "darwin",
-              "linux"
+              "linux",
+              "win32"
             ]
           },
-          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows require successful link creation on Linux, macOS and Windows; changed-link selection remains conservatively incomplete off Linux. Portable indexed-placeholder and regular ownership controls run separately on every platform.",
           "behaviorClass": "ruby-behavior"
         },
         {
@@ -11042,10 +11043,11 @@
             "name": "reference_feature_links_keep_strict_and_missing_scope_refusals",
             "platforms": [
               "darwin",
-              "linux"
+              "linux",
+              "win32"
             ]
           },
-          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows require successful link creation on Linux, macOS and Windows; changed-link selection remains conservatively incomplete off Linux. Portable indexed-placeholder and regular ownership controls run separately on every platform.",
           "behaviorClass": "ruby-behavior"
         },
         {
@@ -11056,10 +11058,11 @@
             "name": "reference_feature_links_keep_incomplete_update_refusal",
             "platforms": [
               "darwin",
-              "linux"
+              "linux",
+              "win32"
             ]
           },
-          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows require successful link creation on Linux, macOS and Windows; changed-link selection remains conservatively incomplete off Linux. Portable indexed-placeholder and regular ownership controls run separately on every platform.",
           "behaviorClass": "ruby-behavior"
         },
         {
@@ -11077,10 +11080,11 @@
             "name": "reference_feature_links_subtract_unchanged_complete_and_partial_scopes",
             "platforms": [
               "darwin",
-              "linux"
+              "linux",
+              "win32"
             ]
           },
-          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows require successful link creation on Linux, macOS and Windows; changed-link selection remains conservatively incomplete off Linux. Portable indexed-placeholder and regular ownership controls run separately on every platform.",
           "behaviorClass": "ruby-behavior"
         },
         {
@@ -11091,10 +11095,11 @@
             "name": "reference_feature_links_reject_zero_comparable_features",
             "platforms": [
               "darwin",
-              "linux"
+              "linux",
+              "win32"
             ]
           },
-          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "rationale": "Mixed Ruby and JavaScript CLI outcomes retain native current features, compare independently proven findings and preserve conservative historical omissions. Native physical-link reference rows require successful link creation on Linux, macOS and Windows; changed-link selection remains conservatively incomplete off Linux. Portable indexed-placeholder and regular ownership controls run separately on every platform.",
           "behaviorClass": "ruby-behavior"
         },
         {
@@ -11105,10 +11110,11 @@
             "name": "ruby_reference_and_changed_links_preserve_new_findings",
             "platforms": [
               "darwin",
-              "linux"
+              "linux",
+              "win32"
             ]
           },
-          "rationale": "Native and materialized current aliases retain new Ruby duplicate matchers under changed filtering and historical subtraction. Native physical-link reference rows are mandatory on Unix and explicitly deferred on Windows; portable indexed-placeholder and regular ownership controls run separately on every platform.",
+          "rationale": "Native and materialized current aliases retain new Ruby duplicate matchers under changed filtering and historical subtraction. Native physical-link reference rows require successful link creation on Linux, macOS and Windows; changed-link selection remains conservatively incomplete off Linux. Portable indexed-placeholder and regular ownership controls run separately on every platform.",
           "behaviorClass": "ruby-behavior"
         }
       ]
