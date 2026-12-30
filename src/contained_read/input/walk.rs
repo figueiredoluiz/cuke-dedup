@@ -255,7 +255,7 @@ impl<'a> Walk<'a> {
     /// Preserves native source names on platforms where spelling can differ from the request.
     fn finish_file(mut self, file: File, name: OsString) -> Result<(File, PathBuf)> {
         #[cfg(any(windows, target_os = "macos"))]
-        if matches!(self.access, Access::Source(_) | Access::Feature) {
+        if matches!(self.access, Access::Source(_)) {
             let target = native_handle_path(&file).map_err(|_| OutsideRoots)?;
             self.roots.relative(&target, self.access)?;
             return Ok((file, target));

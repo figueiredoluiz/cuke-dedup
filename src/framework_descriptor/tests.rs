@@ -226,6 +226,42 @@ fn framework_literals_keep_unreadable_file_aliases() {
         );
         assert!(found.warnings.is_empty(), "{:?}", found.warnings);
     }
+    // A denied ancestor supplies no evidence about its child.
+    let hidden = root.join("hidden");
+    fs::create_dir(&hidden).unwrap();
+    fs::write(hidden.join("child"), "").unwrap();
+    fs::write(hidden.join("hidden.feature"), "").unwrap();
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = fs::metadata(hidden.join("child")).is_err();
+    let found = selected_paths(&root, &["hidden/child"]);
+    let owns = ownership_path(&root, "hidden/hidden.feature");
+    let dotted = selected_paths(&root, &["hidden/hidden.feature"]);
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o700)).unwrap();
+    if denied {
+        assert!(!owns);
+        assert!(!dotted.proves_ownership);
+        assert_eq!(dotted.warnings.len(), 1);
+        assert_eq!(found.patterns, ["hidden/child/**/*.{feature,feature.md}"]);
+        assert_eq!(found.warnings.len(), 1);
+        assert!(found.warnings[0].contains("hidden/child"));
+    }
+    assert!(selected_paths(&root, &["hidden/hidden.feature"]).proves_ownership);
+    assert_eq!(
+        selected_paths(&root, &["hidden/child"]).patterns,
+        ["hidden/child"]
+    );
+    let suite = root.join("suite.feature");
+    fs::create_dir(&suite).unwrap();
+    fs::set_permissions(&suite, fs::Permissions::from_mode(0o000)).unwrap();
+    let found = selected_paths(&root, &["suite.feature"]);
+    fs::set_permissions(&suite, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!found.proves_ownership);
+    if found.warnings.is_empty() {
+        assert_eq!(found.patterns, ["suite.feature/**/*.{feature,feature.md}"]);
+    } else {
+        assert!(found.warnings[0].contains("suite.feature"));
+        assert_eq!(found.patterns, ["suite.feature"]);
+    }
 }
 
 /// Checks JSON and YAML path extraction distinguishes missing values, literal strings, and mixed dynamic lists.

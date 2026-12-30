@@ -278,6 +278,18 @@ fn unix_input_checks_opened_leaf_type() {
     };
     assert_eq!(error.to_string(), NOT_REGULAR);
     assert!(available::<()>(Err(error.into())).unwrap().is_none());
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if File::open(&path).is_err() {
+        let probe =
+            platform::open_component(&directory, name, true, Access::Feature, false, true, false);
+        let Err(denied) = probe else {
+            panic!("an unreadable feature yielded a content handle");
+        };
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(denied.to_string(), "regular feature file is not readable");
+        assert!(open_repository_input(&root, None, &path).is_err());
+    }
     assert_eq!(
         InputRoots::new(&root, &[]).directory_target(&root).unwrap(),
         Some(root)
@@ -335,6 +347,7 @@ fn unix_input_preserves_failed_handle_metadata() {
 
 #[cfg(unix)]
 std::thread_local! {
+    pub(super) static FEATURE_NAME_FAILURE: std::cell::Cell<Option<io::ErrorKind>> = const { std::cell::Cell::new(None) };
     static LEAF_OPEN_FAILURE: std::cell::Cell<Option<(&'static str, i32)>> = const {
         std::cell::Cell::new(None)
     };
@@ -428,6 +441,19 @@ fn framework_literals_report_file_lookup_errors() {
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("smoke"));
         assert!(warnings[0].contains(&io::Error::from_raw_os_error(errno).to_string()));
+    }
+    std::os::unix::fs::symlink("smoke", root.join("inside")).unwrap();
+    for path in ["inside", "smoke"] {
+        warnings.clear();
+        FEATURE_NAME_FAILURE.set(Some(io::ErrorKind::Other));
+        assert_eq!(pattern(path, &mut warnings).as_deref(), Some(path));
+        assert_eq!(FEATURE_NAME_FAILURE.take(), None);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("native spelling"));
+        assert!(warnings[0].contains(path));
+        warnings.clear();
+        assert_eq!(pattern(path, &mut warnings).as_deref(), Some(path));
+        assert!(warnings.is_empty());
     }
 }
 

@@ -1,20 +1,8 @@
 //! Contained framework literal lookups and native spelling for Cucumber paths.
 
-use super::{expand_path, normalized_path};
 use crate::contained_read::input::{InputRoots, OutsideRoots};
 use anyhow::Result;
 use std::path::{Component, Path, PathBuf};
-
-/// Resolves proven native literals while preserving wildcard and uncertain-path behavior.
-pub(super) fn pattern(
-    root: &Path,
-    value: &str,
-    extension: &str,
-    warnings: &mut Vec<String>,
-) -> Option<String> {
-    let value = normalized_path(value, warnings)?;
-    Some(expand_path(root, value, extension, true, warnings))
-}
 
 /// An identity-check failure cannot silently grant a differently spelled selection.
 fn spelling_or_configured(
@@ -41,7 +29,11 @@ pub(super) enum Target {
 }
 
 /// Accepts only project-relative names before asking the handle-based reader for a target.
-pub(super) fn lookup(root: &Path, value: &str) -> Result<Option<Target>> {
+pub(super) fn lookup(
+    root: &Path,
+    value: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Target>> {
     if (cfg!(windows) && value.contains(':'))
         || !Path::new(value)
             .components()
@@ -51,14 +43,16 @@ pub(super) fn lookup(root: &Path, value: &str) -> Result<Option<Target>> {
     }
     let path = root.join(value);
     let roots = InputRoots::new(root, &[]);
-    if let Some(directory) = roots.directory_target(&path)? {
+    if let Some(directory) = roots.feature_directory(&path)? {
         return Ok(Some(Target::Directory(directory)));
     }
     // A trailing directory marker must never select a regular file.
     if value.ends_with('/') || value.ends_with("/.") {
         return Ok(None);
     }
-    Ok(roots.feature_file(&path)?.map(Target::File))
+    Ok(roots.feature_file(&path, |error| {
+        warnings.push(format!("could not verify native spelling of framework path `{value}` ({error}); retaining configured spelling"));
+    })?.map(Target::File))
 }
 
 /// Keep the configured name for links, even when their target has a verified type.
@@ -149,7 +143,7 @@ fn native_literal_normalization_preserves_scope_boundaries() {
     ] {
         let mut warnings = Vec::new();
         assert_eq!(
-            pattern(&root, input, "feature", &mut warnings).as_deref(),
+            super::expand_path(&root, input, "feature", true, &mut warnings).as_deref(),
             expected,
             "{input}"
         );
