@@ -11218,6 +11218,20 @@
           "behaviorClass": "ruby-behavior"
         }
       ]
+    },
+    "tests/unsupported_sources.rs": {
+      "tests": [
+        {
+          "name": "unsupported_annotations_preserve_features_and_supported_findings",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/unsupported_sources.rs",
+            "name": "unsupported_annotations_preserve_features_and_supported_findings"
+          },
+          "rationale": "Runs real Ruby and JavaScript duplicate-matcher controls beside unsupported Java annotations; independently checks parsed Gherkin, selected definitions, exact finding endpoints and required-definition refusal.",
+          "behaviorClass": "ruby-behavior"
+        }
+      ]
     }
   }
 }
