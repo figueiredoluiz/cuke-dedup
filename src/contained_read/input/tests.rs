@@ -400,6 +400,37 @@ fn ruby_dependency_targets(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Playwright keeps its configured spelling and distinguishes a failed lookup from a miss.
+#[cfg(unix)]
+#[test]
+fn framework_literals_report_file_lookup_errors() {
+    use crate::framework_descriptor::framework_pattern;
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::config::canonical_platform_path(dir.path()).unwrap();
+    std::fs::write(root.join("smoke"), "").unwrap();
+    let mut warnings = Vec::new();
+    let pattern =
+        |path, warnings: &mut Vec<String>| framework_pattern(&root, path, "feature", warnings);
+    assert_eq!(
+        pattern("missing", &mut warnings).as_deref(),
+        Some("missing/**/*.feature")
+    );
+    assert_eq!(pattern("smoke", &mut warnings).as_deref(), Some("smoke"));
+    assert!(warnings.is_empty());
+    for errno in [libc::EIO, libc::EACCES] {
+        warnings.clear();
+        LEAF_OPEN_FAILURE.set(Some(("smoke", errno)));
+        assert_eq!(
+            pattern("smoke", &mut warnings).as_deref(),
+            Some("smoke/**/*.feature")
+        );
+        assert_eq!(LEAF_OPEN_FAILURE.take(), None);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("smoke"));
+        assert!(warnings[0].contains(&io::Error::from_raw_os_error(errno).to_string()));
+    }
+}
+
 /// Descriptor exhaustion refuses one Ruby load while a missing file permits fallback.
 #[cfg(unix)]
 #[test]

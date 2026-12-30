@@ -27,7 +27,7 @@ pub(super) fn alias_hops(_: &Path, _: usize) -> Option<usize> {
 fn directory_access(access: Access) -> u32 {
     const FILE_TRAVERSE: u32 = 0x0020;
     const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-    if matches!(access, Access::Directory { list: false }) {
+    if matches!(access, Access::Feature | Access::Directory { list: false }) {
         0
     } else {
         FILE_TRAVERSE | FILE_READ_ATTRIBUTES
@@ -278,6 +278,10 @@ fn open_leaf(parent: &File, name: &Path, access: Access) -> io::Result<File> {
     let mut opts = handle::OpenOptions::new();
     opts.read(true)
         ._cap_fs_ext_follow(handle::FollowSymlinks::No);
+    if access == Access::Feature {
+        use cap_primitives::fs::OpenOptionsExt;
+        opts.access_mode(0);
+    }
     if let Access::Source(Some(mode)) = access {
         use cap_primitives::fs::OpenOptionsExt;
         opts.share_mode(mode);

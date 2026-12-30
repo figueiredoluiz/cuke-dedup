@@ -179,6 +179,7 @@ impl std::error::Error for OutsideRoots {}
 enum Access {
     Git,
     Source(Option<u32>),
+    Feature,
     Directory { list: bool },
 }
 
@@ -186,7 +187,10 @@ impl Access {
     /// Keeps alternate root spelling admission consistent for Ruby directory and source lookups.
     #[cfg(windows)]
     fn uses_metadata_root_proof(self) -> bool {
-        matches!(self, Self::Source(_) | Self::Directory { list: false })
+        matches!(
+            self,
+            Self::Source(_) | Self::Feature | Self::Directory { list: false }
+        )
     }
 
     /// Keeps Git's hop allowance separate from the native Ruby lookup limit.
@@ -306,6 +310,21 @@ impl<'a> InputRoots<'a> {
     pub(crate) fn readable_file(self, path: &Path) -> Result<Option<PathBuf>> {
         let entry = available(self.walk(path, Access::Source(self.share_mode)))?;
         Ok(entry.map(|(_, resolved)| resolved))
+    }
+
+    /// Feature selection needs a verified file type even when content reads are denied.
+    pub(crate) fn feature_file(self, path: &Path) -> Result<Option<PathBuf>> {
+        let result = self.walk(path, Access::Feature);
+        match result {
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|cause| cause.kind() == io::ErrorKind::PermissionDenied) =>
+            {
+                Err(error)
+            }
+            other => Ok(available(other)?.map(|(_, resolved)| resolved)),
+        }
     }
 
     /// Resolves a directory alias under the same root and hop limits as a source lookup.

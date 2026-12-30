@@ -257,7 +257,7 @@ fn open_checked_leaf(
     Ok(Entry::File(file))
 }
 
-/// Opens a leaf without following it and preserves Ruby's direct unreadable-file fallback.
+/// Opens a leaf without following it. Feature classification can use metadata behind verified links.
 fn open_leaf(parent: &File, name: &OsStr, access: Access, behind_links: bool) -> io::Result<File> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     match openat(parent, name, flags, Mode::empty()).map_err(io::Error::from) {
@@ -268,8 +268,8 @@ fn open_leaf(parent: &File, name: &OsStr, access: Access, behind_links: bool) ->
         // instead; Git inputs always report the unreadable setting as an open failure.
         Err(error)
             if error.kind() == io::ErrorKind::PermissionDenied
-                && !behind_links
-                && !matches!(access, Access::Git) =>
+                && (access == Access::Feature
+                    || (!behind_links && matches!(access, Access::Source(_)))) =>
         {
             // O_PATH is Linux-only and O_EVTONLY is Apple-only; other unix targets have
             // neither, so they keep the plain open error for unreadable spellings.

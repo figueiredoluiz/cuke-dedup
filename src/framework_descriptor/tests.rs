@@ -63,15 +63,16 @@ fn framework_pattern_normalization_is_explicit() {
 /// against a root holding the path and an empty root.
 #[test]
 fn configured_paths_follow_the_disk_before_the_extension() {
-    let root = tempfile::tempdir().unwrap();
-    fs::create_dir_all(root.path().join("specs.v2")).unwrap();
-    fs::create_dir_all(root.path().join("named.feature")).unwrap();
-    fs::write(root.path().join("specs.v2/login.feature"), "").unwrap();
-    fs::write(root.path().join("specs.v2/smoke"), "").unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = crate::config::canonical_platform_path(directory.path()).unwrap();
+    fs::create_dir_all(root.join("specs.v2")).unwrap();
+    fs::create_dir_all(root.join("named.feature")).unwrap();
+    fs::write(root.join("specs.v2/login.feature"), "").unwrap();
+    fs::write(root.join("specs.v2/smoke"), "").unwrap();
     let expand = |value: &str, root: &Path| {
         framework_pattern(root, value, "{feature,feature.md}", &mut Vec::new())
     };
-    let absent = root.path().join("absent");
+    let absent = root.join("absent");
     for (input, present, missing) in [
         ("specs.v2", "specs.v2/**/*.{feature,feature.md}", "specs.v2"),
         (
@@ -95,12 +96,135 @@ fn configured_paths_follow_the_disk_before_the_extension() {
             "specs.v2/login.feature",
         ),
     ] {
-        assert_eq!(
-            expand(input, root.path()).as_deref(),
-            Some(present),
-            "{input}"
-        );
+        assert_eq!(expand(input, &root).as_deref(), Some(present), "{input}");
         assert_eq!(expand(input, &absent).as_deref(), Some(missing), "{input}");
+    }
+}
+
+/// Detects the configured features through the structured Cucumber reader.
+fn selected_paths(root: &Path, values: &[&str]) -> FrameworkFeatures {
+    let config = serde_json::json!({"default": {"paths": values}});
+    fs::write(root.join("cucumber.json"), config.to_string()).unwrap();
+    let descriptor = FrameworkDescriptor::new("Cucumber", |input| cucumber_discovery(input, &[]));
+    detect([&descriptor], &DiscoveryInput::new(root, None))
+        .unwrap()
+        .unwrap()
+}
+
+/// Only relative selections inside the project can take their type from disk.
+#[test]
+fn framework_literals_classify_outside_paths_by_spelling() {
+    let outer = tempfile::tempdir().unwrap();
+    let base = crate::config::canonical_platform_path(outer.path()).unwrap();
+    let root = base.join("project");
+    fs::create_dir_all(root.join("local.feature")).unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("local"), "").unwrap();
+    fs::write(root.join("control.feature"), "").unwrap();
+    assert!(selected_paths(&root, &["control.feature"]).proves_ownership);
+    for name in ["suite.feature", "smoke"] {
+        let target = base.join(name);
+        let absolute = target.to_str().unwrap().replace('\\', "/");
+        for path in [absolute, format!("../{name}"), format!("sub/../../{name}")] {
+            let pattern = if name == "smoke" {
+                format!("{path}/**/*.{{feature,feature.md}}")
+            } else {
+                path.clone()
+            };
+            for state in ["missing", "file", "directory"] {
+                if state == "file" {
+                    fs::write(&target, "").unwrap();
+                } else if state == "directory" {
+                    fs::remove_file(&target).unwrap();
+                    fs::create_dir(&target).unwrap();
+                }
+                let input = format!("{path}:3:5");
+                let found = selected_paths(&root, &[&input, "local.feature", "local"]);
+                assert_eq!(
+                    found.patterns,
+                    [
+                        pattern.as_str(),
+                        "local.feature/**/*.{feature,feature.md}",
+                        "local"
+                    ],
+                    "{state} {path}"
+                );
+                assert!(
+                    !selected_paths(&root, &[&path]).proves_ownership,
+                    "{state} {path}"
+                );
+                assert!(found.warnings.is_empty());
+                assert_eq!(
+                    framework_pattern(&root, &input, CUCUMBER_EXTENSIONS, &mut Vec::new())
+                        .as_deref(),
+                    Some(pattern.as_str()),
+                    "{state} {path}"
+                );
+            }
+            fs::remove_dir(target.as_path()).unwrap();
+        }
+    }
+}
+
+/// Neither a direct link nor a linked parent can derive selection or ownership from outside.
+#[cfg(unix)]
+#[test]
+fn framework_literals_keep_links_in_scope() {
+    use std::os::unix::fs::symlink;
+    let outer = tempfile::tempdir().unwrap();
+    let base = crate::config::canonical_platform_path(outer.path()).unwrap();
+    let root = base.join("project");
+    fs::create_dir_all(root.join("local.feature")).unwrap();
+    fs::write(root.join("local"), "").unwrap();
+    symlink(&base, root.join("parent")).unwrap();
+    symlink(base.join("suite.feature"), root.join("link.feature")).unwrap();
+    symlink("local.feature", root.join("inside.feature")).unwrap();
+    symlink("local", root.join("inside")).unwrap();
+    let paths = ["parent/suite.feature", "link.feature"];
+    for state in ["missing", "present"] {
+        if state == "present" {
+            fs::create_dir(base.join("suite.feature")).unwrap();
+            fs::write(base.join("smoke"), "").unwrap();
+        }
+        let found = selected_paths(&root, &paths);
+        assert_eq!(found.patterns, paths);
+        for path in paths {
+            assert!(
+                !selected_paths(&root, &[path]).proves_ownership,
+                "{state} {path}"
+            );
+        }
+        assert!(found.warnings.is_empty());
+        let found = selected_paths(&root, &["parent/smoke", "inside.feature", "inside"]);
+        assert_eq!(
+            found.patterns,
+            [
+                "parent/smoke/**/*.{feature,feature.md}",
+                "inside.feature/**/*.{feature,feature.md}",
+                "inside"
+            ]
+        );
+    }
+}
+
+/// Feature selection needs the target type even if its contents are unreadable.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn framework_literals_keep_unreadable_file_aliases() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::config::canonical_platform_path(dir.path()).unwrap();
+    let file = root.join("smoke");
+    fs::write(&file, "").unwrap();
+    symlink("smoke", root.join("inside")).unwrap();
+    for mode in [0o600, 0o000] {
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        let found = selected_paths(&root, &["inside", "smoke", "missing"]);
+        assert_eq!(
+            found.patterns,
+            ["inside", "smoke", "missing/**/*.{feature,feature.md}"]
+        );
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
     }
 }
 

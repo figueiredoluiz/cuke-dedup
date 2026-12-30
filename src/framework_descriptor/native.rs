@@ -1,9 +1,9 @@
-//! Native spelling for literal paths from Cucumber configuration only.
+//! Contained framework literal lookups and native spelling for Cucumber paths.
 
-use super::{expand_path, is_glob, normalized_path};
-use crate::contained_read::input::InputRoots;
+use super::{expand_path, normalized_path};
+use crate::contained_read::input::{InputRoots, OutsideRoots};
 use anyhow::Result;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// Resolves proven native literals while preserving wildcard and uncertain-path behavior.
 pub(super) fn pattern(
@@ -13,9 +13,7 @@ pub(super) fn pattern(
     warnings: &mut Vec<String>,
 ) -> Option<String> {
     let value = normalized_path(value, warnings)?;
-    let native = literal_spelling(root, &value);
-    let value = spelling_or_configured(value, native, warnings);
-    Some(expand_path(root, value, extension))
+    Some(expand_path(root, value, extension, true, warnings))
 }
 
 /// An identity-check failure cannot silently grant a differently spelled selection.
@@ -29,38 +27,65 @@ fn spelling_or_configured(
         Ok(None) => value, // fail-closed: unproven spelling retains the original selection.
         Err(error) => {
             warnings.push(format!(
-                "could not verify native spelling of framework path `{value}` ({error:#}); retaining configured spelling"
+                "could not verify framework path `{value}` ({error:#}); retaining configured spelling"
             ));
             value
         }
     }
 }
 
-/// Reuses contained identity proofs without following links named by the literal.
-fn literal_spelling(root: &Path, value: &str) -> Result<Option<String>> {
-    if is_glob(value) || !unlinked_literal(root, Path::new(value)) {
+/// File type and spelling must come from the same contained lookup.
+pub(super) enum Target {
+    File(PathBuf),
+    Directory(PathBuf),
+}
+
+/// Accepts only project-relative names before asking the handle-based reader for a target.
+pub(super) fn lookup(root: &Path, value: &str) -> Result<Option<Target>> {
+    if (cfg!(windows) && value.contains(':'))
+        || !Path::new(value)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
         return Ok(None);
     }
     let path = root.join(value);
     let roots = InputRoots::new(root, &[]);
-    let native = if path.is_dir() {
-        roots.directory_target(&path)?
-    } else if file_request(&path, value) {
-        roots.readable_file(&path)?
-    } else {
-        None // fail-closed: a directory-form or unproven request cannot become a file selection.
-    };
-    Ok(native
-        .as_deref()
-        .and_then(|path| path.strip_prefix(root).ok())
-        .and_then(Path::to_str)
-        .map(|path| path.replace('\\', "/")))
+    if let Some(directory) = roots.directory_target(&path)? {
+        return Ok(Some(Target::Directory(directory)));
+    }
+    // A trailing directory marker must never select a regular file.
+    if value.ends_with('/') || value.ends_with("/.") {
+        return Ok(None);
+    }
+    Ok(roots.feature_file(&path)?.map(Target::File))
 }
 
-/// Preserves directory markers before accepting the native classification of a file.
-fn file_request(path: &Path, value: &str) -> bool {
-    // pattern-ok: normalized Cucumber paths use / separators, including directory markers.
-    !value.ends_with('/') && !value.ends_with("/.") && path.is_file()
+/// Keep the configured name for links, even when their target has a verified type.
+pub(super) fn selection(
+    root: &Path,
+    value: String,
+    target: Result<Option<Target>>,
+    native_spelling: bool,
+    warnings: &mut Vec<String>,
+) -> String {
+    let native = match target {
+        Ok(Some(Target::Directory(path) | Target::File(path)))
+            if native_spelling && unlinked_literal(root, Path::new(&value)) =>
+        {
+            Ok(path
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::to_str)
+                .map(|path| path.replace('\\', "/")))
+        }
+        Ok(_) => return value, // fail-closed: keep aliases and non-native selections as configured.
+        Err(error) if error.is::<OutsideRoots>() && !unlinked_literal(root, Path::new(&value)) => {
+            return value
+        }
+        Err(error) => Err(error),
+    };
+    spelling_or_configured(value, native, warnings)
 }
 
 /// Unknown prefixes, links and non-relative components cannot grant native selection.
@@ -71,9 +96,18 @@ fn unlinked_literal(root: &Path, relative: &Path) -> bool {
             return false; // fail-closed: only ordinary relative literals gain native spelling.
         };
         prefix.push(name);
-        prefix
-            .symlink_metadata()
-            .is_ok_and(|metadata| !metadata.file_type().is_symlink())
+        prefix.symlink_metadata().is_ok_and(|metadata| {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            }
+            #[cfg(not(windows))]
+            {
+                !metadata.file_type().is_symlink()
+            }
+        })
     })
 }
 
@@ -84,7 +118,7 @@ fn native_spelling_requires_proof_and_reports_identity_failures() {
     for (native, expected, diagnostics) in [
         (Ok(Some("Suite".to_owned())), "Suite", vec![]),
         (Ok(None), "suite", vec![]),
-        (Err(anyhow::anyhow!("identity unavailable")), "suite", vec!["could not verify native spelling of framework path `suite` (identity unavailable); retaining configured spelling".to_owned()]),
+        (Err(anyhow::anyhow!("identity unavailable")), "suite", vec!["could not verify framework path `suite` (identity unavailable); retaining configured spelling".to_owned()]),
     ] {
         let mut warnings = Vec::new();
         assert_eq!(spelling_or_configured("suite".to_owned(), native, &mut warnings), expected);

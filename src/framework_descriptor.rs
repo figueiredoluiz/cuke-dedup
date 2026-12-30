@@ -5,6 +5,7 @@
 //! lives here because its JSON and YAML forms are language-neutral; the adapter whose contract
 //! uses it passes the [`ScriptConfigReader`]s for its scripted forms.
 
+use crate::contained_read::input::InputRoots;
 use crate::contained_read::{candidate_exists, Contained, LINK_REMEDY};
 use crate::resource_limits::MAX_CONFIG_INPUT_BYTES;
 use anyhow::{Context, Result};
@@ -353,7 +354,10 @@ fn ownership_path(root: &Path, value: &str) -> bool {
     literal_path_component(name)
         && (!name.contains('.')
             || ((name.ends_with(".feature") || name.ends_with(".feature.md"))
-                && !root.join(path).is_dir()))
+                && matches!(
+                    InputRoots::new(root, &[]).directory_target(&root.join(path)),
+                    Ok(None)
+                )))
 }
 
 /// A component with no glob, rerun-list, line-suffix, or platform-specific syntax.
@@ -375,7 +379,7 @@ pub(crate) fn framework_pattern(
     warnings: &mut Vec<String>,
 ) -> Option<String> {
     let value = normalized_path(value, warnings)?;
-    Some(expand_path(root, value, extension))
+    Some(expand_path(root, value, extension, false, warnings))
 }
 
 /// Normalizes lexical Cucumber path forms without interpreting filesystem spelling.
@@ -403,13 +407,24 @@ fn normalized_path(value: &str, warnings: &mut Vec<String>) -> Option<String> {
     Some(value)
 }
 
-/// Leaves wildcard selection unchanged and expands literal directories into feature globs.
-fn expand_path(root: &Path, value: String, extension: &str) -> String {
+/// Leaves wildcards untouched. A rejected literal follows exactly the missing-path rule.
+fn expand_path(
+    root: &Path,
+    value: String,
+    extension: &str,
+    native_spelling: bool,
+    warnings: &mut Vec<String>,
+) -> String {
     if is_glob(&value) {
         return value;
     }
-    let path = root.join(&value);
-    let file = !value.ends_with('/') && !path.is_dir() && (path.is_file() || has_extension(&value));
+    let target = native::lookup(root, &value);
+    let file = match &target {
+        Ok(Some(native::Target::File(_))) => true,
+        Ok(Some(native::Target::Directory(_))) => false,
+        Ok(None) | Err(_) => !value.ends_with('/') && has_extension(&value),
+    };
+    let value = native::selection(root, value, target, native_spelling, warnings);
     if file {
         value
     } else {
