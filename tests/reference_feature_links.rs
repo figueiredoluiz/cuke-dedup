@@ -1,8 +1,12 @@
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
 use assert_cmd::Command;
 use serde_json::{json, Value};
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -100,8 +104,7 @@ fn write_sources(root: &Path, explicit: bool) {
 /// Requires every native fixture to execute; unavailable link creation fails the test.
 fn link(target: &str, alias: &Path) {
     let target: PathBuf = Path::new(target).components().collect();
-    std::os::unix::fs::symlink(target, alias)
-        .expect("cannot create required native feature fixture");
+    symlink(target, alias).expect("cannot create required native feature fixture");
 }
 
 /// Executes the real CLI with one frozen reference and optional changed-path or strict policy.
