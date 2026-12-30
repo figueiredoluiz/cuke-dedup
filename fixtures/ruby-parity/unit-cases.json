@@ -7426,6 +7426,12 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "registration_metadata_respects_project_and_package_roots",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: TypeScript project configuration inheritance and workspace package manifests. Semantic residue: the `load-provider-root` group covers Ruby provider selection.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "module_selection_distinguishes_refusal_from_a_local_miss",
           "requiredStatus": "rust-evidence",
           "evidenceTest": {

@@ -3065,6 +3065,85 @@ fn assert_path_alias_escape_is_incomplete(root: &Path) {
         ));
 }
 
+/// Refused metadata stops resolution regardless of target type. Missing local bases can fall back.
+#[test]
+fn registration_metadata_respects_project_and_package_roots() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().join("project");
+    write(
+        &root,
+        "steps.ts",
+        "import { Given } from '@support';\nGiven('one step', () => work());\n",
+    );
+    write(&root, "package.json", r#"{"workspaces":["packages/*"]}"#);
+    write(&root, "packages/base/package.json", r#"{"name":"shared"}"#);
+    write(
+        &root,
+        "packages/base/tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@support":["./local.ts"]}}}"#,
+    );
+    write(
+        &root,
+        "packages/base/local.ts",
+        "export { Given } from '@cucumber/cucumber';\n",
+    );
+    write(&root, "parent.json", r#"{"extends":"shared"}"#);
+    let run = || {
+        Command::cargo_bin("cuke-dedup")
+            .unwrap()
+            .current_dir(&root)
+            .args([".", "--definitions", "steps.ts", "--fail-on-incomplete"])
+            .assert()
+    };
+    let accepted = || {
+        run()
+            .success()
+            .stdout(predicate::str::contains("Analyzed 1 definition"));
+    };
+    let refused = || {
+        let result = run().code(2);
+        String::from_utf8(result.get_output().stderr.clone()).unwrap()
+    };
+    write(&root, "tsconfig.json", r#"{"extends":"./parent"}"#);
+    accepted();
+    write(&root, "tsconfig.json", r#"{"extends":"../parent.json"}"#);
+    let absent = refused();
+    write(sandbox.path(), "parent.json", "{}");
+    assert_eq!(refused(), absent);
+    assert!(absent.contains("outside the analysis root"), "{absent}");
+    write(&root, "tsconfig.json", r#"{"extends":"./parent"}"#);
+
+    #[cfg(unix)]
+    for (name, reason) in [
+        ("tsconfig.json", "outside the analysis root"),
+        ("parent.json", "outside the analysis root"),
+        ("packages/base/package.json", "outside package"),
+        ("packages/base/tsconfig.json", "outside workspace package"),
+    ] {
+        use std::os::unix::fs::symlink;
+        let path = root.join(name);
+        let local = path.with_extension("local");
+        let outside = if name.starts_with("packages/") {
+            root.join("other.json")
+        } else {
+            sandbox.path().join("other.json")
+        };
+        fs::rename(&path, &local).unwrap();
+        symlink(&outside, &path).unwrap();
+        let absent = refused();
+        assert!(absent.contains(reason), "{name}: {absent}");
+        fs::write(&outside, "{}").unwrap();
+        assert_eq!(refused(), absent, "{name}");
+        fs::remove_file(&outside).unwrap();
+        fs::create_dir(&outside).unwrap();
+        assert_eq!(refused(), absent, "{name}");
+        fs::remove_dir(&outside).unwrap();
+        fs::remove_file(&path).unwrap();
+        symlink(&local, &path).unwrap();
+        accepted();
+    }
+}
+
 /// A refused alias must never authorize a later fallback, even when its first target is absent.
 #[test]
 fn module_selection_distinguishes_refusal_from_a_local_miss() {

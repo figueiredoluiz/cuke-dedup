@@ -684,19 +684,19 @@ fn cached_configs_cannot_bypass_extends_depth_or_metadata_limits() {
         .metadata_bytes
         .charge(MAX_PROJECT_METADATA_BYTES - 1);
     assert!(file_limited
-        .read_metadata(&root.join("missing.json"), "project config")
+        .read_metadata(&root.join("missing.json"), &root, "project config")
         .is_err());
     let error = file_limited
-        .read_metadata(&shared, "project config")
+        .read_metadata(&shared, &root, "project config")
         .unwrap_err();
     assert!(error.to_string().contains(&format!(
         "{MAX_PROJECT_METADATA_BYTES}-byte aggregate limit"
     )));
     file_limited
-        .read_metadata(&one_byte, "project config")
+        .read_metadata(&one_byte, &root, "project config")
         .unwrap();
     let error = file_limited
-        .read_metadata(&shared, "project config")
+        .read_metadata(&shared, &root, "project config")
         .unwrap_err();
     assert!(error.to_string().contains("1024-file limit"));
 
@@ -705,7 +705,7 @@ fn cached_configs_cannot_bypass_extends_depth_or_metadata_limits() {
         .metadata_bytes
         .charge(MAX_PROJECT_METADATA_BYTES);
     let error = byte_limited
-        .read_metadata(&shared, "project config")
+        .read_metadata(&shared, &root, "project config")
         .unwrap_err();
     assert!(error.to_string().contains("aggregate limit"));
 }
@@ -729,6 +729,19 @@ fn package_manifest_symlinks_cannot_escape_the_package() {
     let mut resolver = ProjectResolution::for_root(&root);
     let error = resolver.load_package(&root, &root).unwrap_err();
     assert!(error.to_string().contains("resolves outside package"));
+    let importer = root.join("steps.ts");
+    let refusal = |resolver: &mut ProjectResolution| {
+        resolver.boundary_for(&importer).unwrap_err().to_string()
+    };
+    let mut inferred = ProjectResolution::default();
+    let present = refusal(&mut inferred);
+    assert!(present.contains("resolves outside package"));
+    fs::remove_file(outside.path().join("package.json")).unwrap();
+    assert_eq!(refusal(&mut inferred), present);
+    fs::remove_file(root.join("package.json")).unwrap();
+    fs::write(root.join("local.json"), "{}").unwrap();
+    symlink("local.json", root.join("package.json")).unwrap();
+    assert_eq!(inferred.boundary_for(&importer).unwrap(), Some(root));
 }
 
 /// Pins that JSONC normalization survives the two shapes a hand-written `tsconfig.json` most
