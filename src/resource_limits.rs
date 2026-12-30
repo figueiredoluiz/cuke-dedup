@@ -334,12 +334,6 @@ pub(crate) fn charge_dependency_probe(budget: &mut WorkBudget) -> Result<()> {
     Ok(())
 }
 
-/// Tests a dependency path for a regular file only when there is enough work allowance.
-pub(crate) fn dependency_file_exists(path: &Path, budget: &mut WorkBudget) -> Result<bool> {
-    charge_dependency_probe(budget)?;
-    Ok(path.is_file())
-}
-
 /// Work counted against one limit across a whole run and within the current pass. Exhaustion
 /// latches: once either total exceeds the limit every later check reports it, including after a
 /// new pass restarts the per-pass total.

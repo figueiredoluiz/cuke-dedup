@@ -343,14 +343,14 @@ impl<'a> InputRoots<'a> {
         Ok(entry.map(|(_, resolved)| resolved))
     }
 
-    /// Return the verified suffix even when the native handle spells the root differently.
-    pub(crate) fn module_suffix(self, path: &Path) -> Result<Option<PathBuf>> {
+    /// Return the opened file and its verified suffix, preserving alternate native root spellings.
+    pub(crate) fn module_file(self, path: &Path) -> Result<Option<(File, PathBuf)>> {
         let access = Access::Source(self.share_mode);
         let entry = checked_candidate(self.walk(path, access))?;
         entry
-            .map(|(_, resolved)| {
+            .map(|(file, resolved)| {
                 self.relative(&resolved, access)
-                    .map(|(_, suffix, _)| suffix)
+                    .map(|(_, suffix, _)| (file, suffix))
             })
             .transpose()
     }

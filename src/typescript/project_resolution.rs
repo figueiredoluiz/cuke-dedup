@@ -1,7 +1,7 @@
 use super::ast::is_relative_module;
 use crate::contained_read::input::{trusted_checkout_alias, InputRoots, OutsideRoots};
 use crate::resource_limits::{
-    charge_dependency_probe, dependency_file_exists, read_utf8, WorkBudget, MAX_CONFIG_INPUT_BYTES,
+    charge_dependency_probe, read_file_utf8, WorkBudget, MAX_CONFIG_INPUT_BYTES,
     MAX_DEPENDENCY_CANDIDATE_PROBES, MAX_MEMOIZED_RESOLUTION_BYTES,
     MAX_PROJECT_CONFIG_EXTENDS_DEPTH, MAX_PROJECT_METADATA_BYTES, MAX_PROJECT_METADATA_FILES,
     MAX_PROJECT_MODULE_MAPPINGS, MAX_WORKSPACE_SCAN_ENTRIES,
@@ -170,7 +170,7 @@ impl ProjectResolution {
             return Ok(None);
         };
         for ancestor in parent.ancestors() {
-            if dependency_file_exists(&ancestor.join("package.json"), &mut self.candidate_probes)? {
+            if self.has_manifest(ancestor)? {
                 return Ok(Some(ancestor.to_owned()));
             }
         }
@@ -297,9 +297,8 @@ impl ProjectResolution {
             }
             for name in ["tsconfig.json", "jsconfig.json"] {
                 let candidate = ancestor.join(name);
-                if dependency_file_exists(&candidate, &mut self.candidate_probes)? {
-                    selected =
-                        Some(self.canonical_contained(&candidate, root, "project config")?);
+                selected = self.probe_metadata(&candidate, root, "project config")?;
+                if selected.is_some() {
                     break;
                 }
             }
@@ -361,7 +360,7 @@ impl ProjectResolution {
         root: &Path,
         depth: usize,
     ) -> Result<EffectiveProjectConfig> {
-        let text = self.read_metadata(path, "project config")?;
+        let text = self.read_metadata(path, root, "project config")?;
         let normalized = normalize_jsonc(&text)?;
         let value: Value = serde_json::from_str(&normalized)
             .with_context(|| format!("failed to parse static project config {}", path.display()))?;
@@ -464,10 +463,10 @@ impl ProjectResolution {
         if is_relative_module(extends) {
             let base = config.parent().unwrap_or(root).join(extends);
             for candidate in config_base_candidates(&base) {
-                if dependency_file_exists(&candidate, &mut self.candidate_probes)? {
-                    return self
-                        .canonical_contained(&candidate, root, "project config extends target")
-                        .map(Some);
+                if let Some(path) =
+                    self.probe_metadata(&candidate, root, "project config extends target")?
+                {
+                    return Ok(Some(path));
                 }
             }
             bail!(
@@ -523,9 +522,11 @@ impl ProjectResolution {
             candidates.extend(config_base_candidates(&package.root.join(subpath)));
         }
         for candidate in candidates {
-            if dependency_file_exists(&candidate, &mut self.candidate_probes)? {
-                let base =
-                    self.canonical_contained(&candidate, root, "project config extends target")?;
+            if let Some(base) = self.probe_metadata(
+                &candidate,
+                &package.root,
+                "workspace project config extends target",
+            )? {
                 // Checked on the canonical path, so a symlink cannot lead out of the package or into
                 // its `node_modules`.
                 let inside = base.strip_prefix(&package.root).is_ok_and(|relative| {
@@ -686,8 +687,7 @@ impl ProjectResolution {
             if !ancestor.starts_with(root) {
                 break;
             }
-            let manifest = ancestor.join("package.json");
-            if dependency_file_exists(&manifest, &mut self.candidate_probes)? {
+            if self.has_manifest(ancestor)? {
                 return self.load_package(ancestor, root).map(Some);
             }
             if ancestor == root {
@@ -716,12 +716,11 @@ impl ProjectResolution {
     /// Walks `root` for directories matching the root manifest's workspace patterns and loads each
     /// package, refusing duplicate names and scans past `MAX_WORKSPACE_SCAN_ENTRIES`.
     fn scan_workspaces(&mut self, root: &Path) -> Result<BTreeMap<String, PackageInfo>> {
-        let root_package =
-            if dependency_file_exists(&root.join("package.json"), &mut self.candidate_probes)? {
-                Some(self.load_package(root, root)?)
-            } else {
-                None
-            };
+        let root_package = if self.has_manifest(root)? {
+            Some(self.load_package(root, root)?)
+        } else {
+            None
+        };
         let mut packages = BTreeMap::new();
         if let Some(package) = root_package.as_ref() {
             if let Some(name) = package.name.as_ref() {
@@ -762,13 +761,10 @@ impl ProjectResolution {
             if relative.as_os_str().is_empty() || !globs.is_match(relative) {
                 continue;
             }
-            if !dependency_file_exists(
-                &entry.path().join("package.json"),
-                &mut self.candidate_probes,
-            )? {
+            let package_root = self.canonical_contained(entry.path(), root, "workspace package")?;
+            if !self.has_manifest(&package_root)? {
                 continue;
             }
-            let package_root = self.canonical_contained(entry.path(), root, "workspace package")?;
             let package = self.load_package(&package_root, root)?;
             let Some(name) = package.name.clone() else {
                 continue;
@@ -803,12 +799,8 @@ impl ProjectResolution {
     /// Reads a contained static package manifest, validating fields and charging its import and
     /// export mappings.
     fn read_package(&mut self, package_root: &Path) -> Result<PackageInfo> {
-        let manifest = self.canonical_contained(
-            &package_root.join("package.json"),
-            package_root,
-            "package manifest",
-        )?;
-        let text = self.read_metadata(&manifest, "package manifest")?;
+        let manifest = package_root.join("package.json");
+        let text = self.read_metadata(&manifest, package_root, "package manifest")?;
         let value: Value = serde_json::from_str(&text).with_context(|| {
             format!(
                 "failed to parse static package manifest {}",
@@ -861,10 +853,10 @@ impl ProjectResolution {
                 continue;
             }
             charge_dependency_probe(&mut self.candidate_probes)?;
-            match inputs.module_suffix(&candidate) {
+            match inputs.module_file(&candidate) {
                 Ok(None) => continue,
                 // Keep the resolver's canonical prefix, including Windows verbatim roots.
-                Ok(Some(suffix)) => return Ok(Some(container.join(suffix))),
+                Ok(Some((_, suffix))) => return Ok(Some(container.join(suffix))),
                 Err(error) if error.is::<OutsideRoots>() => bail!(
                     "static module target {} resolves outside package or analysis root {}",
                     candidate.display(),
@@ -880,19 +872,26 @@ impl ProjectResolution {
         Ok(None)
     }
 
+    /// Checks each package marker inside its own directory, including during root inference.
+    fn has_manifest(&mut self, directory: &Path) -> Result<bool> {
+        let manifest = directory.join("package.json");
+        Ok(self
+            .probe_metadata(&manifest, directory, "package manifest")?
+            .is_some())
+    }
+
+    /// Charges a candidate once, including a miss, before checking its type or following links.
+    fn probe_metadata(&mut self, path: &Path, root: &Path, kind: &str) -> Result<Option<PathBuf>> {
+        charge_dependency_probe(&mut self.candidate_probes)?;
+        Ok(open_metadata(path, root, kind)?.map(|(_, suffix)| root.join(suffix)))
+    }
+
     /// Canonicalizes a path and rejects it when it escapes the supplied root.
     fn canonical_contained(&self, path: &Path, root: &Path, kind: &str) -> Result<PathBuf> {
         let canonical = path
             .canonicalize()
             .with_context(|| format!("failed to resolve {kind} {}", path.display()))?;
         if !canonical.starts_with(root) {
-            if kind == "package manifest" {
-                bail!(
-                    "package manifest {} resolves outside package {}",
-                    path.display(),
-                    root.display()
-                );
-            }
             bail!(
                 "{kind} {} resolves outside the analysis root {}",
                 path.display(),
@@ -903,14 +902,17 @@ impl ProjectResolution {
     }
 
     /// Reads UTF-8 metadata within per-file and aggregate byte limits, charging successful reads against the file limit.
-    fn read_metadata(&mut self, path: &Path, kind: &'static str) -> Result<String> {
+    fn read_metadata(&mut self, path: &Path, root: &Path, kind: &'static str) -> Result<String> {
         if !self.metadata_files.fits(1) {
             bail!(
                 "project module metadata exceeds the {}-file limit",
                 self.metadata_files.limit()
             );
         }
-        let text = read_utf8(path, kind, MAX_CONFIG_INPUT_BYTES)?;
+        let (file, _) = open_metadata(path, root, kind)?
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+            .with_context(|| format!("failed to read {kind} {}", path.display()))?;
+        let text = read_file_utf8(file, path, kind, MAX_CONFIG_INPUT_BYTES)?;
         if !self.metadata_bytes.admit(text.len()) {
             bail!(
                 "project module metadata exceeds the {}-byte aggregate limit",
@@ -931,6 +933,26 @@ impl ProjectResolution {
             );
         }
         Ok(())
+    }
+}
+
+/// Uses the same verified lookup for metadata selection and the subsequent bounded read.
+fn open_metadata(path: &Path, root: &Path, kind: &str) -> Result<Option<(std::fs::File, PathBuf)>> {
+    let plain = crate::config::normalize_platform_path(root.to_owned());
+    match InputRoots::new(&plain, &[]).module_file(path) {
+        Err(error) if error.is::<OutsideRoots>() => {
+            let scope = match kind {
+                "package manifest" => "package",
+                "workspace project config extends target" => "workspace package",
+                _ => "the analysis root",
+            };
+            bail!(
+                "{kind} {} resolves outside {scope} {}",
+                path.display(),
+                root.display()
+            )
+        }
+        result => result.with_context(|| format!("failed to resolve {kind} {}", path.display())),
     }
 }
 
