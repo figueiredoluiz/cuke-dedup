@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "suite": "cucumber-aruba",
+  "repo": "https://github.com/cucumber/aruba",
+  "commit": "2503ef53a778d96cc7bef05e7d8a1200fb62d075",
+  "root": ".",
+  "framework": "cucumber-ruby",
+  "selection": "4981fe713f819cbe",
+  "exit": 1,
+  "census": {
+    "definitions": 18,
+    "featureSteps": 1528,
+    "definitionFiles": 8,
+    "featureFiles": 102,
+    "corpusIncomplete": true,
+    "frameworks": {
+      "cucumber-ruby": 18
+    },
+    "findings": {
+      "duplicate-handler": 3
+    },
+    "truncatedFindings": 0,
+    "suppressed": 0,
+    "pairs": {
+      "evaluated": 3,
+      "byRule": {
+        "duplicate-handler": 3
+      },
+      "bySource": {
+        "identicalHandler": 3
+      }
+    },
+    "candidates": {
+      "truncated": false,
+      "evaluated": 3,
+      "skipped": 0,
+      "truncatedStructuralClasses": 0,
+      "sources": {
+        "identicalHandler": {
+          "evaluated": 3,
+          "skipped": 0
+        },
+        "matcherBlocking": {
+          "evaluated": 0,
+          "skipped": 0
+        },
+        "matcherOverlap": {
+          "evaluated": 0,
+          "skipped": 0
+        },
+        "normalizedMatcher": {
+          "evaluated": 0,
+          "skipped": 0
+        },
+        "structuralHandler": {
+          "evaluated": 0,
+          "skipped": 0
+        }
+      }
+    }
+  },
+  "findings": {
+    "duplicate-handler": [
+      {"id":"05ae4fd44608b8bc","fp":"9d13aa898213c021"},
+      {"id":"2f165074e8e01b43","fp":"8fc786b3e52a6a31"},
+      {"id":"e1c13c6cda658365","fp":"0fca0d53229286b1"}
+    ]
+  }
+}

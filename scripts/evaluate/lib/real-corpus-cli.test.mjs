@@ -28,6 +28,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 /** The value following a flag on the command line. */
 const at = (flag) => process.argv[process.argv.indexOf(flag) + 1];
 const spec = JSON.parse(readFileSync(process.env.FAKE_RUN, "utf8"));
+if (spec.selectionArgs && JSON.stringify(process.argv.slice(2).filter((arg) => /^--(definitions|features)=/.test(arg))) !== JSON.stringify(spec.selectionArgs)) {
+  console.error("selection arguments differ"); process.exit(2);
+}
 writeFileSync(at("--output") + "/cuke-dedup.json", JSON.stringify(spec.report));
 writeFileSync(at("--emit-fingerprints"), spec.definitions.map((record) => JSON.stringify(record)).join("\\n"));
 writeFileSync(at("--emit-pairs"), "");
@@ -259,5 +262,65 @@ test("Cucumber Ruby snapshots and verdicts retain framework guards", { skip: !PO
     writeManifest(commit);
     const restore = cli(["run", "--update"]);
     assert.equal(restore.status, 0, restore.err);
+  }
+});
+
+/** Every CLI consumer refuses stale selection identity even when the binary output is unchanged. */
+test("explicit source selections reach the binary and invalidate stale observations", { skip: !POSIX }, () => {
+  const definitions = ["features/**/*.rb", "extra steps/*.rb"];
+  const features = ["features/**/*.feature"];
+  const labels = join(work, "selection-labels");
+  const path = join(labels, "fake-suite.json");
+  const run = { ...spec([[1, 2]]), selectionArgs: [`--definitions=${definitions.join(",")}`, `--features=${features.join(",")}`] };
+  writeManifest(commit, { definitions, features });
+  try {
+    const update = cli(["run", "--update"], run);
+    assert.equal(update.status, 0, update.err);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed child of the fresh test-only temporary directory.
+    assert.match(JSON.parse(readFileSync(join(work, "snapshots", "fake-suite.json"), "utf8")).selection, /^[0-9a-f]{16}$/);
+    assert.equal(cli(["run", "--gate"], run).status, 0);
+    assert.equal(cli(["sample", "--suite", "fake-suite", "--labels", path], run).status, 0);
+    assert.equal(cli(["verdicts", "--labels", labels]).status, 0);
+    for (const selection of [{ features }, { definitions }, { definitions: ["other/*.rb"], features }, { definitions, features: ["other/*.feature"] }, {}]) {
+      writeManifest(commit, selection);
+      for (const args of [["run"], ["run", "--gate"], ["sample", "--suite", "fake-suite", "--labels", path], ["verdicts", "--labels", labels]]) {
+        const stale = cli(args, run);
+        assert.equal(stale.status, 2, `${JSON.stringify(selection)} ${args}: ${stale.err}`);
+        assert.match(stale.err, /another selection than the manifest declares/);
+      }
+    }
+    const changed = { definitions: ["other/*.rb"], features };
+    writeManifest(commit, changed);
+    const updated = cli(["run", "--update"], { ...spec([[1, 2]]), selectionArgs: ["--definitions=other/*.rb", "--features=features/**/*.feature"] });
+    assert.equal(updated.status, 0, updated.err);
+    const staleLabels = cli(["verdicts", "--labels", labels]);
+    assert.equal(staleLabels.status, 2, staleLabels.err);
+    assert.match(staleLabels.err, /selection/);
+  } finally {
+    writeManifest(commit);
+    const restored = cli(["run", "--update"]);
+    assert.equal(restored.status, 0, restored.err);
+  }
+});
+
+/** The explicit CLI pattern-list arguments survive omission, multiple entries and spaces. */
+test("manifest selections reach the analyzer argument vector", { skip: !POSIX }, () => {
+  for (const [selection, selectionArgs] of [
+    [{}, []],
+    [{ definitions: ["a/*.rb", "extra steps/*.rb"] }, ["--definitions=a/*.rb,extra steps/*.rb"]],
+    [{ features: ["a/*.feature"] }, ["--features=a/*.feature"]],
+    [{ definitions: ["--config"], features: ["a/*.feature"] }, ["--definitions=--config", "--features=a/*.feature"]],
+  ]) {
+    writeManifest(commit, selection);
+    const run = { ...spec([[1, 2]]), selectionArgs };
+    try {
+      const update = cli(["run", "--update"], run);
+      assert.equal(update.status, 0, update.err);
+      const gate = cli(["run", "--gate"], run);
+      assert.equal(gate.status, 0, gate.err);
+    } finally {
+      writeManifest(commit);
+      assert.equal(cli(["run", "--update"]).status, 0);
+    }
   }
 });

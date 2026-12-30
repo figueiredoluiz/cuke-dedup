@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { parseRecords } from "../../check/lib/negative-isolation.mjs";
 import { definitionKey } from "../../check/lib/pair-join.mjs";
 import { PAIR_RULES } from "./candidate-recall.mjs";
@@ -120,6 +120,41 @@ export function digest(parts) {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
 }
 
+/** The two fixed CLI selection inputs, in deterministic argument and digest order. */
+function selectionPatterns(suite) {
+  return [["definitions", suite?.definitions], ["features", suite?.features]];
+}
+
+/** Portable relative pattern spelling; filesystem authorization remains the analyzer's policy. */
+function projectPattern(pattern) {
+  return insideCheckout(pattern) && !win32.isAbsolute(pattern) && !pattern.includes("\0") && !pattern.includes(",");
+}
+
+/** Rejects present pattern lists that cannot describe a portable explicit CLI selection. */
+function selectionProblems(suite, label) {
+  const problems = [];
+  for (const [key, patterns] of selectionPatterns(suite)) {
+    if (patterns !== undefined && (!Array.isArray(patterns) || patterns.length === 0 || !patterns.every(projectPattern))) {
+      problems.push(`${label}: ${key} must be a nonempty array of project-relative patterns`);
+    }
+  }
+  return problems;
+}
+
+/** Bind exact ordered CLI pattern lists; omitted selections retain the legacy snapshot format. */
+export function selectionDigest(suite) {
+  const selection = selectionPatterns(suite);
+  return selection.every(([, patterns]) => patterns === undefined)
+    ? undefined : digest(selection.map(([key, patterns]) => [key, patterns ?? null]));
+}
+
+/** Only the optional selection digest can extend the sanitized snapshot header. */
+function selectionHeader(selection) {
+  if (selection === undefined) return { keys: [], problems: [] };
+  const valid = typeof selection === "string" && /^[0-9a-f]{16}$/.test(selection);
+  return { keys: ["selection"], problems: valid ? [] : ["selection must be a 16-hex digest"] };
+}
+
 /**
  * Validates a manifest and fills defaults. Fails closed: an unpinned revision, an unknown framework,
  * a root that leaves the checkout or a duplicate name rejects the whole manifest.
@@ -141,6 +176,7 @@ export function validateManifest(manifest) {
     if (!REVISION.test(suite?.commit ?? "")) problems.push(`${label}: commit must be a full 40-hex revision, not a branch, tag or abbreviation`);
     if (!FRAMEWORKS.includes(suite?.framework)) problems.push(`${label}: framework must be one of ${FRAMEWORKS.join(", ")}`);
     if (!insideCheckout(suite?.root)) problems.push(`${label}: root must be a relative path inside the checkout`);
+    problems.push(...selectionProblems(suite, label));
     const exits = suite?.expectedExits ?? DEFAULT_EXITS;
     if (!Array.isArray(exits) || exits.length === 0 || !exits.every((status) => Number.isInteger(status) && status >= 0)) {
       problems.push(`${label}: expectedExits must be a nonempty array of exit statuses`);
@@ -223,17 +259,22 @@ export function readCheckoutState(suite, directory) {
  * @param {object} options
  * @param {string} options.binary Analyzer binary.
  * @param {string} options.root Directory analyzed.
+ * @param {string[]} [options.definitions] Explicit CLI definition patterns.
+ * @param {string[]} [options.features] Explicit CLI feature patterns.
  * @returns {Promise<{status: number|null, spawnFailure: string|null, stderr: string, reportText: string|null,
  *   fingerprintsText: string|null, pairsText: string|null}>}
  */
-export async function runSuite({ binary, root }) {
+export async function runSuite({ binary, root, definitions, features }) {
   const scratch = await mkdtemp(join(tmpdir(), "cuke-dedup-real-"));
   try {
     const fingerprints = join(scratch, "fingerprints.jsonl");
     const pairs = join(scratch, "pairs.jsonl");
+    const selection = selectionPatterns({ definitions, features })
+      .flatMap(([key, patterns]) => patterns === undefined ? [] : [`--${key}=${patterns.join(",")}`]);
     const run = spawnSync(
       binary,
-      [".", "--reporters", "json", "--output", scratch, "--emit-fingerprints", fingerprints, "--emit-pairs", pairs],
+      // pattern-ok: Preserve the existing user-configured analyzer environment; selection changes only fixed argv values.
+      [".", ...selection, "--reporters", "json", "--output", scratch, "--emit-fingerprints", fingerprints, "--emit-pairs", pairs],
       { cwd: root, encoding: "utf8", maxBuffer: 1 << 26, timeout: 600_000 },
     );
     /** Reads a file the run may not have written. */
@@ -363,6 +404,7 @@ export function buildSnapshot(suite, observation) {
   const candidateSources = Object.fromEntries(
     Object.entries(report.analysis.candidateSources).sort(([a], [b]) => compare(a, b)).map(([source, { evaluated, skipped }]) => [source, { evaluated, skipped }]),
   );
+  const selection = selectionDigest(suite);
   const snapshot = {
     schemaVersion: SNAPSHOT_SCHEMA,
     suite: suite.name,
@@ -370,6 +412,7 @@ export function buildSnapshot(suite, observation) {
     commit: suite.commit,
     root: suite.root,
     framework: suite.framework,
+    ...(selection === undefined ? {} : { selection }),
     exit: observation.status,
     census: {
       definitions: report.summary.definitionsAnalyzed,
@@ -402,8 +445,9 @@ export function buildSnapshot(suite, observation) {
  * @param {object} snapshot A parsed snapshot.
  */
 export function assertSanitized(snapshot) {
-  const problems = [];
-  const keys = ["schemaVersion", "suite", "repo", "commit", "root", "framework", "exit", "census", "findings"];
+  const selection = selectionHeader(snapshot.selection);
+  const problems = selection.problems;
+  const keys = ["schemaVersion", "suite", "repo", "commit", "root", "framework", ...selection.keys, "exit", "census", "findings"];
   if (JSON.stringify(Object.keys(snapshot)) !== JSON.stringify(keys)) problems.push(`top-level keys must be ${keys.join(", ")}`);
   if (snapshot.schemaVersion !== SNAPSHOT_SCHEMA) problems.push(`schemaVersion must be ${SNAPSHOT_SCHEMA}`);
   if (!NAME.test(snapshot.suite ?? "")) problems.push("suite is not a directory name");
@@ -477,7 +521,7 @@ function fingerprintsById(list) {
  */
 export function compareSnapshots(committed, fresh) {
   /** Census leaves other than per-rule finding counts, which the rule rows already carry. */
-  const leaves = ({ census: { findings: _counts, ...rest }, exit, commit }) => new Map(flatten({ ...rest, exit, commit }));
+  const leaves = ({ census: { findings: _counts, ...rest }, exit, commit, selection }) => new Map(flatten({ ...rest, exit, commit, ...(selection === undefined ? {} : { selection }) }));
   const before = leaves(committed);
   const after = leaves(fresh);
   const census = [...new Set([...before.keys(), ...after.keys()])].sort()
@@ -529,7 +573,7 @@ export async function analyzeSuite(suite, { binary, references }) {
   const directory = resolve(references, suite.name);
   const problem = checkoutProblem(suite, readCheckoutState(suite, directory));
   if (problem) throw new Error(problem);
-  const observation = await runSuite({ binary: resolve(binary), root: join(directory, suite.root) });
+  const observation = await runSuite({ binary: resolve(binary), root: join(directory, suite.root), definitions: suite.definitions, features: suite.features });
   const failure = observationProblem(suite, observation);
   if (failure) throw new Error(failure);
   return buildSnapshot(suite, observation);
