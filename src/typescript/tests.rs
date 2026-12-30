@@ -899,6 +899,48 @@ fn project_resolves_reexported_runtime_registration_imports() {
     }
 }
 
+/// A source opened through an alias still resolves its sibling under an inferred or configured root.
+#[cfg(unix)]
+#[test]
+fn source_alias_preserves_package_relative_registrations() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().join("package");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("package.json"), "{}").unwrap();
+    let barrel = "export { Given } from '@cucumber/cucumber';";
+    fs::write(root.join("barrel.ts"), barrel).unwrap();
+    fs::write(sandbox.path().join("outside.ts"), barrel).unwrap();
+    let alias = sandbox.path().join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    for directory in [root, alias] {
+        let file = SourceFile {
+            path: directory.join("steps.ts"),
+            language: TYPESCRIPT,
+        };
+        let source = "import { Given } from './barrel';\nGiven('step', () => work());";
+        for configured in [false, true] {
+            let mut session = TypeScriptExtractionSession::for_root(&directory, &[], &[]);
+            let mut extract = |input: &str| {
+                if configured {
+                    extract_detailed_impl(input, &file, &mut session)
+                } else {
+                    extract_detailed(input, &file)
+                }
+            };
+            let local = extract(source).unwrap();
+            assert_eq!(local.definitions.len(), 1, "{:?}", local.diagnostics);
+            assert_eq!(local.definitions[0].framework, CUCUMBER_JS);
+            assert!(local.diagnostics.is_empty());
+            let refused = extract(&source.replace("./barrel", "../outside")).unwrap();
+            assert!(refused.definitions.is_empty());
+            assert!(refused
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("outside package or analysis root")));
+        }
+    }
+}
+
 /// Verify chained registration and factory re-exports preserve their separate framework identities.
 #[test]
 fn project_resolves_chained_import_then_export_provenance() {

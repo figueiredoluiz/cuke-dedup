@@ -3065,6 +3065,51 @@ fn assert_path_alias_escape_is_incomplete(root: &Path) {
         ));
 }
 
+/// A refused alias must never authorize a later fallback, even when its first target is absent.
+#[test]
+fn module_selection_distinguishes_refusal_from_a_local_miss() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().join("project");
+    let registration = "export { Given } from '@cucumber/cucumber';\n";
+    write(&root, "local.ts", registration);
+    write(
+        &root,
+        "steps.ts",
+        "import { Given } from '@support';\nGiven('a local step', () => work());\n",
+    );
+    let configure = |first: &str| {
+        let config = serde_json::json!({"compilerOptions": {
+            "baseUrl": ".", "paths": {"@support": [first, "local.ts"]}
+        }});
+        write(&root, "tsconfig.json", &config.to_string());
+    };
+    let run = || {
+        Command::cargo_bin("cuke-dedup")
+            .unwrap()
+            .current_dir(&root)
+            .args([".", "--definitions", "steps.ts", "--fail-on-incomplete"])
+            .assert()
+    };
+    configure("missing.ts");
+    run()
+        .success()
+        .stdout(predicate::str::contains("Analyzed 1 definition"));
+
+    configure("../first.ts");
+    let refused = || {
+        let result = run().code(2).stderr(predicate::str::contains(
+            "resolves outside package or analysis root",
+        ));
+        result.get_output().stderr.clone()
+    };
+    let absent = refused();
+    write(sandbox.path(), "first.ts", registration);
+    assert_eq!(refused(), absent);
+    fs::remove_file(sandbox.path().join("first.ts")).unwrap();
+    fs::create_dir(sandbox.path().join("first.ts")).unwrap();
+    assert_eq!(refused(), absent);
+}
+
 /// Checks a traversing path alias cannot resolve registrations outside the analysis root.
 #[test]
 fn path_alias_targets_cannot_escape_the_analysis_root() {
@@ -3109,14 +3154,28 @@ fn symlinked_path_alias_targets_cannot_escape_the_analysis_root() {
         "steps.ts",
         "import { Given as G } from '@support/world';\nG('symlink escapes are unsafe', () => work());\n",
     );
+    symlink(&outside, root.join("escape")).unwrap();
+    assert_path_alias_escape_is_incomplete(&root);
     write(
         &outside,
         "world.ts",
         "export { Given } from '@cucumber/cucumber';\n",
     );
-    symlink(&outside, root.join("escape")).unwrap();
-
     assert_path_alias_escape_is_incomplete(&root);
+    fs::remove_file(root.join("escape")).unwrap();
+    write(
+        &root,
+        "local/world.ts",
+        "export { Given } from '@cucumber/cucumber';\n",
+    );
+    symlink("local", root.join("escape")).unwrap();
+    Command::cargo_bin("cuke-dedup")
+        .unwrap()
+        .current_dir(&root)
+        .args([".", "--definitions", "steps.ts", "--fail-on-incomplete"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Analyzed 1 definition"));
 }
 
 /// Checks changed mode reports unsupported executable configuration for every reporter without executing it.
