@@ -234,6 +234,10 @@ pub(super) fn open_component_using(
         return Ok(Entry::Link(OsString::from_vec(target.into_bytes()).into()));
     }
     if !leaf {
+        // A search permission failure must not hide an already known type mismatch.
+        if kind != FileType::Directory {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
         let directory = openat(parent, name, directory_flags(), Mode::empty())?;
         return Ok(Entry::Directory(File::from(directory)));
     }
@@ -257,11 +261,34 @@ fn open_checked_leaf(
     Ok(Entry::File(file))
 }
 
-/// Opens a leaf without following it and preserves Ruby's direct unreadable-file fallback.
+/// A no-follow stat proved the leaf is regular, but no content handle was granted.
+#[derive(Debug)]
+pub(super) struct UnreadableFeature;
+
+impl std::fmt::Display for UnreadableFeature {
+    /// Describes the limited evidence returned by the terminal feature probe.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("regular feature file is not readable")
+    }
+}
+
+impl std::error::Error for UnreadableFeature {}
+
+/// Opens a regular leaf after checking its type relative to the retained directory.
 fn open_leaf(parent: &File, name: &OsStr, access: Access, behind_links: bool) -> io::Result<File> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     match openat(parent, name, flags, Mode::empty()).map_err(io::Error::from) {
         Ok(file) => Ok(File::from(file)),
+        // A directory or ancestor failure cannot enter this branch. The metadata alone
+        // proves the type for discovery, but cannot grant a read or a native spelling.
+        Err(error)
+            if access == Access::Feature && error.kind() == io::ErrorKind::PermissionDenied =>
+        {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                UnreadableFeature,
+            ))
+        }
         // A direct unreadable Ruby spelling stays an operational failure: admit it on a
         // read-free handle so extraction's own read names the file. The same unreadable file
         // reached behind a symlink leaves Ruby's outcome unknown, so the request refuses
@@ -269,7 +296,7 @@ fn open_leaf(parent: &File, name: &OsStr, access: Access, behind_links: bool) ->
         Err(error)
             if error.kind() == io::ErrorKind::PermissionDenied
                 && !behind_links
-                && !matches!(access, Access::Git) =>
+                && matches!(access, Access::Source(_)) =>
         {
             // O_PATH is Linux-only and O_EVTONLY is Apple-only; other unix targets have
             // neither, so they keep the plain open error for unreadable spellings.

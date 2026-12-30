@@ -5,6 +5,7 @@
 //! lives here because its JSON and YAML forms are language-neutral; the adapter whose contract
 //! uses it passes the [`ScriptConfigReader`]s for its scripted forms.
 
+use crate::contained_read::input::InputRoots;
 use crate::contained_read::{candidate_exists, Contained, LINK_REMEDY};
 use crate::resource_limits::MAX_CONFIG_INPUT_BYTES;
 use anyhow::{Context, Result};
@@ -181,18 +182,19 @@ pub(crate) fn detect<'d>(
 ) -> Result<Option<FrameworkFeatures>> {
     for descriptor in descriptors {
         if let Some(found) = (descriptor.discover)(input)? {
-            let normalize = if found.native_literals {
-                native::pattern
-            } else {
-                framework_pattern
-            };
             let mut warnings = found.warnings;
             let patterns = if descriptor.normalize {
                 found
                     .patterns
                     .iter()
                     .filter_map(|pattern| {
-                        normalize(input.root, pattern, CUCUMBER_EXTENSIONS, &mut warnings)
+                        expand_path(
+                            input.root,
+                            pattern,
+                            CUCUMBER_EXTENSIONS,
+                            found.native_literals,
+                            &mut warnings,
+                        )
                     })
                     .collect()
             } else {
@@ -353,7 +355,10 @@ fn ownership_path(root: &Path, value: &str) -> bool {
     literal_path_component(name)
         && (!name.contains('.')
             || ((name.ends_with(".feature") || name.ends_with(".feature.md"))
-                && !root.join(path).is_dir()))
+                && matches!(
+                    InputRoots::new(root, &[]).feature_directory(&root.join(path)),
+                    Ok(None)
+                )))
 }
 
 /// A component with no glob, rerun-list, line-suffix, or platform-specific syntax.
@@ -374,8 +379,7 @@ pub(crate) fn framework_pattern(
     extension: &str,
     warnings: &mut Vec<String>,
 ) -> Option<String> {
-    let value = normalized_path(value, warnings)?;
-    Some(expand_path(root, value, extension))
+    expand_path(root, value, extension, false, warnings)
 }
 
 /// Normalizes lexical Cucumber path forms without interpreting filesystem spelling.
@@ -403,18 +407,30 @@ fn normalized_path(value: &str, warnings: &mut Vec<String>) -> Option<String> {
     Some(value)
 }
 
-/// Leaves wildcard selection unchanged and expands literal directories into feature globs.
-fn expand_path(root: &Path, value: String, extension: &str) -> String {
+/// Leaves wildcards untouched. A rejected literal follows exactly the missing-path rule.
+fn expand_path(
+    root: &Path,
+    value: &str,
+    extension: &str,
+    native_spelling: bool,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let value = normalized_path(value, warnings)?;
     if is_glob(&value) {
-        return value;
+        return Some(value);
     }
-    let path = root.join(&value);
-    let file = !value.ends_with('/') && !path.is_dir() && (path.is_file() || has_extension(&value));
-    if file {
+    let target = native::lookup(root, &value, warnings);
+    let file = match &target {
+        Ok(Some(native::Target::File(_))) => true,
+        Ok(Some(native::Target::Directory(_))) => false,
+        Ok(None) | Err(_) => !value.ends_with('/') && has_extension(&value),
+    };
+    let value = native::selection(root, value, target, native_spelling, warnings);
+    Some(if file {
         value
     } else {
         directory_pattern(&value, extension)
-    }
+    })
 }
 
 /// Drops leading `./` segments, which discovery's root-relative matching never sees.

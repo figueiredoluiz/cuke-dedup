@@ -118,6 +118,37 @@ fn available<T>(result: Result<Option<T>>) -> Result<Option<T>> {
     }
 }
 
+/// A denied probe cannot prove that a feature directory or file is missing.
+fn feature_available<T>(result: Result<Option<T>>) -> Result<Option<T>> {
+    if let Some(error) = result
+        .as_ref()
+        .err()
+        .and_then(|error| error.downcast_ref::<io::Error>())
+    {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return result;
+        }
+        #[cfg(windows)]
+        if matches!(error.raw_os_error(), Some(32 | 33)) {
+            return result;
+        }
+    }
+    available(result)
+}
+
+/// Native spelling is optional once the walker has verified a regular feature file.
+fn feature_spelling(_file: &File, _walked: PathBuf) -> io::Result<PathBuf> {
+    #[cfg(all(test, unix))]
+    if let Some(kind) = tests::FEATURE_NAME_FAILURE.take() {
+        return Err(kind.into());
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    let name = walk::native_handle_path(_file);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let name = Ok(_walked);
+    name
+}
+
 enum Entry {
     Directory(File),
     File(File),
@@ -179,6 +210,7 @@ impl std::error::Error for OutsideRoots {}
 enum Access {
     Git,
     Source(Option<u32>),
+    Feature,
     Directory { list: bool },
 }
 
@@ -186,7 +218,10 @@ impl Access {
     /// Keeps alternate root spelling admission consistent for Ruby directory and source lookups.
     #[cfg(windows)]
     fn uses_metadata_root_proof(self) -> bool {
-        matches!(self, Self::Source(_) | Self::Directory { list: false })
+        matches!(
+            self,
+            Self::Source(_) | Self::Feature | Self::Directory { list: false }
+        )
     }
 
     /// Keeps Git's hop allowance separate from the native Ruby lookup limit.
@@ -308,17 +343,60 @@ impl<'a> InputRoots<'a> {
         Ok(entry.map(|(_, resolved)| resolved))
     }
 
+    /// Feature selection needs a verified file type even when content reads are denied.
+    pub(crate) fn feature_file(
+        self,
+        path: &Path,
+        warn: impl FnOnce(io::Error),
+    ) -> Result<Option<PathBuf>> {
+        let result = self.walk(path, Access::Feature);
+        #[cfg(unix)]
+        if result
+            .as_ref()
+            .err()
+            .and_then(|error| error.downcast_ref::<io::Error>())
+            .and_then(io::Error::get_ref)
+            .is_some_and(|cause| cause.is::<platform::UnreadableFeature>())
+        {
+            return Ok(Some(path.to_owned()));
+        }
+        let Some((file, walked)) = feature_available(result)? else {
+            return Ok(None); // fail-closed: no regular file was established.
+        };
+        match feature_spelling(&file, walked) {
+            Ok(native) => {
+                self.relative(&native, Access::Feature)?;
+                Ok(Some(native))
+            }
+            Err(error) => {
+                warn(error);
+                Ok(Some(path.to_owned()))
+            }
+        }
+    }
+
+    /// Verifies a feature directory without applying Ruby's unreadable-candidate fallback.
+    pub(crate) fn feature_directory(self, path: &Path) -> Result<Option<PathBuf>> {
+        let entry = feature_available(self.walk(path, Access::Directory { list: false }))?;
+        entry
+            .map(|entry| self.directory_spelling(entry))
+            .transpose()
+    }
+
     /// Resolves a directory alias under the same root and hop limits as a source lookup.
     pub(crate) fn directory_target(self, path: &Path) -> Result<Option<PathBuf>> {
-        self.directory_target_using(path, |entry| {
-            #[cfg(target_os = "macos")]
-            let target = self.native_directory_target(&entry.0);
-            #[cfg(windows)]
-            let target = self.windows_directory_target(entry);
-            #[cfg(not(any(windows, target_os = "macos")))]
-            let target = Ok(entry.1);
-            target
-        })
+        self.directory_target_using(path, |entry| self.directory_spelling(entry))
+    }
+
+    /// Verifies the opened directory using the platform's native name when available.
+    fn directory_spelling(self, entry: (File, PathBuf)) -> Result<PathBuf> {
+        #[cfg(target_os = "macos")]
+        let target = self.native_directory_target(&entry.0);
+        #[cfg(windows)]
+        let target = self.windows_directory_target(entry);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let target = Ok(entry.1);
+        target
     }
 
     /// Classifies misses while opening the directory and propagates any later verification failure.

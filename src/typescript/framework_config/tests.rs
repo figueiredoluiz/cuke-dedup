@@ -48,37 +48,34 @@ fn extracts_cypress_e2e_spec_pattern_from_project_config() {
 fn framework_files_cover_missing_dynamic_and_default_paths() {
     let directory = tempfile::tempdir().unwrap();
 
-    let playwright = directory.path().join("playwright.config.js");
+    let root = crate::config::canonical_platform_path(directory.path()).unwrap();
+    let playwright = root.join("playwright.config.js");
     fs::write(&playwright, "export default { testDir: 'tests' }").unwrap();
-    assert!(playwright_config(directory.path(), &playwright)
-        .unwrap()
-        .is_none());
+    assert!(playwright_config(&root, &playwright).unwrap().is_none());
     fs::write(
         &playwright,
         "const root = dynamic(); defineBddConfig({ featuresRoot: root });",
     )
     .unwrap();
-    let dynamic = playwright_config(directory.path(), &playwright)
-        .unwrap()
-        .unwrap();
+    let dynamic = playwright_config(&root, &playwright).unwrap().unwrap();
     assert_eq!(dynamic.patterns, ["**/*.{feature,feature.md}"]);
     assert_eq!(dynamic.warnings.len(), 1);
     fs::write(&playwright, "defineBddConfig({});").unwrap();
     assert_eq!(
-        playwright_config(directory.path(), &playwright)
+        playwright_config(&root, &playwright)
             .unwrap()
             .unwrap()
             .patterns,
         ["features/**/*.feature"]
     );
-    fs::create_dir_all(directory.path().join("specs.v2")).unwrap();
+    fs::create_dir_all(root.join("specs.v2")).unwrap();
     fs::write(
         &playwright,
         "defineBddConfig({ features: ['specs.v2', 'absent.v2'] });",
     )
     .unwrap();
     assert_eq!(
-        playwright_config(directory.path(), &playwright)
+        playwright_config(&root, &playwright)
             .unwrap()
             .unwrap()
             .patterns,
@@ -86,7 +83,7 @@ fn framework_files_cover_missing_dynamic_and_default_paths() {
     );
     fs::write(&playwright, "defineBddConfig({ features: dynamic() });").unwrap();
     assert_eq!(
-        playwright_config(directory.path(), &playwright)
+        playwright_config(&root, &playwright)
             .unwrap()
             .unwrap()
             .warnings

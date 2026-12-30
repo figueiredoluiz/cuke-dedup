@@ -2741,6 +2741,27 @@
           "behaviorClass": "shared-engine-invariant"
         },
         {
+          "name": "framework_literals_classify_outside_paths_by_spelling",
+          "requiredStatus": "engine-invariant",
+          "stage": "config-decoding",
+          "rationale": "Framework discovery uses lexical fallback for non-project paths and actual file types for project literals.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "framework_literals_keep_links_in_scope",
+          "requiredStatus": "engine-invariant",
+          "stage": "config-decoding",
+          "rationale": "Outside links do not establish feature types or ownership. In-project links keep their configured names and target types.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "framework_literals_keep_unreadable_file_aliases",
+          "requiredStatus": "engine-invariant",
+          "stage": "config-decoding",
+          "rationale": "Framework feature selection retains the type of unreadable project files and their aliases.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
           "name": "configured_paths_follow_the_disk_before_the_extension",
           "requiredStatus": "engine-invariant",
           "stage": "config-decoding",
@@ -10151,6 +10172,13 @@
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
           "rationale": "The contained reader stops before rebasing an excess redirect and preserves its distinct Git and Ruby outcomes.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "framework_literals_report_file_lookup_errors",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Framework path expansion reports unexpected file lookup errors separately from missing entries.",
           "behaviorClass": "shared-engine-invariant"
         },
         {
