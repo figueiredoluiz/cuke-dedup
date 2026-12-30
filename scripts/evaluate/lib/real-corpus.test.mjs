@@ -19,6 +19,7 @@ import {
   renderDrift,
   runSuite,
   validateManifest,
+  selectionDigest,
 } from "./real-corpus.mjs";
 
 /** Checks every pre-commit failure phase restores the complete old snapshot set. */
@@ -529,6 +530,7 @@ test("committed snapshots are sanitized and match the manifest pins", () => {
     const pinned = suites.find((entry) => entry.name === parsed.suite);
     assert.equal(parsed.commit, pinned.commit);
     assert.equal(parsed.framework, pinned.framework);
+    assert.equal(parsed.selection, selectionDigest(pinned));
   }
 });
 
@@ -551,4 +553,31 @@ test("Ruby corpus snapshots require matching observed framework and remain sanit
   }
   assert.throws(() => validateManifest(manifest(suite({ framework: "ruby" }))), /framework must be/);
   assert.throws(() => buildSnapshot(suite({ framework: "cucumber-ruby" }), observe()), /no definition was recognised as cucumber-ruby/);
+});
+
+/** Selection changes are observable even when the analyzer reports identical findings and counts. */
+test("snapshots bind explicit selections without changing default snapshots", () => {
+  const observation = observe({ report: reportOf({ findings: FINDINGS }) });
+  const defaults = buildSnapshot(suite(), observation).snapshot;
+  assert.equal(Object.hasOwn(defaults, "selection"), false);
+  const selections = [
+    { definitions: ["a/*.rb"] }, { features: ["a/*.feature"] },
+    { definitions: ["a/*.rb"], features: ["a/*.feature"] },
+    { definitions: ["a/*.rb", "b/*.rb"] }, { definitions: ["b/*.rb", "a/*.rb"] },
+  ];
+  const digests = new Set();
+  for (const selection of selections) {
+    const snapshot = buildSnapshot(suite(selection), observation).snapshot;
+    assert.match(snapshot.selection, /^[0-9a-f]{16}$/);
+    assert.doesNotThrow(() => assertSanitized(snapshot));
+    assert.deepEqual(JSON.parse(formatSnapshot(snapshot)), snapshot);
+    const drift = compareSnapshots(defaults, snapshot);
+    assert.equal(drift.clean, false);
+    assert.deepEqual(drift.census.map(({ field }) => field), ["selection"]);
+    assert.equal(compareSnapshots(snapshot, defaults).clean, false);
+    assert.equal(compareSnapshots(snapshot, snapshot).clean, true);
+    assert.throws(() => assertSanitized({ ...snapshot, selection: "source text" }), /selection/);
+    digests.add(snapshot.selection);
+  }
+  assert.equal(digests.size, selections.length);
 });

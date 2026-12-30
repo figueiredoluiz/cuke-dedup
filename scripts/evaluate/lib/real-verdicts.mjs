@@ -36,7 +36,7 @@ export function buildLabels(snapshot, locations, { perRule, seed }) {
   if (!Number.isInteger(perRule) || perRule < 1) throw new Error("perRule must be a positive integer");
   const samples = Object.entries(snapshot.findings).flatMap(([rule, list]) =>
     drawIds(list, rule, { perRule, seed }).map((id) => ({ id, rule, locations: locations.get(id), verdict: null, note: "" })));
-  return { schemaVersion: LABELS_SCHEMA, suite: snapshot.suite, commit: snapshot.commit, seed, perRule, samples };
+  return { schemaVersion: LABELS_SCHEMA, suite: snapshot.suite, commit: snapshot.commit, ...(snapshot.selection === undefined ? {} : { selection: snapshot.selection }), seed, perRule, samples };
 }
 
 /**
@@ -51,6 +51,16 @@ export function labelsPathProblem(path, { ignored }) {
   return null;
 }
 
+/** Checks pinned source and selection identity before accepting any reviewed sample. */
+function labelIdentityProblems(labels, snapshot) {
+  const problems = [];
+  if (labels?.schemaVersion !== LABELS_SCHEMA) problems.push(`schemaVersion must be ${LABELS_SCHEMA}`);
+  if (labels?.suite !== snapshot.suite) problems.push(`labels are for suite ${labels?.suite}, not ${snapshot.suite}`);
+  if (labels?.commit !== snapshot.commit) problems.push(`labels are for revision ${labels?.commit}, the snapshot pins ${snapshot.commit}`);
+  if (labels?.selection !== snapshot.selection) problems.push("labels are for another selection than the snapshot");
+  return problems;
+}
+
 /**
  * Checks a labels file against the committed snapshot it labels.
  * @param {object} labels Parsed labels file.
@@ -58,10 +68,7 @@ export function labelsPathProblem(path, { ignored }) {
  * @returns {object[]} The samples.
  */
 export function validateLabels(labels, snapshot) {
-  const problems = [];
-  if (labels?.schemaVersion !== LABELS_SCHEMA) problems.push(`schemaVersion must be ${LABELS_SCHEMA}`);
-  if (labels?.suite !== snapshot.suite) problems.push(`labels are for suite ${labels?.suite}, not ${snapshot.suite}`);
-  if (labels?.commit !== snapshot.commit) problems.push(`labels are for revision ${labels?.commit}, the snapshot pins ${snapshot.commit}`);
+  const problems = labelIdentityProblems(labels, snapshot);
   const seen = new Set();
   for (const sample of Array.isArray(labels?.samples) ? labels.samples : []) {
     if (sample === null || typeof sample !== "object") {

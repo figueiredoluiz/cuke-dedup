@@ -24,6 +24,20 @@
       "root": "examples/i18n/bg",
       "framework": "cucumber-ruby",
       "expectedExits": [0, 1]
+    },
+    {
+      "name": "cucumber-aruba",
+      "repo": "https://github.com/cucumber/aruba",
+      "commit": "2503ef53a778d96cc7bef05e7d8a1200fb62d075",
+      "root": ".",
+      "framework": "cucumber-ruby",
+      "expectedExits": [0, 1],
+      "definitions": [
+        "features/**/*.rb"
+      ],
+      "features": [
+        "features/**/*.feature"
+      ]
     }
   ]
 }

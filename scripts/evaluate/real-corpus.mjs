@@ -23,6 +23,7 @@ import {
   isWithin,
   replaceSnapshots,
   validateManifest,
+  selectionDigest,
 } from "./lib/real-corpus.mjs";
 import { buildLabels, labelsPathProblem, precisionReport, renderPrecision, validateLabels } from "./lib/real-verdicts.mjs";
 
@@ -64,6 +65,7 @@ async function readSnapshot(suite) {
   const snapshot = JSON.parse(await readFile(path, "utf8"));
   assertSanitized(snapshot);
   const stale = ["commit", "repo", "root", "framework"].filter((field) => snapshot[field] !== suite[field]);
+  if (snapshot.selection !== selectionDigest(suite)) stale.push("selection");
   if (snapshot.suite !== suite.name || stale.length > 0) {
     throw new Error(`${path} was taken with another ${stale.join(", ") || "suite"} than the manifest declares; run with --update`);
   }

@@ -138,3 +138,19 @@ test("renderPrecision prints the sample size next to every ratio", () => {
   assert.ok(!text.includes("all suites"));
   assert.match(renderPrecision(precisionReport([{ suite: "a", samples: [] }, { suite: "b", samples: [] }])), /### all suites/);
 });
+
+/** Reviewed labels cannot survive a selection change solely because finding IDs stayed unchanged. */
+test("labels bind the optional snapshot selection", () => {
+  const defaults = snapshotOf({ "duplicate-handler": 1 });
+  const selected = { ...defaults, selection: "a".repeat(16) };
+  const labels = buildLabels(selected, locationsOf(selected), { perRule: 1, seed: "1" });
+  assert.equal(labels.selection, selected.selection);
+  assert.equal(validateLabels(labels, selected).length, 1);
+  for (const snapshot of [defaults, { ...selected, selection: "b".repeat(16) }]) {
+    assert.throws(() => validateLabels(labels, snapshot), /selection/);
+  }
+  const old = buildLabels(defaults, locationsOf(defaults), { perRule: 1, seed: "1" });
+  assert.equal(Object.hasOwn(old, "selection"), false);
+  assert.equal(validateLabels(old, defaults).length, 1);
+  assert.throws(() => validateLabels(old, selected), /selection/);
+});
