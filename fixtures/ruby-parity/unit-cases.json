@@ -5241,6 +5241,12 @@
           "behaviorClass": "language-specific-api"
         },
         {
+          "name": "module_selection_uses_the_verified_root_spelling",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: package resolution preserves the selected package prefix for module identity. Semantic residue: the `load-provider-root` group covers Ruby provider selection.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "source_enumeration_project_charges_misses_and_preserves_the_memo",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: module suffix candidates consume probe allowance. Semantic residue: source_enumeration_ruby_counts_missing_candidates_across_files.",
@@ -5672,6 +5678,12 @@
           "name": "project_resolves_reexported_runtime_registration_imports",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: CommonJS/ESM module forms (barrels, re-exports, `require`, import specifiers) (`project resolves reexported runtime registration imports`). Semantic residue: Ruby `require`, `require_relative` and `load` provenance is pinned by the `load-relative`, `load-cycle`, `load-unresolved` and `load-provider-root` groups.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "source_alias_preserves_package_relative_registrations",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: the extraction API infers a package boundary for relative imports. Semantic residue: the `load-relative` and `load-provider-root` groups cover Ruby load origins.",
           "behaviorClass": "language-specific-api"
         },
         {
@@ -7411,6 +7423,16 @@
           "requiredStatus": "engine-invariant",
           "stage": "config-decoding",
           "rationale": "Adapter-independent stage `config-decoding`: Configuration decoding and validation at the CLI boundary (project config extends cycles and excessive depth never resolve); no source adapter runs before the error.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "module_selection_distinguishes_refusal_from_a_local_miss",
+          "requiredStatus": "rust-evidence",
+          "evidenceTest": {
+            "file": "tests/ruby.rs",
+            "name": "ruby_configured_external_load_roots_preserve_containment_and_findings"
+          },
+          "rationale": "Both adapters keep unapproved dependencies out of registration results and report incomplete analysis. Ruby admits an explicitly configured provider and refuses traversal beyond its load roots. The JS/TS test also verifies the order of path alias alternatives, which is specific to that resolver.",
           "behaviorClass": "shared-engine-invariant"
         },
         {

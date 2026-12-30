@@ -118,8 +118,8 @@ fn available<T>(result: Result<Option<T>>) -> Result<Option<T>> {
     }
 }
 
-/// A denied probe cannot prove that a feature directory or file is missing.
-fn feature_available<T>(result: Result<Option<T>>) -> Result<Option<T>> {
+/// A denied probe cannot prove that a module or feature path is missing.
+fn checked_candidate<T>(result: Result<Option<T>>) -> Result<Option<T>> {
     if let Some(error) = result
         .as_ref()
         .err()
@@ -343,6 +343,18 @@ impl<'a> InputRoots<'a> {
         Ok(entry.map(|(_, resolved)| resolved))
     }
 
+    /// Return the verified suffix even when the native handle spells the root differently.
+    pub(crate) fn module_suffix(self, path: &Path) -> Result<Option<PathBuf>> {
+        let access = Access::Source(self.share_mode);
+        let entry = checked_candidate(self.walk(path, access))?;
+        entry
+            .map(|(_, resolved)| {
+                self.relative(&resolved, access)
+                    .map(|(_, suffix, _)| suffix)
+            })
+            .transpose()
+    }
+
     /// Feature selection needs a verified file type even when content reads are denied.
     pub(crate) fn feature_file(
         self,
@@ -360,7 +372,7 @@ impl<'a> InputRoots<'a> {
         {
             return Ok(Some(path.to_owned()));
         }
-        let Some((file, walked)) = feature_available(result)? else {
+        let Some((file, walked)) = checked_candidate(result)? else {
             return Ok(None); // fail-closed: no regular file was established.
         };
         match feature_spelling(&file, walked) {
@@ -377,7 +389,7 @@ impl<'a> InputRoots<'a> {
 
     /// Verifies a feature directory without applying Ruby's unreadable-candidate fallback.
     pub(crate) fn feature_directory(self, path: &Path) -> Result<Option<PathBuf>> {
-        let entry = feature_available(self.walk(path, Access::Directory { list: false }))?;
+        let entry = checked_candidate(self.walk(path, Access::Directory { list: false }))?;
         entry
             .map(|entry| self.directory_spelling(entry))
             .transpose()

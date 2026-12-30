@@ -1,4 +1,5 @@
 use super::ast::is_relative_module;
+use crate::contained_read::input::{trusted_checkout_alias, InputRoots, OutsideRoots};
 use crate::resource_limits::{
     charge_dependency_probe, dependency_file_exists, read_utf8, WorkBudget, MAX_CONFIG_INPUT_BYTES,
     MAX_DEPENDENCY_CANDIDATE_PROBES, MAX_MEMOIZED_RESOLUTION_BYTES,
@@ -103,6 +104,7 @@ pub(super) fn is_io_failure(error: &anyhow::Error) -> bool {
 
 pub(super) struct ProjectResolution {
     root: Option<PathBuf>,
+    root_alias: Option<PathBuf>,
     config_for_directory: BTreeMap<PathBuf, Option<PathBuf>>,
     configs: BTreeMap<PathBuf, EffectiveProjectConfig>,
     /// Top-level config loads that failed; a nested failure depends on the depth and the configs in
@@ -127,6 +129,7 @@ impl Default for ProjectResolution {
     fn default() -> Self {
         Self {
             root: None,
+            root_alias: None,
             config_for_directory: BTreeMap::new(),
             configs: BTreeMap::new(),
             failed_configs: BTreeMap::new(),
@@ -146,8 +149,14 @@ impl Default for ProjectResolution {
 impl ProjectResolution {
     /// Creates a metadata resolver anchored to a canonical root when canonicalization succeeds.
     pub(super) fn for_root(root: &Path) -> Self {
+        let canonical = root.canonicalize().ok();
+        let root_alias = canonical.as_ref().and_then(|path| {
+            let plain = crate::config::normalize_platform_path(path.clone());
+            trusted_checkout_alias(root, &plain, &plain)
+        });
         Self {
-            root: root.canonicalize().ok(),
+            root: canonical,
+            root_alias,
             ..Self::default()
         }
     }
@@ -210,10 +219,15 @@ impl ProjectResolution {
     ) -> Result<Option<PathBuf>> {
         let boundary = self.root.as_deref().unwrap_or(fallback_boundary).to_owned();
         if is_relative_module(specifier) {
-            return self.resolve_path(
-                &importer.parent().unwrap_or(&boundary).join(specifier),
-                &boundary,
-            );
+            let directory = importer.parent().unwrap_or(&boundary);
+            // Rootless extraction infers its boundary from the caller's canonical directory.
+            // Match that spelling without resolving the untrusted specifier first.
+            let base = if self.root.is_none() && !directory.starts_with(&boundary) {
+                directory.canonicalize()?.join(specifier)
+            } else {
+                directory.join(specifier)
+            };
+            return self.resolve_path(&base, &boundary);
         }
         let Some(root) = self.root.clone() else {
             return Ok(None);
@@ -821,7 +835,7 @@ impl ProjectResolution {
         })
     }
 
-    /// Tries supported exact, extension-substituted, suffixed, and index paths, rejecting canonical targets outside the container.
+    /// Tries exact, substituted, suffixed and index paths within the package or analysis root.
     fn resolve_path(&mut self, base: &Path, container: &Path) -> Result<Option<PathBuf>> {
         let mut candidates = vec![base.to_owned()];
         if let Some(substitutions) = extension_substitutions(base) {
@@ -833,26 +847,35 @@ impl ProjectResolution {
         for suffix in MODULE_SUFFIXES {
             candidates.push(base.join(format!("index{suffix}")));
         }
+        let root = crate::config::normalize_platform_path(container.to_owned());
+        let inputs = InputRoots::new(&root, &[]);
+        // The configured spelling belongs to the project, never to a nested package.
+        let inputs = match &self.root_alias {
+            Some(alias) if self.root.as_deref() == Some(container) => {
+                inputs.with_project_alias(alias)
+            }
+            _ => inputs,
+        };
         for candidate in candidates {
-            if ecmascript_language(&candidate).is_none()
-                || !dependency_file_exists(&candidate, &mut self.candidate_probes)?
-            {
+            if ecmascript_language(&candidate).is_none() {
                 continue;
             }
-            let canonical = candidate.canonicalize().with_context(|| {
-                format!(
-                    "failed to resolve static module target {}",
-                    candidate.display()
-                )
-            })?;
-            if !canonical.starts_with(container) {
-                bail!(
+            charge_dependency_probe(&mut self.candidate_probes)?;
+            match inputs.module_suffix(&candidate) {
+                Ok(None) => continue,
+                // Keep the resolver's canonical prefix, including Windows verbatim roots.
+                Ok(Some(suffix)) => return Ok(Some(container.join(suffix))),
+                Err(error) if error.is::<OutsideRoots>() => bail!(
                     "static module target {} resolves outside package or analysis root {}",
                     candidate.display(),
                     container.display()
-                );
+                ),
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("failed to read registration module {}", candidate.display())
+                    })
+                }
             }
-            return Ok(Some(canonical));
         }
         Ok(None)
     }

@@ -1671,6 +1671,29 @@ fn failed_resolutions_are_not_memoized() {
         resolver.resolve(&importer, "@t/a", &root).unwrap(),
         Some(root.join("x/a.ts"))
     );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let source = root.join("y/a.ts");
+        fs::write(root.join("x/linked.js"), "export {};").unwrap();
+        symlink("../y/a.ts", root.join("x/linked.ts")).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = fs::File::open(&source).is_err();
+        let first = resolver.resolve(&importer, "@t/linked", &root);
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+        if denied {
+            let error = first.unwrap_err();
+            assert!(is_io_failure(&error));
+            assert!(error
+                .to_string()
+                .contains("failed to read registration module"));
+        }
+        assert_eq!(
+            resolver.resolve(&importer, "@t/linked", &root).unwrap(),
+            Some(source)
+        );
+    }
 }
 
 /// Verify the memo keeps each directory's answer for specifiers that depend on its nearest
@@ -1769,6 +1792,48 @@ fn resolutions_without_a_root_are_not_memoized() {
         resolver.resolve(&importer, "./a", &root.join("y")),
         Ok(Some(_))
     ));
+}
+
+/// Keep the module under the resolver's container when native handles report a different spelling.
+#[test]
+fn module_selection_uses_the_verified_root_spelling() {
+    let directory = tempfile::tempdir().unwrap();
+    let parent = directory.path().canonicalize().unwrap();
+    let root = parent.join("Project");
+    let variant = parent.join("PROJECT");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("barrel.ts"), "export {};").unwrap();
+    let mut resolver = ProjectResolution::default();
+    assert_eq!(
+        resolver.resolve_path(&root.join("barrel"), &root).unwrap(),
+        Some(root.join("barrel.ts"))
+    );
+    #[cfg(unix)]
+    {
+        let alias = parent.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let package = root.join("package");
+        fs::create_dir(&package).unwrap();
+        fs::write(package.join("barrel.ts"), "export {};").unwrap();
+        let mut configured = ProjectResolution::for_root(&alias);
+        assert!(configured
+            .resolve_path(&alias.join("barrel"), &package)
+            .unwrap_err()
+            .to_string()
+            .contains("outside package or analysis root"));
+    }
+    let expected = if variant.is_dir() {
+        Some(variant.join("barrel.ts"))
+    } else {
+        fs::create_dir(&variant).unwrap();
+        None
+    };
+    assert_eq!(
+        resolver
+            .resolve_path(&variant.join("barrel"), &variant)
+            .unwrap(),
+        expected
+    );
 }
 
 /// Missing module candidates consume the allowance, while known memoized outcomes can be replayed.
