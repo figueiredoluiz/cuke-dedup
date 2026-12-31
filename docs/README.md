@@ -10,4 +10,5 @@
 | [Safety and limitations](safety-and-limitations.md) | Static-analysis boundaries, input and work limits, report safety. |
 | [Development](development.md) | Maintainer reference: gates, coverage rules, corpus tooling, equivalence, mutation. |
 | [Adding a source language](adding-a-language.md) | Owned fixtures, selection and extraction boundaries, outcome controls and support evidence. |
+| [Embedding](embedding.md) | Caller adapter registries, a source-selection example, session lifecycle and framework read-back. |
 | [Releasing](releasing.md) | Version sites, bump script, release prerequisites. |
