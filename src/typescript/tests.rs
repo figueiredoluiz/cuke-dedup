@@ -941,6 +941,55 @@ fn source_alias_preserves_package_relative_registrations() {
     }
 }
 
+/// Absolute base URLs can use only the project alias selected by the caller.
+#[cfg(unix)]
+#[test]
+fn configured_project_alias_resolves_inherited_base_url() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().join("package");
+    let alias = sandbox.path().join("selected");
+    let other = sandbox.path().join("unselected");
+    fs::create_dir_all(root.join("lib")).unwrap();
+    for link in [&alias, &other] {
+        std::os::unix::fs::symlink(&root, link).unwrap();
+    }
+    fs::write(
+        root.join("lib/barrel.ts"),
+        "export { Given } from '@cucumber/cucumber';",
+    )
+    .unwrap();
+    fs::write(root.join("tsconfig.json"), r#"{"extends":"./base.json"}"#).unwrap();
+    let file = SourceFile {
+        path: root.join("steps.ts"),
+        language: TYPESCRIPT,
+    };
+    let source = "import { Given } from '@steps';\nGiven('step', () => work());";
+    for (base, accepted) in [(&root, true), (&alias, true), (&other, false)] {
+        let config = serde_json::json!({
+            "compilerOptions": {"baseUrl": base.join("lib"), "paths": {"@steps": ["barrel"]}}
+        });
+        fs::write(root.join("base.json"), config.to_string()).unwrap();
+        let mut session = TypeScriptExtractionSession::for_root(&alias, &[], &[]);
+        let result = extract_detailed_impl(source, &file, &mut session).unwrap();
+        if accepted {
+            assert_eq!(
+                result.definitions.len(),
+                1,
+                "{base:?}: {:?}",
+                result.diagnostics
+            );
+            assert_eq!(result.definitions[0].framework, CUCUMBER_JS);
+            assert!(result.diagnostics.is_empty());
+        } else {
+            assert!(result.definitions.is_empty());
+            assert!(result
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("outside the analysis root")));
+        }
+    }
+}
+
 /// Verify chained registration and factory re-exports preserve their separate framework identities.
 #[test]
 fn project_resolves_chained_import_then_export_provenance() {

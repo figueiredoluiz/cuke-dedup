@@ -43,7 +43,7 @@ pub(super) fn lookup(
     }
     let path = root.join(value);
     let roots = InputRoots::new(root, &[]);
-    if let Some(directory) = roots.feature_directory(&path)? {
+    if let Some(directory) = roots.checked_directory(&path)? {
         return Ok(Some(Target::Directory(directory)));
     }
     // A trailing directory marker must never select a regular file.

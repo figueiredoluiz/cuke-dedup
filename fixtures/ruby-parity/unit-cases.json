@@ -5687,6 +5687,12 @@
           "behaviorClass": "language-specific-api"
         },
         {
+          "name": "configured_project_alias_resolves_inherited_base_url",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: TypeScript baseUrl mappings accept the configured project alias. Semantic residue: the `load-provider-root` group covers Ruby load origins.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "project_resolves_chained_import_then_export_provenance",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: CommonJS/ESM module forms (barrels, re-exports, `require`, import specifiers) (`project resolves chained import then export provenance`). Semantic residue: Ruby `require`, `require_relative` and `load` provenance is pinned by the `load-relative`, `load-cycle`, `load-unresolved` and `load-provider-root` groups.",
