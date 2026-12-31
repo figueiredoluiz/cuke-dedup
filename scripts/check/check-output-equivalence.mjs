@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { readRecords, summarize } from "./lib/output-equivalence.mjs";
+import { equivalenceOptions } from "./lib/output-equivalence-options.mjs";
 
 const SUITES = {
   corpus: ["node", ["scripts/check/check-corpus.mjs", "{shim}", "fixtures/corpus"]],
@@ -36,15 +37,7 @@ const SUITES = {
 assert.notEqual(process.platform, "win32", "check:equivalence runs on macOS and Linux only");
 
 const args = process.argv.slice(2);
-let ref = null;
-let selected = Object.keys(SUITES);
-let candidate = "target/release/cuke-dedup";
-for (let index = 0; index < args.length; index += 1) {
-  if (args[index] === "--ref") ref = args[++index];
-  else if (args[index] === "--suites") selected = args[++index].split(",");
-  else candidate = args[index];
-}
-for (const suite of selected) assert.ok(SUITES[suite], `unknown suite ${suite}; known: ${Object.keys(SUITES).join(", ")}`);
+let { ref, selected, candidate } = equivalenceOptions(args, Object.keys(SUITES));
 candidate = resolve(candidate);
 // The previous release is the behavior every change is held to, so default to the newest release
 // reachable from HEAD rather than a pinned one that goes stale after each release.
