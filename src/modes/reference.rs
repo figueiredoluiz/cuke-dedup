@@ -1,13 +1,14 @@
 //! Materializes the bounded historical checkout used by reference comparisons.
 
-use super::git_process::path_from_git_bytes;
+use super::git_process::{path_from_git_bytes, read_git_with_diagnostics};
 use super::git_view::{checkout_metadata_git, git_executable, isolated_git};
 use super::ChangedGit;
-use anyhow::{bail, Context, Result};
+use crate::resource_limits::{MAX_CHANGED_PATH_BYTES, MAX_WORKSPACE_SCAN_ENTRIES};
+use anyhow::{bail, ensure, Context, Result};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 // Snapshotting is additional disk work, separate from the analyzer's per-source read limits.
 const MAX_BASELINE_CHECKOUT_BYTES: u64 = 512 * 1024 * 1024;
@@ -106,18 +107,42 @@ fn baseline_revision(mut command: Command, revision: &str) -> Result<String> {
 
 /// Runs a Git operation without asking the checkout's filesystem monitor.
 fn baseline_git(command: &mut Command, args: &[&OsStr]) -> Result<Vec<u8>> {
-    let output = command
-        .args(["-c", "core.fsmonitor=false"])
-        .args(args)
-        .output()
-        .context("failed to run Git for baseline")?;
-    if !output.status.success() {
+    command.args(["-c", "core.fsmonitor=false"]).args(args);
+    // The largest reply we need is the repository root, including native paths encoded as UTF-8.
+    baseline_output(
+        command,
+        128 * 1024,
+        "baseline Git output exceeds the reply limit",
+        "baseline Git operation failed",
+    )
+}
+
+/// Rejects oversized replies before interpreting them and retains only the Git reader's diagnostic prefix.
+fn baseline_output(
+    command: &mut Command,
+    limit: usize,
+    overflow: &str,
+    failure: &str,
+) -> Result<Vec<u8>> {
+    let (bytes, status, stderr) =
+        read_git_with_diagnostics(command, "failed to run Git for baseline", |stdout| {
+            let mut bytes = Vec::new();
+            stdout.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= limit, "{overflow}");
+            Ok(bytes)
+        })?;
+    if !status.success() {
+        let notice = if stderr.truncated {
+            " (Git diagnostic truncated)"
+        } else {
+            ""
+        };
         bail!(
-            "baseline Git operation failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            "{failure}{notice}: {}",
+            String::from_utf8_lossy(&stderr.prefix).trim()
         );
     }
-    Ok(output.stdout)
+    Ok(bytes)
 }
 
 /// Validates the historical tree against the snapshot limits before materialization.
@@ -128,16 +153,37 @@ fn inspect_baseline_tree(mut command: Command, oid: &str) -> Result<()> {
         "ls-tree",
         "--full-tree",
         "-r",
-        "--format=%(objectmode) %(objectsize)",
+        "-z",
+        "--format=%(objectmode) %(objectsize)%x09%(path)",
         oid,
     ]);
-    let bytes = read_baseline_tree(&mut command)?;
+    // Each raw path has up to 6 mode digits, one space, 20 size digits, a tab and a NUL.
+    let bytes = baseline_output(
+        &mut command,
+        MAX_CHANGED_PATH_BYTES + 29 * MAX_WORKSPACE_SCAN_ENTRIES,
+        "baseline tree listing exceeds the bounded snapshot metadata limit",
+        "baseline Git tree enumeration failed",
+    )?;
     let mut total_bytes = 0_u64;
-    for (index, entry) in String::from_utf8(bytes)?.lines().enumerate() {
-        total_bytes = total_bytes.saturating_add(baseline_entry_size(entry)?);
-        if total_bytes > MAX_BASELINE_CHECKOUT_BYTES
-            || index >= crate::resource_limits::MAX_WORKSPACE_SCAN_ENTRIES
-        {
+    let mut path_bytes = 0;
+    for (index, record) in bytes.split_inclusive(|byte| *byte == 0).enumerate() {
+        let entry = record
+            .strip_suffix(&[0])
+            .context("invalid baseline tree entry")?;
+        let tab = entry
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .context("invalid baseline tree entry")?;
+        let (header, path) = entry.split_at(tab);
+        ensure!(path.len() > 1, "invalid baseline tree entry");
+        path_bytes += path.len() - 1;
+        ensure!(
+            path_bytes <= MAX_CHANGED_PATH_BYTES,
+            "baseline checkout exceeds the path byte limit"
+        );
+        total_bytes =
+            total_bytes.saturating_add(baseline_entry_size(std::str::from_utf8(header)?)?);
+        if total_bytes > MAX_BASELINE_CHECKOUT_BYTES || index >= MAX_WORKSPACE_SCAN_ENTRIES {
             bail!("baseline checkout exceeds the 512 MiB / 100000-file snapshot limit");
         }
     }
@@ -153,32 +199,6 @@ fn baseline_entry_size(entry: &str) -> Result<u64> {
         .split_once(' ')
         .context("invalid baseline tree entry")?;
     Ok(size.parse()?)
-}
-
-/// Bounds the fixed-format tree listing before interpreting any entry.
-fn read_baseline_tree(command: &mut Command) -> Result<Vec<u8>> {
-    // Six mode digits, one space, at most 20 size digits, and a newline per entry.
-    let limit = 28 * crate::resource_limits::MAX_WORKSPACE_SCAN_ENTRIES as u64;
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .context("missing baseline Git stdout")
-        .and_then(|stdout| Ok(stdout.take(limit + 1).read_to_end(&mut bytes)?));
-    if read.is_err() || bytes.len() as u64 > limit {
-        let _ = child.kill();
-        let _ = child.wait();
-        read?;
-        bail!("baseline tree listing exceeds the bounded snapshot metadata limit");
-    }
-    if !child.wait()?.success() {
-        bail!("baseline Git tree enumeration failed");
-    }
-    Ok(bytes)
 }
 
 /// Reads the repository root without removing whitespace that belongs to the path.
@@ -214,3 +234,6 @@ fn clone_baseline(mut source: Command, repository: &Path, checkout: &Path) -> Re
     )?;
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod tests;

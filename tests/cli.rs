@@ -866,7 +866,7 @@ fn baseline_tree_output_is_bounded_before_git_exit_and_children_are_reaped() {
 # Also exercise Windows-style case variants on case-sensitive Unix hosts.
 if [ -n "${git_config_count-}${gIt_cOnFiG_kEy_0-}" ]; then exit 99; fi
 for argument do
-    if [ "$argument" = ls-tree ]; then
+    if [ "$argument" = "$BASELINE_TEST_OPERATION" ]; then
         echo "$$" > "$BASELINE_TEST_PID"
         cat "$BASELINE_TEST_STDERR" >&2
         cat "$BASELINE_TEST_TREE"
@@ -881,57 +881,21 @@ exec "$BASELINE_TEST_REAL_GIT" "$@"
     let mut paths = vec![shim];
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let path = std::env::join_paths(paths).unwrap();
-    let limit = 28 * 100_000;
-    for (name, listing, status, diagnostic) in [
-        ("empty", String::new(), "0", ""),
-        ("file-limit", "100644 0\n".repeat(100_000), "0", ""),
-        (
-            "too-many-files",
-            "100644 0\n".repeat(100_001),
-            "0",
-            "snapshot limit",
-        ),
-        (
-            "byte-limit",
-            "x".repeat(limit),
-            "7",
-            "baseline Git tree enumeration failed",
-        ),
-        (
-            "overflow",
-            "x".repeat(limit + 1),
-            "7",
-            "bounded snapshot metadata limit",
-        ),
-        (
-            "large-overflow",
-            "100644 0\n".repeat(400_000),
-            "7",
-            "bounded snapshot metadata limit",
-        ),
-        (
-            "size-limit",
-            "100644 536870913\n".into(),
-            "0",
-            "snapshot limit",
-        ),
-        (
-            "submodule",
-            "160000 -\n".into(),
-            "0",
-            "unsupported submodules",
-        ),
-    ] {
-        write(root, "tree-output", &listing);
-        // More than a pipe buffer: stderr must not deadlock stdout consumption.
-        write(root, "stderr-output", &"diagnostic\n".repeat(10_000));
+    let run = |operation: &str, listing: &[u8], status: &str, diagnostic: &str| {
+        fs::write(root.join("tree-output"), listing).unwrap();
+        // Fill more than one pipe, with markers on both sides of the retained prefix.
+        let notes = format!("first note\n{}last note\n", "diagnostic\n".repeat(10_000));
+        write(root, "stderr-output", &notes);
+        let pid_file = root.join("git-pid");
+        fs::write(&pid_file, "").unwrap();
         let result = Command::cargo_bin("cuke-dedup")
             .unwrap()
             .current_dir(root)
             .args([".", "--baseline-from-ref", "HEAD"])
             .env("PATH", &path)
             .env("BASELINE_TEST_REAL_GIT", real_git.trim())
-            .env("BASELINE_TEST_PID", root.join("git-pid"))
+            .env("BASELINE_TEST_PID", &pid_file)
+            .env("BASELINE_TEST_OPERATION", operation)
             .env("BASELINE_TEST_TREE", root.join("tree-output"))
             .env("BASELINE_TEST_STDERR", root.join("stderr-output"))
             .env("BASELINE_TEST_EXIT", status)
@@ -944,14 +908,21 @@ exec "$BASELINE_TEST_REAL_GIT" "$@"
         assert_eq!(
             result.status.code(),
             Some(if diagnostic.is_empty() { 0 } else { 2 }),
-            "{name}"
+            "{operation}, {} bytes, {diagnostic}",
+            listing.len()
         );
         assert!(
             String::from_utf8_lossy(&result.stderr).contains(diagnostic),
-            "{name}: {}",
+            "{operation}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let pid = fs::read_to_string(root.join("git-pid")).unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !stderr.contains("last note"),
+            "unbounded {operation} diagnostics"
+        );
+        let pid = fs::read_to_string(pid_file).unwrap();
+        assert!(!pid.trim().is_empty(), "did not run {operation}");
         assert!(
             !ProcessCommand::new("kill")
                 .args(["-0", pid.trim()])
@@ -959,9 +930,51 @@ exec "$BASELINE_TEST_REAL_GIT" "$@"
                 .status()
                 .unwrap()
                 .success(),
-            "unreaped Git: {name}"
+            "unreaped Git: {operation}"
         );
-    }
+    };
+
+    let reply = 128 * 1024;
+    run(
+        "checkout",
+        &vec![b'x'; reply],
+        "7",
+        "Git diagnostic truncated): first note",
+    );
+    run(
+        "checkout",
+        &vec![b'x'; reply + 1],
+        "7",
+        "baseline Git output exceeds",
+    );
+    let tree = |bytes: &[u8], expected| run("ls-tree", bytes, "0", expected);
+    tree(b"", "");
+    tree(b"100644 0\traw\t\n\xff\0", "");
+    tree(&b"100644 0\tx\0".repeat(100_000), "");
+    tree(&b"100644 0\tx\0".repeat(100_001), "snapshot limit");
+    tree(b"100644 536870913\tx\0", "snapshot limit");
+    tree(b"160000 -\tx\0", "unsupported submodules");
+    tree(b"100644 1\tx", "invalid baseline tree entry");
+    tree(b"100644 1\0", "invalid baseline tree entry");
+    tree(b"100644 1\t\0", "invalid baseline tree entry");
+
+    let paths = 16 * 1024 * 1024;
+    let listing = |size: usize| format!("100644 0\ta\x00100644 0\t{}\0", "x".repeat(size - 1));
+    tree(listing(paths).as_bytes(), "");
+    tree(listing(paths + 1).as_bytes(), "path byte limit");
+    let limit = 29 * 100_000 + paths;
+    run(
+        "ls-tree",
+        &vec![b'x'; limit],
+        "7",
+        "baseline Git tree enumeration failed",
+    );
+    run(
+        "ls-tree",
+        &vec![b'x'; limit + 1],
+        "7",
+        "bounded snapshot metadata limit",
+    );
 }
 
 /// Writes a file of `bytes` length whose content is ordinary authored text.
