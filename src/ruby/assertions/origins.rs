@@ -53,12 +53,14 @@ impl Origins {
             return Some(BTreeMap::new());
         }
         let mut work = WorkBudget::new(budget);
+        let mut project_nodes = 0usize;
         let mut declarations = BTreeMap::<String, Vec<(usize, Node<'_>)>>::new();
         for (unit, input) in units.iter().enumerate() {
             let nodes = descendants(input.tree.root_node());
             if work.charge(nodes.len()) {
                 return None;
             }
+            project_nodes = project_nodes.saturating_add(nodes.len());
             for module in nodes.into_iter().filter(|node| {
                 node.kind() == "module" && node.parent() == Some(input.tree.root_node())
             }) {
@@ -459,8 +461,15 @@ impl Origins {
                 ) {
                     return None;
                 }
-                let (injected_arguments, injected_factories) =
-                    injected_origins(root, &input.source, &values, &available, units);
+                let (injected_arguments, injected_factories) = injected_origins(
+                    root,
+                    &input.source,
+                    &values,
+                    &available,
+                    units,
+                    project_nodes,
+                    &mut work,
+                )?;
                 // Until a mutation path has a closed identity proof, withdraw every affected
                 // callable rather than trusting a stable variable that points at mutable state.
                 let mut first_mutation = usize::MAX;
@@ -843,6 +852,9 @@ fn preceding_context<'a>(
     Some(common)
 }
 
+/// Constructor argument sites and the callable fields they initialize.
+type InjectedOrigins = (BTreeSet<usize>, BTreeMap<(usize, usize), Callable>);
+
 /// Proves callable fields from unique closed classes and constructor allocations.
 fn injected_origins(
     root: Node<'_>,
@@ -850,7 +862,9 @@ fn injected_origins(
     values: &BTreeMap<String, Option<Value>>,
     available: &Namespaces<'_>,
     units: &[super::super::providers::Unit],
-) -> (BTreeSet<usize>, BTreeMap<(usize, usize), Callable>) {
+    project_nodes: usize,
+    work: &mut WorkBudget,
+) -> Option<InjectedOrigins> {
     let mut arguments = BTreeSet::new();
     let mut factories = BTreeMap::new();
     let nodes = descendants(root);
@@ -886,6 +900,9 @@ fn injected_origins(
             continue;
         };
         let name = text(receiver, source);
+        if work.charge(project_nodes) {
+            return None;
+        }
         let allocations = units
             .iter()
             .map(|unit| {
@@ -920,6 +937,9 @@ fn injected_origins(
             .collect();
         if classes.len() != 1 || classes[0].child_by_field_name("superclass").is_some() {
             continue;
+        }
+        if work.charge(project_nodes) {
+            return None;
         }
         if units
             .iter()
@@ -1031,7 +1051,7 @@ fn injected_origins(
             factories.insert((call.start_byte(), call.end_byte()), callable.clone());
         }
     }
-    (arguments, factories)
+    Some((arguments, factories))
 }
 
 /// Detects lexical boundaries and parameters that hide an outer origin.
