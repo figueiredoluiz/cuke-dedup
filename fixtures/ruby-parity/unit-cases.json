@@ -3523,6 +3523,24 @@
         }
       ]
     },
+    "src/modes/git_process/tests.rs": {
+      "tests": [
+        {
+          "name": "diagnostic_reads_retry_interruptions_and_propagate_failures",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git diagnostic reads distinguish interruptions, cancellation and permanent pipe errors independently of source language.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "diagnostic_join_distinguishes_success_from_a_worker_panic",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Git diagnostic workers must report thread failures independently of source language.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/modes/index_links/tests.rs": {
       "tests": [
         {
@@ -3692,6 +3710,24 @@
           "requiredStatus": "engine-invariant",
           "stage": "bounded-io",
           "rationale": "Git directory records cannot satisfy a leaf selection.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
+    "src/modes/reference/tests.rs": {
+      "tests": [
+        {
+          "name": "baseline_checkout_keeps_only_the_git_diagnostic_prefix",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Historical Git checkout retains the diagnostic prefix before CLI rendering, independently of source language.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "baseline_rejects_excess_output_while_a_helper_holds_stderr",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "Historical Git output rejection cannot depend on a helper closing its inherited diagnostic stream.",
           "behaviorClass": "shared-engine-invariant"
         }
       ]

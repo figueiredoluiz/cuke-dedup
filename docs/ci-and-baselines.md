@@ -160,9 +160,7 @@ by an unresolved `include` in both) there is nothing to compare. Any other incom
 findings it extracted and reported with a warning, since a finding it missed may appear as new;
 `--fail-on-incomplete` rejects it with exit code `2`.
 Hooks and configured checkout filters are disabled, so Git LFS content is not hydrated.
-The full repository snapshot is limited to 512 MiB of tracked content and 100,000 files;
-larger repositories can use a committed baseline instead. Git submodules anywhere in that
-snapshot are rejected because their content is not materialized.
+The full repository snapshot is limited to 512 MiB of tracked content, 100,000 files and 16 MiB of repository-relative path bytes. Larger repositories can use a committed baseline instead. Git submodules anywhere in that snapshot are rejected because their content is not materialized.
 
 Matching findings are suppressed using the existing semantic fingerprints and multiplicity
 rules. Current modified/untracked files are analyzed normally. `--baseline-from-ref` conflicts

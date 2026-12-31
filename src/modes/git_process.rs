@@ -1,9 +1,10 @@
 //! Runs bounded Git readers and drains diagnostics independently.
 
 use anyhow::{bail, Context, Result};
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Runs a Git query with a caller-supplied bounded stdout reader and capped diagnostic retention.
 /// Stops and reaps the process if stdout cannot be read completely.
@@ -12,13 +13,48 @@ pub(super) fn read_git_process<T>(
     failure: &str,
     read_stdout: impl FnOnce(ChildStdout) -> Result<T>,
 ) -> Result<(T, ExitStatus, Vec<u8>)> {
-    let mut child = git
+    let (data, status, stderr) = read_git_with_diagnostics(git, failure, read_stdout)?;
+    Ok((data, status, stderr.prefix))
+}
+
+/// The raw prefix stays unmodified for callers that parse Git's diagnostics.
+#[derive(Default)]
+pub(super) struct GitDiagnostics {
+    pub(super) prefix: Vec<u8>,
+    pub(super) truncated: bool,
+}
+
+/// Keeps a writer so a rejected stdout result can wake the reader even if a helper inherited stderr.
+pub(super) fn read_git_with_diagnostics<T>(
+    git: &mut Command,
+    failure: &str,
+    read_stdout: impl FnOnce(ChildStdout) -> Result<T>,
+) -> Result<(T, ExitStatus, GitDiagnostics)> {
+    let (reader, mut wake) = io::pipe()?;
+    let process = git
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| failure.to_owned())?;
-    let result = read_git_pipes(&mut child, failure, read_stdout);
+        .stderr(wake.try_clone()?)
+        .spawn();
+    // Command retains an explicit pipe across spawns. Release it before waiting for EOF.
+    git.stderr(Stdio::null());
+    let mut child = process.with_context(|| failure.to_owned())?;
+    let cancelled = AtomicBool::new(false);
+    let result = std::thread::scope(|scope| -> Result<_> {
+        let stdout = child.stdout.take().context("missing Git stdout")?;
+        let diagnostics = std::thread::Builder::new()
+            .spawn_scoped(scope, || read_git_diagnostics(reader, &cancelled))?;
+        let result = read_and_wait(&mut child, failure, || read_stdout(stdout));
+        if !matches!(result, Ok((Ok(_), _))) {
+            cancelled.store(true, Ordering::Release);
+            // The reader may already have stopped. The byte is never returned to a caller.
+            let _ = wake.write_all(&[0]);
+        }
+        drop(wake);
+        let stderr = join_diagnostics(diagnostics)?;
+        let (data, status) = result?;
+        Ok((data?, status, stderr?))
+    });
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
@@ -26,20 +62,11 @@ pub(super) fn read_git_process<T>(
     result
 }
 
-/// Reads stdout and joins the diagnostic reader before returning the process result.
-fn read_git_pipes<T>(
-    child: &mut Child,
-    failure: &str,
-    read_stdout: impl FnOnce(ChildStdout) -> Result<T>,
-) -> Result<(T, ExitStatus, Vec<u8>)> {
-    let stdout = child.stdout.take().context("missing Git stdout")?;
-    let stderr = child.stderr.take().context("missing Git stderr")?;
-    let diagnostics = std::thread::Builder::new().spawn(move || read_git_diagnostics(stderr))?;
-    let (data, status) = read_and_wait(child, failure, || read_stdout(stdout))?;
-    let stderr = diagnostics
+/// Propagates a worker panic before inspecting process or stream errors.
+fn join_diagnostics<T>(reader: std::thread::ScopedJoinHandle<'_, T>) -> Result<T> {
+    reader
         .join()
-        .map_err(|_| anyhow::anyhow!("Git diagnostic reader failed"))??;
-    Ok((data?, status, stderr))
+        .map_err(|_| anyhow::anyhow!("Git diagnostic reader failed"))
 }
 
 /// Stops a child whose stdout reader rejected the result and then reaps it.
@@ -57,11 +84,25 @@ fn read_and_wait<T>(
 }
 
 /// Keeps only the first 8 KiB of Git diagnostics while draining the pipe.
-fn read_git_diagnostics(mut reader: impl Read) -> std::io::Result<Vec<u8>> {
-    let mut prefix = Vec::new();
-    reader.by_ref().take(8 * 1024).read_to_end(&mut prefix)?;
-    std::io::copy(&mut reader, &mut std::io::sink())?;
-    Ok(prefix)
+fn read_git_diagnostics(
+    mut reader: impl Read,
+    cancelled: &AtomicBool,
+) -> io::Result<GitDiagnostics> {
+    const LIMIT: usize = 8 * 1024;
+    let mut output = GitDiagnostics::default();
+    let mut buffer = [0; LIMIT];
+    while !cancelled.load(Ordering::Acquire) {
+        let count = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let kept = count.min(LIMIT - output.prefix.len());
+        output.prefix.extend_from_slice(&buffer[..kept]);
+        output.truncated |= count > kept;
+    }
+    Ok(output)
 }
 
 /// Converts a raw Git path to a `PathBuf` byte for byte; never fails on Unix.
@@ -92,3 +133,6 @@ pub(super) fn checked_git_output(command: &mut Command, failure: &str) -> Result
     }
     Ok(output.stdout)
 }
+
+#[cfg(test)]
+mod tests;
