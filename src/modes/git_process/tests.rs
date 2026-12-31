@@ -4,6 +4,7 @@ use super::*;
 struct Fault(Option<io::ErrorKind>);
 
 impl Read for Fault {
+    /// Returns the configured error once, then signals end of input.
     fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
         match self.0.take() {
             Some(kind) => Err(kind.into()),
