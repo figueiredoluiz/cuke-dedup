@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,11 +5,10 @@ import { join, resolve } from "node:path";
 import { classify, deficits, outcome, validateManifest } from "./lib/language-parity.mjs";
 import { LANGUAGE_EXTENSIONS, completedReport, observeParityLane } from "./lib/parity-runner.mjs";
 import { regressionFailures, snapshot } from "./lib/parity-regression.mjs";
+import { languageParityOptions } from "./lib/language-parity-options.mjs";
 
-const args = process.argv.slice(2);
-const regression = args[0] === "--regression";
-assert.equal(args.length, 3, "Usage: node scripts/check/check-language-parity.mjs CURRENT_BINARY V010_BINARY REPORT_JSON | --regression CURRENT_BINARY REPORT_JSON");
-const [current, baseline, destination] = (regression ? [args[1], null, args[2]] : args)
+const { regression, paths } = languageParityOptions(process.argv.slice(2));
+const [current, baseline, destination] = paths
   .map((arg) => arg === null ? null : resolve(arg));
 const manifestBytes = await readFile("fixtures/language-parity/manifest.json");
 const manifest = JSON.parse(manifestBytes);
