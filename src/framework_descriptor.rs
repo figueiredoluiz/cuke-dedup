@@ -356,7 +356,7 @@ fn ownership_path(root: &Path, value: &str) -> bool {
         && (!name.contains('.')
             || ((name.ends_with(".feature") || name.ends_with(".feature.md"))
                 && matches!(
-                    InputRoots::new(root, &[]).feature_directory(&root.join(path)),
+                    InputRoots::new(root, &[]).checked_directory(&root.join(path)),
                     Ok(None)
                 )))
 }

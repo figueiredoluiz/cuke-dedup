@@ -3111,6 +3111,42 @@ fn registration_metadata_respects_project_and_package_roots() {
     write(sandbox.path(), "parent.json", "{}");
     assert_eq!(refused(), absent);
     assert!(absent.contains("outside the analysis root"), "{absent}");
+    let select_base = |base: &str| {
+        let config = serde_json::json!({
+            "compilerOptions": {"baseUrl": base, "paths": {"@support": ["local.ts"]}}
+        });
+        write(&root, "tsconfig.json", &config.to_string());
+    };
+    select_base("packages/base");
+    accepted();
+    let check_directory = |base: &str| {
+        select_base(base);
+        let target = sandbox.path().join("other");
+        let missing = refused();
+        fs::write(&target, "").unwrap();
+        assert_eq!(refused(), missing);
+        fs::remove_file(&target).unwrap();
+        write(
+            &target,
+            "local.ts",
+            "export { Given } from '@cucumber/cucumber';\n",
+        );
+        assert_eq!(refused(), missing);
+        assert!(missing.contains("outside the analysis root"), "{missing}");
+        fs::remove_file(target.join("local.ts")).unwrap();
+        fs::remove_dir(target).unwrap();
+    };
+    check_directory("../other");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let alias = root.join("alias");
+        symlink("../other", &alias).unwrap();
+        check_directory("alias");
+        fs::remove_file(&alias).unwrap();
+        symlink("packages/base", alias).unwrap();
+        accepted();
+    }
     write(&root, "tsconfig.json", r#"{"extends":"./parent"}"#);
 
     #[cfg(unix)]

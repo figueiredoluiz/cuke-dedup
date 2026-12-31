@@ -400,10 +400,10 @@ impl ProjectResolution {
                 )
             })?;
             let candidate = path.parent().unwrap_or(root).join(base_url);
+            let plain = crate::config::normalize_platform_path(root.to_owned());
+            let (inputs, probes) = self.module_lookups(root, &plain);
             effective.base_url = Some(canonicalize_existing_ancestor(
-                &candidate,
-                root,
-                &mut self.candidate_probes,
+                &candidate, root, inputs, probes,
             )?);
         }
         if let Some(paths) = options.get("paths") {
@@ -827,6 +827,21 @@ impl ProjectResolution {
         })
     }
 
+    /// Shares the probe budget and permits the configured alias only at the project boundary.
+    fn module_lookups<'a>(
+        &'a mut self,
+        container: &Path,
+        plain: &'a Path,
+    ) -> (InputRoots<'a>, &'a mut WorkBudget) {
+        let mut inputs = InputRoots::new(plain, &[]);
+        if self.root.as_deref() == Some(container) {
+            if let Some(alias) = &self.root_alias {
+                inputs = inputs.with_project_alias(alias);
+            }
+        }
+        (inputs, &mut self.candidate_probes)
+    }
+
     /// Tries exact, substituted, suffixed and index paths within the package or analysis root.
     fn resolve_path(&mut self, base: &Path, container: &Path) -> Result<Option<PathBuf>> {
         let mut candidates = vec![base.to_owned()];
@@ -840,19 +855,12 @@ impl ProjectResolution {
             candidates.push(base.join(format!("index{suffix}")));
         }
         let root = crate::config::normalize_platform_path(container.to_owned());
-        let inputs = InputRoots::new(&root, &[]);
-        // The configured spelling belongs to the project, never to a nested package.
-        let inputs = match &self.root_alias {
-            Some(alias) if self.root.as_deref() == Some(container) => {
-                inputs.with_project_alias(alias)
-            }
-            _ => inputs,
-        };
+        let (inputs, probes) = self.module_lookups(container, &root);
         for candidate in candidates {
             if ecmascript_language(&candidate).is_none() {
                 continue;
             }
-            charge_dependency_probe(&mut self.candidate_probes)?;
+            charge_dependency_probe(probes)?;
             match inputs.module_file(&candidate) {
                 Ok(None) => continue,
                 // Keep the resolver's canonical prefix, including Windows verbatim roots.
@@ -1267,36 +1275,39 @@ fn extension_substitutions(path: &Path) -> Option<Vec<PathBuf>> {
 fn canonicalize_existing_ancestor(
     path: &Path,
     root: &Path,
+    inputs: InputRoots<'_>,
     probes: &mut WorkBudget,
 ) -> Result<PathBuf> {
     let mut existing = path;
     let mut tail = Vec::new();
-    loop {
+    let mut canonical = loop {
         charge_dependency_probe(probes)?;
-        if existing.exists() {
-            break;
+        match inputs.module_directory_suffix(existing) {
+            Ok(Some(suffix)) => break root.join(suffix),
+            Ok(None) => {
+                let name = existing.file_name().with_context(|| {
+                    format!(
+                        "project config path {} has no existing ancestor",
+                        path.display()
+                    )
+                })?;
+                tail.push(name.to_owned());
+                existing = existing
+                    .parent()
+                    .context("project config path has no parent")?;
+            }
+            Err(error) if error.is::<OutsideRoots>() => bail!(
+                "project config path {} resolves outside the analysis root {}",
+                path.display(),
+                root.display()
+            ),
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("failed to resolve project config path {}", path.display())
+                })
+            }
         }
-        let Some(name) = existing.file_name() else {
-            bail!(
-                "project config path {} has no existing ancestor",
-                path.display()
-            );
-        };
-        tail.push(name.to_owned());
-        existing = existing
-            .parent()
-            .context("project config path has no parent")?;
-    }
-    let mut canonical = existing
-        .canonicalize()
-        .with_context(|| format!("failed to resolve project config path {}", path.display()))?;
-    if !canonical.starts_with(root) {
-        bail!(
-            "project config path {} resolves outside the analysis root {}",
-            path.display(),
-            root.display()
-        );
-    }
+    };
     for component in tail.into_iter().rev() {
         canonical.push(component);
     }

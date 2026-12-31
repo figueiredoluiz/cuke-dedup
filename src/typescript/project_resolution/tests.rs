@@ -613,9 +613,42 @@ fn canonical_paths_and_mapping_limits_fail_closed() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let mut probes = WorkBudget::new(MAX_DEPENDENCY_CANDIDATE_PROBES);
-    let nested =
-        canonicalize_existing_ancestor(&root.join("missing/deeper"), &root, &mut probes).unwrap();
-    assert_eq!(nested, root.join("missing/deeper"));
+    let plain = crate::config::normalize_platform_path(root.clone());
+    let inputs = InputRoots::new(&plain, &[]);
+    let missing = root.join("missing/deeper");
+    let resolve = |limit| {
+        canonicalize_existing_ancestor(&missing, &root, inputs, &mut WorkBudget::new(limit))
+    };
+    assert_eq!(resolve(3).unwrap(), missing);
+    let error = resolve(2).unwrap_err();
+    assert!(
+        error.to_string().contains("2-candidate probe limit"),
+        "{error:#}"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = root.join("private");
+        let base = parent.join("base");
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = fs::metadata(&base)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+        let result = canonicalize_existing_ancestor(&base, &root, inputs, &mut probes);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+        if denied {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("failed to resolve project config path"),
+                "{error:#}"
+            );
+        } else {
+            assert_eq!(result.unwrap(), base);
+        }
+    }
 
     // A refused charge takes nothing, so the exact remainder still fits.
     let mut resolver = ProjectResolution::for_root(&root);
@@ -630,7 +663,8 @@ fn canonical_paths_and_mapping_limits_fail_closed() {
     assert!(resolver.charge_mappings(1).is_err());
 
     let outside = tempfile::tempdir().unwrap();
-    let refusal = canonicalize_existing_ancestor(outside.path(), &root, &mut probes).unwrap_err();
+    let refusal =
+        canonicalize_existing_ancestor(outside.path(), &root, inputs, &mut probes).unwrap_err();
     assert_eq!(
         refusal.to_string(),
         format!(

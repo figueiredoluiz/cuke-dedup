@@ -387,11 +387,21 @@ impl<'a> InputRoots<'a> {
         }
     }
 
-    /// Verifies a feature directory without applying Ruby's unreadable-candidate fallback.
-    pub(crate) fn feature_directory(self, path: &Path) -> Result<Option<PathBuf>> {
+    /// Verifies a directory without treating an access failure as a missing candidate.
+    pub(crate) fn checked_directory(self, path: &Path) -> Result<Option<PathBuf>> {
         let entry = checked_candidate(self.walk(path, Access::Directory { list: false }))?;
         entry
             .map(|entry| self.directory_spelling(entry))
+            .transpose()
+    }
+
+    /// Keeps the resolver's original root prefix when a directory has another native spelling.
+    pub(crate) fn module_directory_suffix(self, path: &Path) -> Result<Option<PathBuf>> {
+        self.checked_directory(path)?
+            .map(|directory| {
+                self.relative(&directory, Access::Directory { list: false })
+                    .map(|(_, suffix, _)| suffix)
+            })
             .transpose()
     }
 
