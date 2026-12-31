@@ -9458,6 +9458,18 @@
     "src/typescript/handler/tests.rs": {
       "tests": [
         {
+          "name": "assertion_components_preserve_ownership_and_decoded_delimiters",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Borrowed lexical identifier spelling versus owned decoded computed keys in assertion-event components. Semantic residue: none; Ruby does not use this encoder or its Cow provenance.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "owned_assertion_component_encoding_is_injective",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Injectivity of the TypeScript decoded-property component encoder over delimiters and Unicode. Semantic residue: none; Ruby does not use this event-component encoding.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "identifier_numbering_preserves_first_seen_bindings",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: TypeScript handler binding collection and its exact first-seen vN numbering for declarations, typed parameters and nested locals. Semantic residue: none; Ruby does not use this collector or its canonical-name map.",

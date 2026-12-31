@@ -1,5 +1,61 @@
 use super::*;
 
+/// Keeps lexical identifier spelling borrowed and escapes only owned decoded property names.
+#[test]
+fn assertion_components_preserve_ownership_and_decoded_delimiters() {
+    for (input, expected, owned) in [
+        (Cow::Borrowed(""), "", false),
+        (Cow::Borrowed("toBe"), "toBe", false),
+        (Cow::Borrowed("界"), "界", false),
+        (Cow::Borrowed(r"to\u0042e"), r"to\u0042e", false),
+        (Cow::Owned(String::new()), "", true),
+        (Cow::Owned("toBe".into()), "toBe", true),
+        (Cow::Owned("界".into()), "界", true),
+        (Cow::Owned(".".into()), r"\.", true),
+        (Cow::Owned("#".into()), r"\#", true),
+        (Cow::Owned(":".into()), r"\:", true),
+        (Cow::Owned("\\".into()), "\\\\", true),
+        (Cow::Owned("not.toBe".into()), r"not\.toBe", true),
+        (Cow::Owned(r"to\u0042e".into()), r"to\\u0042e", true),
+        (Cow::Owned(r"\.#:".into()), r"\\\.\#\:", true),
+        (Cow::Owned("界.界".into()), r"界\.界", true),
+    ] {
+        let label = format!("{input:?}");
+        let encoded = encode_event_component(input);
+        assert_eq!(encoded, expected, "{label}");
+        assert_eq!(matches!(encoded, Cow::Owned(_)), owned, "{label}");
+    }
+}
+
+/// Distinct decoded names stay distinct across every short delimiter sequence and Unicode.
+#[test]
+fn owned_assertion_component_encoding_is_injective() {
+    let mut names = vec![String::new()];
+    let mut frontier = vec![String::new()];
+    for _ in 0..3 {
+        frontier = frontier
+            .iter()
+            .flat_map(|prefix| {
+                ['a', '界', '\\', '.', '#', ':']
+                    .into_iter()
+                    .map(move |character| format!("{prefix}{character}"))
+            })
+            .collect();
+        names.extend(frontier.iter().cloned());
+    }
+    assert_eq!(names.len(), 259);
+    let mut decoded_by_encoding = BTreeMap::new();
+    for name in names {
+        let encoded = encode_event_component(Cow::Owned(name.clone())).into_owned();
+        assert_eq!(
+            decoded_by_encoding.insert(encoded.clone(), name.clone()),
+            None,
+            "distinct decoded names collided at {encoded:?}: {name:?}"
+        );
+    }
+    assert_eq!(decoded_by_encoding.len(), 259);
+}
+
 /// Pins first-seen numbering across repeated spellings, Unicode, parameters and nested locals.
 #[test]
 fn identifier_numbering_preserves_first_seen_bindings() {
