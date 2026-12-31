@@ -268,6 +268,8 @@ The synthetic corpora select for the shapes their authors thought of, so recall 
 
 ## Language adapters and parity
 
+See [Adding a source language](adding-a-language.md) for the fixture, outcome matrix and evidence checklist.
+
 - `SourceAdapter` owns default source selection, input filtering and indirect-usage policy.
   Adapters return parameter-type declarations in `Extraction.parameter_types`; the core merges
   them with configured patterns (`analysis::merge_parameter_types`), whatever the language of the
