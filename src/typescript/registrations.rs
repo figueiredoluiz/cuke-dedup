@@ -1477,7 +1477,8 @@ fn collect_variable_registration<'tree>(
                 for binding in bindings {
                     let key = discovered.scoped.key(name, &binding);
                     if let Some(writes) = discovered.scoped.writes.get_mut(&key) {
-                        writes.assignments.insert(declaration.end_byte(), false);
+                        // A loop can reach an earlier use again after this initializer.
+                        writes.record_value(declaration, false);
                     }
                 }
             }

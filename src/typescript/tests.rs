@@ -909,6 +909,17 @@ fn partial_package_alias_warnings_follow_straight_line_replacements() {
         }
 
         let first = binding.replacen("let", "var", 1);
+        let looping = format!("{first} step = () => {{}}; while (again) {{");
+        check(&looping, "", "}", None);
+        check(&looping, "", &format!("{first} }}"), Some(5));
+        let capture = looping.replace("step", "origin");
+        check(&capture, "const step = origin;", "}", None);
+        check(
+            &capture,
+            "const step = origin;",
+            &format!("{} }}", first.replace("step", "origin")),
+            Some(5),
+        );
         let original = first.replace("step", "origin");
         for copy in [
             "const step = origin;",
