@@ -1,5 +1,6 @@
 use super::assertions::{
-    collect_binding_names, is_module_declaration, BindingScopes, FileScopes, RequireBindings,
+    collect_binding_names, is_module_declaration, nearest_function_scope, BindingScopes,
+    FileScopes, RequireBindings,
 };
 use super::ast::{
     call_string_argument, export_has_runtime_bindings, import_has_runtime_bindings,
@@ -827,25 +828,33 @@ pub(super) fn detect_registrations(
                     .insert(key.clone(), module)
                     .is_none();
             }
-            let target_key = discovered.scoped.key(*target, target_name);
-            if !discovered.wrapper_writes.contains(&key)
-                && !discovered.wrapper_writes.contains(&target_key)
+            // A declaration snapshots the source. Assignment expressions do not
+            // establish new partial aliases.
+            let Some(declaration) = target
+                .parent()
+                .filter(|node| node.kind() == "variable_declarator")
+            else {
+                continue;
+            };
+            let Some(alias) = discovered
+                .scoped
+                .partial_alias(*target, target_name, declaration)
+            else {
+                continue;
+            };
+            // CommonJS diagnostics check writes at each use. Keep the existing
+            // whole-binding restriction for copies of ESM imports.
+            if alias.request.1 == ModuleMode::Require
+                || (!discovered.wrapper_writes.contains(&key)
+                    && !discovered
+                        .wrapper_writes
+                        .contains(&discovered.scoped.key(*target, target_name)))
             {
-                if let Some(alias) = target
-                    .parent()
-                    .and_then(|declaration| {
-                        discovered
-                            .scoped
-                            .partial_alias(*target, target_name, declaration)
-                    })
-                    .cloned()
-                {
-                    changed |= discovered
-                        .scoped
-                        .partial_aliases
-                        .insert(key, alias)
-                        .is_none();
-                }
+                changed |= discovered
+                    .scoped
+                    .partial_aliases
+                    .insert(key, alias.clone())
+                    .is_none();
             }
         }
     }
@@ -1755,13 +1764,21 @@ impl BindingWrites {
 
     /// The preceding assignment must overwrite this alias on the path to this use.
     fn replaced_before(&self, usage: Node<'_>) -> bool {
-        !self.uncertain
-            && self.block == statement_list(usage)
-            && self
+        if self.uncertain
+            || !self
                 .assignments
                 .range(..=usage.start_byte())
                 .next_back()
                 .is_some_and(|(_, &helper)| helper)
+        {
+            return false;
+        }
+        // A reached inner block follows the earlier write in its enclosing
+        // statement list. Function bodies and instance fields can run later.
+        let boundary = nearest_function_scope(usage.parent());
+        std::iter::successors(usage.parent(), |node| node.parent())
+            .take_while(|node| Some(*node) != boundary && node.kind() != "class_body")
+            .any(|node| Some(node.id()) == self.block)
     }
 }
 

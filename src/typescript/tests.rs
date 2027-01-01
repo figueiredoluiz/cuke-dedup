@@ -830,7 +830,7 @@ fn unresolved_require_bindings_report_the_package_at_the_call() {
     }
 }
 
-/// A helper replacement changes only later calls to that same package alias.
+/// A CommonJS replacement changes only later uses. ESM copies retain their write restrictions.
 #[test]
 fn partial_package_alias_warnings_follow_straight_line_replacements() {
     let directory = tempfile::tempdir().unwrap();
@@ -910,19 +910,46 @@ fn partial_package_alias_warnings_follow_straight_line_replacements() {
 
         let first = binding.replacen("let", "var", 1);
         let original = first.replace("step", "origin");
-        let noop = "var origin = () => {};";
         for copy in [
             "const step = origin;",
             "let step = origin;",
             "var step = origin;",
             "const saved = origin; const step = saved;",
         ] {
-            check(&original, &format!("{noop} {copy}"), "", None);
-            check(&original, &format!("{copy} {noop}"), "", Some(5));
-            check(&original, &format!("{noop} {copy} {original}"), "", None);
-            check(&original, &format!("{noop} {original} {copy}"), "", Some(5));
-            check(&original, &format!("if (flag) {noop} {copy}"), "", Some(5));
+            for noop in ["var origin = () => {};", "origin = () => {};"] {
+                check(&original, &format!("{noop} {copy}"), "", None);
+                check(&original, &format!("{copy} {noop}"), "", Some(5));
+                check(&original, &format!("{noop} {copy} {original}"), "", None);
+                check(&original, &format!("{noop} {original} {copy}"), "", Some(5));
+                check(&original, &format!("if (flag) {noop} {copy}"), "", Some(5));
+            }
         }
+        let source = binding.replace("step", "origin");
+        let copy = "let step = origin;";
+        let reset = "step = () => {};";
+        for (before, warn) in [
+            ("origin = () => {}; {", false),
+            ("origin = () => {}; if (ready) {", false),
+            ("if (ready) origin = () => {}; {", true),
+            ("origin = () => {}; function later() {", true),
+            ("origin = () => {}; const later = () => {", true),
+        ] {
+            check(&source, &format!("{before} {copy}"), "}", warn.then_some(5));
+        }
+        check(&source, copy, reset, Some(5));
+        check(&source, &format!("{copy} {reset}"), "", None);
+        check(
+            &source,
+            &format!("{copy} origin = () => {{}};"),
+            "",
+            Some(5),
+        );
+        check(
+            &source,
+            &format!("origin = (t, h) => api.register(t, h); {copy}"),
+            "",
+            Some(5),
+        );
         let replaced = format!("{first} step = () => {{}};");
         for helper in [
             "var step = () => {};",
@@ -975,6 +1002,29 @@ fn partial_package_alias_warnings_follow_straight_line_replacements() {
             check(&first, &format!("{helper} {restore}"), "", Some(5));
             check(&first, helper, &format!("\n{restore}\n  {call}"), Some(7));
         }
+    }
+
+    fs::write(
+        root.join("barrel.ts"),
+        "export * from './absent'; export { defineFeature } from 'jest-cucumber';",
+    )
+    .unwrap();
+    for (copy, warn) in [
+        ("const step = origin;", true),
+        ("let step = origin; step = () => {};", false),
+        (
+            "let saved = origin; const step = saved; saved = () => {};",
+            false,
+        ),
+    ] {
+        let source = format!("import {{ register as origin }} from './barrel'; {copy} {call}");
+        let result = extract_written(root, "case.ts", &source, &mut session);
+        assert!(result.definitions.is_empty(), "{source}");
+        let warnings = result
+            .diagnostics
+            .iter()
+            .filter(|d| crate::source_adapter::is_completeness_diagnostic(d));
+        assert_eq!(warnings.count(), usize::from(warn), "{source}");
     }
 }
 
