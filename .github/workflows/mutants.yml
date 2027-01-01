@@ -29,7 +29,7 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
@@ -75,7 +75,7 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
