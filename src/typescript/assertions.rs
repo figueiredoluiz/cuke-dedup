@@ -470,6 +470,7 @@ fn resolved_facade_modules(
     while let Some(node) = stack.pop() {
         if node.kind() == "import_statement"
             && import_has_runtime_bindings(node)
+            && !super::ast::import_requires_loader(node)
             && import_has_resolved_registration(node, source, registrations)
         {
             if let Some(module) = import_module(node, source)

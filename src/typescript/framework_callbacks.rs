@@ -17,12 +17,14 @@ use super::frameworks::{
     RegistrationExports,
 };
 use super::module_resolver::{require_specifier, RegistrationResolver, ResolutionResourceLimit};
+use super::project_resolution::ModuleMode;
 
 mod effects;
 use super::node_text;
 use super::registrations::{
     for_each_import_binding, registration_arguments, registration_callee,
-    unwrap_registration_callee, ImportBinding, RegistrationCallee, UnresolvedModuleReason,
+    unwrap_registration_callee, ImportBinding, ModuleRequest, RegistrationCallee,
+    UnresolvedModuleReason,
 };
 use crate::model::Framework;
 use anyhow::Result;
@@ -35,7 +37,7 @@ type Registration = (String, String, Framework);
 
 #[derive(Default)]
 pub(super) struct FrameworkCalls {
-    pub(super) omitted_requires: BTreeMap<String, UnresolvedModuleReason>,
+    pub(super) omissions: BTreeMap<ModuleRequest, UnresolvedModuleReason>,
     pub(super) attributed_inline: BTreeMap<usize, String>,
     pub(super) redundant_inline: BTreeSet<usize>,
     registrations: BTreeMap<usize, Registration>,
@@ -45,7 +47,7 @@ pub(super) struct FrameworkCalls {
 }
 
 impl FrameworkCalls {
-    /// Inline requires have no import binding to carry a partial module's warning.
+    /// Preserve failures from bare imports and inline requires without repeating binding diagnostics.
     fn record_omission(
         &mut self,
         registrations: &super::registrations::RegistrationNames,
@@ -53,12 +55,13 @@ impl FrameworkCalls {
         module: &str,
         reason: Option<String>,
     ) {
-        if super::registrations::unresolved_module_reason(registrations, module).is_some() {
-            return;
-        }
         if let Some(reason) = reason {
-            self.omitted_requires
-                .entry(module.to_owned())
+            let request = (module.to_owned(), ModuleMode::for_reference(node));
+            if registrations.unresolved_reasons.contains_key(&request) {
+                return;
+            }
+            self.omissions
+                .entry(request)
                 .or_insert(UnresolvedModuleReason {
                     reason,
                     row: node.start_position().row,
@@ -628,7 +631,7 @@ fn inline_callback_alias(
         registration_exports_for_module(module)
     } else {
         resolver
-            .registration_exports(file, module)?
+            .registration_exports_for(file, module, ModuleMode::Require)?
             .resolution
             .map(|value| value.exports)
             .unwrap_or_default()
@@ -673,7 +676,8 @@ pub(super) fn discover<'tree>(
         if let Some(module) =
             bare_runtime_import_module(node, source).filter(|module| !is_supported_module(module))
         {
-            let outcome = resolver.registration_exports(file, module)?;
+            let outcome =
+                resolver.registration_exports_for(file, module, ModuleMode::for_reference(node))?;
             result.record_omission(registrations, node, module, outcome.reason);
         }
         match node.kind() {
@@ -718,7 +722,7 @@ pub(super) fn discover<'tree>(
         for (_, receiver, function, loader, module, name, _) in
             direct_inline.iter().filter(|entry| entry.6)
         {
-            let outcome = resolver.registration_exports(file, module)?;
+            let outcome = resolver.registration_exports_for(file, module, ModuleMode::Require)?;
             inline_callbacks |= outcome
                 .resolution
                 .as_ref()
@@ -753,7 +757,7 @@ pub(super) fn discover<'tree>(
                 }
                 continue;
             }
-            let outcome = resolver.registration_exports(file, module)?;
+            let outcome = resolver.registration_exports_for(file, module, ModuleMode::Require)?;
             let proved = outcome.reason.is_some() && outcome.omitted_named.contains(&name);
             if let Some(limit) = outcome.resource_limit {
                 result.record_omission(registrations, receiver, module, outcome.reason);
@@ -822,7 +826,11 @@ pub(super) fn discover<'tree>(
                         },
                     )
                 } else {
-                    let outcome = resolver.registration_exports(file, module)?;
+                    let outcome = resolver.registration_exports_for(
+                        file,
+                        module,
+                        ModuleMode::for_reference(node),
+                    )?;
                     bindings.apply_module_effects(node, &outcome.effects);
                     let object = effects::ModuleObject::resolved(&outcome);
                     (
@@ -892,7 +900,8 @@ pub(super) fn discover<'tree>(
                         bindings.record_module_load(node, effects::ModuleObject::package(module));
                         registration_exports_for_module(module)
                     } else {
-                        let outcome = resolver.registration_exports(file, module)?;
+                        let outcome =
+                            resolver.registration_exports_for(file, module, ModuleMode::Require)?;
                         bindings.apply_module_effects(node, &outcome.effects);
                         bindings
                             .record_module_load(node, effects::ModuleObject::resolved(&outcome));
@@ -1166,12 +1175,13 @@ pub(super) fn discover<'tree>(
     }
     // A proved partial module already reports the loader failure. Keep only calls with a
     // stable direct receiver, so unrelated uncertainty and rebound loaders stay visible.
-    let omitted_requires = &result.omitted_requires;
+    let omissions = &result.omissions;
     let candidates = direct_inline
         .into_iter()
         .filter(|(_, receiver, _, _, module, _, _)| {
-            (omitted_requires.contains_key(*module)
-                || super::registrations::unresolved_module_reason(registrations, module).is_some())
+            let request = ((*module).to_owned(), ModuleMode::Require);
+            (omissions.contains_key(&request)
+                || registrations.unresolved_reasons.contains_key(&request))
                 && bindings.loader_available(*receiver, false)
         });
     for (call, _, function, loader, module, name, registration_like) in candidates {

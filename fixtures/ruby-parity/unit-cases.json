@@ -5675,6 +5675,18 @@
           "behaviorClass": "language-specific-api"
         },
         {
+          "name": "package_registration_conditions_follow_loader_syntax",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ECMAScript imports and CommonJS require select distinct package conditions. Semantic residue: none. Ruby has no conditional package exports.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "package_condition_diagnostics_keep_loader_provenance",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ECMAScript imports and CommonJS require select distinct package conditions. Semantic residue: none. Ruby has no conditional package exports.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "mixed_framework_detection_is_scoped_to_each_source_file",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: JS framework configuration and registration conventions (Playwright-BDD, Cypress, Jest, Vitest) (`mixed framework detection is scoped to each source file`). Semantic residue: Cucumber-Ruby configuration is pinned by `cucumber_yaml_paths_are_detected` and `ruby_cucumber_normalization_preserves_matcher_and_handler_boundaries`.",
@@ -10326,6 +10338,12 @@
     },
     "tests/common/feature_links/registration/missing_target.rs": {
       "tests": [
+        {
+          "name": "missing_star_preserves_the_module_failure",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: A missing ESM star target and an independent CommonJS export limitation each retain their diagnostic. Semantic residue: none. Ruby has no ESM or CommonJS export graph.",
+          "behaviorClass": "language-specific-api"
+        },
         {
           "name": "missing_star_diagnostic_tracks_each_distinct_target",
           "requiredStatus": "language-inapplicable",

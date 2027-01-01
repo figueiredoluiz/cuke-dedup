@@ -6,6 +6,40 @@ use crate::typescript::frameworks::{
 };
 use std::fs;
 
+impl RegistrationResolver {
+    /// Resolves an ESM request for the existing graph fixtures.
+    fn registration_exports(
+        &mut self,
+        importer: &Path,
+        specifier: &str,
+    ) -> Result<RegistrationOutcome> {
+        self.registration_exports_for(importer, specifier, ModuleMode::Import)
+    }
+}
+
+/// Evaluates an ESM edge at the depth specified by the fixture.
+fn resolve_exports(
+    importer: &Path,
+    specifier: &str,
+    boundary: &Path,
+    project: &mut ProjectResolution,
+    state: &mut ResolutionState,
+    depth: usize,
+) -> Result<(
+    Option<crate::source_adapter::SourceLanguage>,
+    ResolvedExports,
+)> {
+    resolve_edge(
+        importer,
+        specifier,
+        ModuleMode::Import,
+        boundary,
+        project,
+        state,
+        depth,
+    )
+}
+
 /// Verify relative resolution infers extensions and indexes while rejecting paths outside the analysis boundary.
 #[test]
 fn project_resolution_supports_relative_modules_and_rejects_escapes() {

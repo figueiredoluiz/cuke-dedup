@@ -1,6 +1,25 @@
 use super::*;
 use std::fs;
 
+impl ProjectResolution {
+    /// Existing path fixtures model static imports.
+    pub(in crate::typescript) fn resolve(
+        &mut self,
+        importer: &Path,
+        specifier: &str,
+        root: &Path,
+    ) -> Result<Option<PathBuf>> {
+        self.resolve_for(importer, specifier, root, ModuleMode::Import)
+    }
+}
+
+/// Checks import mappings without a filesystem lookup.
+fn package_map_targets(map: &Value, key: &str, kind: &str) -> Result<Option<String>> {
+    resolve_package_map(map, key, kind, ModuleMode::Import, |value| {
+        Ok(Some(value.to_owned()))
+    })
+}
+
 /// Return the error from loading a temporary TypeScript project configuration.
 fn config_error(source: &str) -> String {
     let directory = tempfile::tempdir().unwrap();
@@ -375,7 +394,7 @@ fn pure_resolution_helpers_cover_valid_and_rejected_shapes() {
 fn package_map_targets_cover_conditions_arrays_wildcards_and_errors() {
     assert_eq!(
         package_map_targets(&serde_json::json!("./index.ts"), ".", "package exports").unwrap(),
-        Some(vec!["./index.ts".to_owned()])
+        Some("./index.ts".to_owned())
     );
     assert_eq!(
         package_map_targets(&serde_json::json!("./index.ts"), "./sub", "package exports").unwrap(),
@@ -390,7 +409,7 @@ fn package_map_targets_cover_conditions_arrays_wildcards_and_errors() {
             "package exports"
         )
         .unwrap(),
-        Some(vec!["./src/world.ts".to_owned()])
+        Some("./src/world.ts".to_owned())
     );
     assert_eq!(
         package_map_targets(
@@ -399,7 +418,7 @@ fn package_map_targets_cover_conditions_arrays_wildcards_and_errors() {
             "package exports"
         )
         .unwrap(),
-        Some(Vec::new())
+        None
     );
     assert!(package_map_targets(
         &serde_json::json!({".": "./index.ts", "default": "./fallback.ts"}),
@@ -415,8 +434,18 @@ fn package_map_targets_cover_conditions_arrays_wildcards_and_errors() {
         "package exports"
     )
     .is_err());
-    assert!(target_candidates(&serde_json::json!("./*.ts"), None, "package exports").is_err());
-    assert!(target_candidates(&serde_json::json!(42), None, "package exports").is_err());
+    assert!(package_map_targets(&serde_json::json!("./*.ts"), ".", "package exports").is_err());
+    assert!(package_map_targets(&serde_json::json!(42), ".", "package exports").is_err());
+    for targets in [
+        serde_json::json!([42, "./valid.ts"]),
+        serde_json::json!([null, 42]),
+    ] {
+        let error = package_map_targets(&targets, ".", "package exports").unwrap_err();
+        assert!(
+            error.to_string().contains("target must be a string"),
+            "{error}"
+        );
+    }
     for target in [
         "../outside.ts",
         "./../outside.ts",
@@ -1171,7 +1200,7 @@ fn package_maps_require_key_prefixes_and_prefer_the_most_specific_wildcard() {
             "package exports",
         )
         .unwrap(),
-        Some(vec!["./specific/world.ts".to_owned()])
+        Some("./specific/world.ts".to_owned())
     );
 }
 
@@ -1195,7 +1224,7 @@ fn package_export_targets_outside_the_analysis_root_are_refused() {
     };
 
     let error = ProjectResolution::for_root(&root)
-        .resolve_package_entry(&package, "", &root)
+        .resolve_package_entry(&package, "", &root, ModuleMode::Import)
         .unwrap_err();
     assert!(
         error
@@ -1908,6 +1937,8 @@ fn source_enumeration_project_charges_misses_and_preserves_the_memo() {
     );
     assert!(!resolver
         .resolved
+        .get(&ModuleMode::Import)
+        .unwrap()
         .get(&root)
         .unwrap()
         .contains_key("./other"));

@@ -102,6 +102,36 @@ pub(super) fn is_io_failure(error: &anyhow::Error) -> bool {
         .any(|cause| cause.downcast_ref::<std::io::Error>().is_some())
 }
 
+/// Each reference selects its package conditions independently of the containing file.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum ModuleMode {
+    #[default]
+    Import,
+    Require,
+}
+
+impl ModuleMode {
+    /// Classifies an already validated static import or require call.
+    pub(super) fn for_reference(node: tree_sitter::Node<'_>) -> Self {
+        if node.kind() != "import_statement" || super::ast::import_requires_loader(node) {
+            Self::Require
+        } else {
+            Self::Import
+        }
+    }
+
+    /// Tests an active package condition without changing manifest order.
+    fn matches(self, condition: &str) -> bool {
+        matches!(condition, "node" | "default")
+            || matches!(
+                (self, condition),
+                (Self::Import, "import") | (Self::Require, "require")
+            )
+    }
+}
+
+type ResolutionMemo = BTreeMap<PathBuf, BTreeMap<String, Option<PathBuf>>>;
+
 pub(super) struct ProjectResolution {
     root: Option<PathBuf>,
     root_alias: Option<PathBuf>,
@@ -113,10 +143,10 @@ pub(super) struct ProjectResolution {
     config_active: BTreeSet<PathBuf>,
     packages: BTreeMap<PathBuf, Result<PackageInfo, KeptFailure>>,
     workspace_packages: Option<Result<BTreeMap<String, PackageInfo>, KeptFailure>>,
-    /// Resolutions by importing directory and specifier. Most imports repeat one, and each fresh
+    /// Resolutions by loader, importing directory and specifier. Most imports repeat one, and each fresh
     /// resolution costs several `realpath` calls. An error is not memoized; a miss is, as
     /// `config_for_directory` already caches one.
-    resolved: BTreeMap<PathBuf, BTreeMap<String, Option<PathBuf>>>,
+    resolved: BTreeMap<ModuleMode, ResolutionMemo>,
     resolved_bytes: WorkBudget,
     metadata_files: WorkBudget,
     metadata_bytes: WorkBudget,
@@ -178,31 +208,35 @@ impl ProjectResolution {
     }
 
     /// Resolves relative paths, package imports, TypeScript path aliases, and workspace packages within the analysis boundary.
-    pub(super) fn resolve(
+    pub(super) fn resolve_for(
         &mut self,
         importer: &Path,
         specifier: &str,
         fallback_boundary: &Path,
+        mode: ModuleMode,
     ) -> Result<Option<PathBuf>> {
         // Without a root the boundary comes from the original importer, so the directory and
         // specifier do not determine the answer.
         let Some(directory) = self.root.as_ref().and(importer.parent()) else {
-            return self.resolve_uncached(importer, specifier, fallback_boundary);
+            return self.resolve_uncached(importer, specifier, fallback_boundary, mode);
         };
         if let Some(cached) = self
             .resolved
-            .get(directory)
+            .get(&mode)
+            .and_then(|memo| memo.get(directory))
             .and_then(|by_specifier| by_specifier.get(specifier))
         {
             return Ok(cached.clone());
         }
-        let resolved = self.resolve_uncached(importer, specifier, fallback_boundary)?;
+        let resolved = self.resolve_uncached(importer, specifier, fallback_boundary, mode)?;
         // Cache hits spend no probe allowance. Once the memo is full, new entries resolve again.
         let entry_bytes = directory.as_os_str().len()
             + specifier.len()
             + resolved.as_ref().map_or(0, |path| path.as_os_str().len());
         if self.resolved_bytes.admit(entry_bytes) {
             self.resolved
+                .entry(mode)
+                .or_default()
                 .entry(directory.to_owned())
                 .or_default()
                 .insert(specifier.to_owned(), resolved.clone());
@@ -216,6 +250,7 @@ impl ProjectResolution {
         importer: &Path,
         specifier: &str,
         fallback_boundary: &Path,
+        mode: ModuleMode,
     ) -> Result<Option<PathBuf>> {
         let boundary = self.root.as_deref().unwrap_or(fallback_boundary).to_owned();
         if is_relative_module(specifier) {
@@ -233,12 +268,12 @@ impl ProjectResolution {
             return Ok(None);
         };
         if specifier.starts_with('#') {
-            return self.resolve_package_import(importer, specifier, &root, 0);
+            return self.resolve_package_import(importer, specifier, &root, 0, mode);
         }
         if let Some(path) = self.resolve_tsconfig_path(importer, specifier, &root)? {
             return Ok(Some(path));
         }
-        self.resolve_workspace_specifier(importer, specifier, &root, 0)
+        self.resolve_workspace_specifier(importer, specifier, &root, 0, mode)
     }
 
     /// Tries targets from the most specific matching path alias in the nearest effective project configuration.
@@ -557,6 +592,7 @@ impl ProjectResolution {
         specifier: &str,
         root: &Path,
         depth: usize,
+        mode: ModuleMode,
     ) -> Result<Option<PathBuf>> {
         if depth >= MAX_PROJECT_CONFIG_EXTENDS_DEPTH {
             bail!(
@@ -570,32 +606,18 @@ impl ProjectResolution {
         let Some(imports) = package.imports.as_ref() else {
             return Ok(None);
         };
-        let Some(targets) = package_map_targets(imports, specifier, "package imports")? else {
-            return Ok(None);
-        };
-        for target in targets {
+        resolve_package_map(imports, specifier, "package imports", mode, |target| {
             if target.starts_with("./") {
-                reject_invalid_package_target(&target, "package import target")?;
-                if let Some(path) = self.resolve_path(&package.root.join(&target), &package.root)? {
-                    return Ok(Some(path));
-                }
+                reject_invalid_package_target(target, "package import target")?;
+                self.resolve_path(&package.root.join(target), &package.root)
             } else if target.starts_with('#') {
-                if let Some(path) =
-                    self.resolve_package_import(importer, &target, root, depth + 1)?
-                {
-                    return Ok(Some(path));
-                }
-            } else if is_bare_module(&target) {
-                if let Some(path) =
-                    self.resolve_workspace_specifier(importer, &target, root, depth + 1)?
-                {
-                    return Ok(Some(path));
-                }
+                self.resolve_package_import(importer, target, root, depth + 1, mode)
+            } else if is_bare_module(target) {
+                self.resolve_workspace_specifier(importer, target, root, depth + 1, mode)
             } else {
                 bail!("package import target `{target}` is not a static contained module target");
             }
-        }
-        Ok(None)
+        })
     }
 
     /// Resolves package self-references before declared workspace packages, enforcing the mapping-depth limit.
@@ -605,6 +627,7 @@ impl ProjectResolution {
         specifier: &str,
         root: &Path,
         depth: usize,
+        mode: ModuleMode,
     ) -> Result<Option<PathBuf>> {
         if depth >= MAX_PROJECT_CONFIG_EXTENDS_DEPTH {
             bail!(
@@ -617,12 +640,12 @@ impl ProjectResolution {
         };
         if let Some(scope) = self.nearest_package(importer, root)? {
             if scope.name.as_deref() == Some(name) {
-                return self.resolve_package_entry(&scope, subpath, root);
+                return self.resolve_package_entry(&scope, subpath, root, mode);
             }
         }
         let package = self.workspace_packages(root)?.get(name).cloned();
         match package {
-            Some(package) => self.resolve_package_entry(&package, subpath, root),
+            Some(package) => self.resolve_package_entry(&package, subpath, root, mode),
             None => Ok(None),
         }
     }
@@ -633,6 +656,7 @@ impl ProjectResolution {
         package: &PackageInfo,
         subpath: &str,
         root: &Path,
+        mode: ModuleMode,
     ) -> Result<Option<PathBuf>> {
         let key = if subpath.is_empty() {
             ".".to_owned()
@@ -640,22 +664,17 @@ impl ProjectResolution {
             format!("./{subpath}")
         };
         if let Some(exports) = package.exports.as_ref() {
-            let Some(targets) = package_map_targets(exports, &key, "package exports")? else {
-                return Ok(None);
-            };
-            for target in targets {
-                reject_invalid_package_target(&target, "package export target")?;
-                if let Some(path) = self.resolve_path(&package.root.join(target), &package.root)? {
-                    if !path.starts_with(root) {
-                        bail!(
-                            "package export target resolves outside the analysis root {}",
-                            root.display()
-                        );
-                    }
-                    return Ok(Some(path));
+            return resolve_package_map(exports, &key, "package exports", mode, |target| {
+                reject_invalid_package_target(target, "package export target")?;
+                let path = self.resolve_path(&package.root.join(target), &package.root)?;
+                if path.as_ref().is_some_and(|path| !path.starts_with(root)) {
+                    bail!(
+                        "package export target resolves outside the analysis root {}",
+                        root.display()
+                    );
                 }
-            }
-            return Ok(None);
+                Ok(path)
+            });
         }
         if !subpath.is_empty() {
             return self.resolve_path(&package.root.join(subpath), &package.root);
@@ -1061,15 +1080,31 @@ fn string_or_string_array(value: &Value) -> Result<Vec<String>> {
         .collect()
 }
 
-/// Selects an exact or most-specific package mapping and validates subpath and condition-key structure.
-fn package_map_targets(map: &Value, key: &str, kind: &str) -> Result<Option<Vec<String>>> {
-    if !map.is_object() {
-        return (key == ".")
-            .then(|| target_candidates(map, None, kind))
-            .transpose();
-    }
-    let Some(object) = map.as_object() else {
+/// Resolves the selected package mapping without probing unused array alternatives.
+fn resolve_package_map<T>(
+    map: &Value,
+    key: &str,
+    kind: &str,
+    mode: ModuleMode,
+    mut probe: impl FnMut(&str) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    let Some((value, capture)) = package_mapping(map, key, kind)? else {
         return Ok(None);
+    };
+    match selected_target(value, capture.as_deref(), kind, mode, &mut probe)? {
+        Target::Found(target) => Ok(Some(target)),
+        Target::Unavailable | Target::Unmatched => Ok(None),
+    }
+}
+
+/// Selects an exact or most-specific package mapping and validates its keys.
+fn package_mapping<'a>(
+    map: &'a Value,
+    key: &str,
+    kind: &str,
+) -> Result<Option<(&'a Value, Option<String>)>> {
+    let Some(object) = map.as_object() else {
+        return Ok((key == ".").then_some((map, None)));
     };
     if kind == "package imports" {
         for pattern in object.keys() {
@@ -1086,9 +1121,7 @@ fn package_map_targets(map: &Value, key: &str, kind: &str) -> Result<Option<Vec<
         bail!("{kind} cannot mix subpath mappings with condition keys");
     }
     if subpath_keys == 0 {
-        return (key == ".")
-            .then(|| target_candidates(map, None, kind))
-            .transpose();
+        return Ok((key == ".").then_some((map, None)));
     }
     let required_prefix = if kind == "package imports" { '#' } else { '.' };
     for pattern in object.keys() {
@@ -1101,7 +1134,7 @@ fn package_map_targets(map: &Value, key: &str, kind: &str) -> Result<Option<Vec<
         validate_single_star(pattern, &format!("{kind} key"))?;
     }
     if let Some(target) = object.get(key) {
-        return target_candidates(target, None, kind).map(Some);
+        return Ok(Some((target, None)));
     }
     let matched = object
         .iter()
@@ -1111,28 +1144,50 @@ fn package_map_targets(map: &Value, key: &str, kind: &str) -> Result<Option<Vec<
         .max_by(|(left, _, _), (right, _, _)| {
             mapping_specificity(left).cmp(&mapping_specificity(right))
         });
-    matched
-        .map(|(_, target, capture)| target_candidates(target, capture.as_deref(), kind))
-        .transpose()
+    Ok(matched.map(|(_, target, capture)| (target, capture)))
 }
 
-/// Flattens static target alternatives, choosing the first supported condition in map order and rejecting invalid shapes.
-fn target_candidates(value: &Value, capture: Option<&str>, kind: &str) -> Result<Vec<String>> {
+/// Only an unmatched condition permits the next sibling condition. Arrays can also retry unavailable paths.
+enum Target<T> {
+    Unmatched,
+    Unavailable,
+    Found(T),
+}
+
+/// Probes matching alternatives in manifest order, preserving the difference between a miss and a blocked condition.
+fn selected_target<T>(
+    value: &Value,
+    capture: Option<&str>,
+    kind: &str,
+    mode: ModuleMode,
+    probe: &mut impl FnMut(&str) -> Result<Option<T>>,
+) -> Result<Target<T>> {
     match value {
-        Value::Null => Ok(Vec::new()),
+        Value::Null => Ok(Target::Unavailable),
         Value::String(target) => {
             validate_single_star(target, &format!("{kind} target"))?;
             if capture.is_none() && target.contains('*') {
                 bail!("{kind} target `{target}` uses a wildcard without a wildcard key");
             }
-            Ok(vec![substitute_star(target, capture)])
+            Ok(match probe(&substitute_star(target, capture))? {
+                Some(hit) => Target::Found(hit),
+                None => Target::Unavailable,
+            })
         }
         Value::Array(values) => {
-            let mut targets = Vec::new();
+            let mut matched = values.is_empty();
             for value in values {
-                targets.extend(target_candidates(value, capture, kind)?);
+                match selected_target(value, capture, kind, mode, probe)? {
+                    Target::Found(hit) => return Ok(Target::Found(hit)),
+                    Target::Unavailable => matched = true,
+                    Target::Unmatched => {}
+                }
             }
-            Ok(targets)
+            Ok(if matched {
+                Target::Unavailable
+            } else {
+                Target::Unmatched
+            })
         }
         Value::Object(conditions) => {
             if conditions
@@ -1142,11 +1197,14 @@ fn target_candidates(value: &Value, capture: Option<&str>, kind: &str) -> Result
                 bail!("{kind} cannot mix condition keys with nested subpath mappings");
             }
             for (condition, value) in conditions {
-                if matches!(condition.as_str(), "node" | "import" | "default") {
-                    return target_candidates(value, capture, kind);
+                if mode.matches(condition) {
+                    match selected_target(value, capture, kind, mode, probe)? {
+                        Target::Unmatched => continue,
+                        selected => return Ok(selected),
+                    }
                 }
             }
-            Ok(Vec::new())
+            Ok(Target::Unmatched)
         }
         _ => bail!("{kind} target must be a string, array, condition object, or null"),
     }

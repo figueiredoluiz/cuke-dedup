@@ -11,7 +11,7 @@ use super::frameworks::{
 };
 use super::node_text;
 use super::project_resolution::{
-    ecmascript_language, is_io_failure, KeptFailure, ProjectResolution,
+    ecmascript_language, is_io_failure, KeptFailure, ModuleMode, ProjectResolution,
 };
 use crate::model::Framework;
 use crate::resource_limits::{
@@ -72,6 +72,7 @@ const MAX_REEXPORT_DEPTH: usize = 16;
 
 #[derive(Debug, Clone, Default)]
 struct Reexport {
+    mode: ModuleMode,
     module: String,
     specifiers: Vec<(String, String)>,
     star: bool,
@@ -312,16 +313,20 @@ impl RegistrationResolver {
     }
 
     /// Resolves registration exports, reporting static limitations as reasons and propagating filesystem failures.
-    pub(super) fn registration_exports(
+    pub(super) fn registration_exports_for(
         &mut self,
         importer: &Path,
         specifier: &str,
+        mode: ModuleMode,
     ) -> Result<RegistrationOutcome> {
         let outcome: Result<RegistrationOutcome> = (|| {
             let Some(boundary) = self.project.boundary_for(importer)? else {
                 return Ok(RegistrationOutcome::default());
             };
-            let Some(path) = self.project.resolve(importer, specifier, &boundary)? else {
+            let Some(path) = self
+                .project
+                .resolve_for(importer, specifier, &boundary, mode)?
+            else {
                 return Ok(RegistrationOutcome::default());
             };
             let resolved =
@@ -369,16 +374,17 @@ impl RegistrationResolver {
 }
 
 /// Resolves and caches exports by remaining depth, stopping cycles and the re-export depth limit.
-fn resolve_exports(
+fn resolve_edge(
     importer: &Path,
     specifier: &str,
+    mode: ModuleMode,
     boundary: &Path,
     project: &mut ProjectResolution,
     state: &mut ResolutionState,
     depth: usize,
 ) -> Result<(Option<super::SourceLanguage>, ResolvedExports)> {
     let at_limit = depth >= MAX_REEXPORT_DEPTH;
-    let path = match project.resolve(importer, specifier, boundary) {
+    let path = match project.resolve_for(importer, specifier, boundary, mode) {
         Ok(Some(path)) => path,
         Ok(None) => {
             let mut missing = ResolvedExports::empty();
@@ -556,8 +562,15 @@ fn resolve_active_exports(
                 false,
             )
         } else {
-            let (child_language, resolved) =
-                resolve_exports(path, &reexport.module, boundary, project, state, depth + 1)?;
+            let (child_language, resolved) = resolve_edge(
+                path,
+                &reexport.module,
+                reexport.mode,
+                boundary,
+                project,
+                state,
+                depth + 1,
+            )?;
             // fail-closed: a star does not transfer absence proof between grammars.
             star_omission_uncertain |= reexport.star && child_language != ecmascript_language(path);
             let direct_placeholder = resolved.omitted_link && resolved.exports.is_none();
@@ -1384,6 +1397,7 @@ fn collect_module_facts(
     let authority_packages = scope
         .module_dependencies()
         .iter()
+        .map(|(module, _)| module)
         .chain(imported_bindings.values().map(|(module, _)| module))
         .filter(|module| is_supported_module(module))
         .cloned()
@@ -1392,12 +1406,16 @@ fn collect_module_facts(
         || !facts.explicit_runtime_names.is_empty();
     let native_namespace = native_namespace && !commonjs.mutable_record();
     let commonjs_runtime_names = commonjs.finish(&mut facts, &scope);
-    facts
-        .reexports
-        .extend(scope.module_dependencies().iter().map(|module| Reexport {
-            module: module.clone(),
-            ..Reexport::default()
-        }));
+    facts.reexports.extend(
+        scope
+            .module_dependencies()
+            .iter()
+            .map(|(module, mode)| Reexport {
+                mode: *mode,
+                module: module.clone(),
+                ..Reexport::default()
+            }),
+    );
     let mut direct_exports = RegistrationExports::new();
     let mut direct_binding_names = BTreeMap::new();
     let ExportFacts {
@@ -1566,6 +1584,7 @@ fn collect_commonjs_named_export<'a>(
         // `exports.step = require('./a').step`
         facts.reexports.push(Reexport {
             module: module.to_owned(),
+            mode: ModuleMode::Require,
             specifiers: vec![(imported.to_owned(), name.to_owned())],
             star: false,
             omission_stable: false,
@@ -1607,6 +1626,7 @@ fn collect_commonjs_object_exports<'a>(
         ExportValue::Module(module) => {
             facts.reexports.push(Reexport {
                 module: module.to_owned(),
+                mode: ModuleMode::Require,
                 specifiers: Vec::new(),
                 star: true,
                 omission_stable: false,
@@ -1672,6 +1692,7 @@ fn collect_commonjs_object_exports<'a>(
                 }) {
                     facts.reexports.push(Reexport {
                         module: module.to_owned(),
+                        mode: ModuleMode::Require,
                         specifiers: Vec::new(),
                         star: true,
                         omission_stable: false,
