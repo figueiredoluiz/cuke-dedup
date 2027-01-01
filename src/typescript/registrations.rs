@@ -163,9 +163,17 @@ impl ScopedRegistrations {
         self.evidence(&self.unresolved_aliases, node, name)
     }
 
-    /// Returns an uncertain export only for the nearest runtime binding.
-    fn partial_alias(&self, node: Node<'_>, name: &str) -> Option<&PartialAlias> {
-        self.evidence(&self.partial_aliases, node, name)
+    /// A copy observes the binding at its initializer, even when called after a later write.
+    fn partial_alias(&self, node: Node<'_>, name: &str, usage: Node<'_>) -> Option<&PartialAlias> {
+        let alias = self.evidence(&self.partial_aliases, node, name)?;
+        if alias.request.1 == ModuleMode::Require
+            && self
+                .evidence(&self.writes, node, name)
+                .is_some_and(|writes| writes.replaced_before(usage))
+        {
+            return None; // pattern-ok: this use observes a proven no-op replacement.
+        }
+        Some(alias)
     }
 
     /// Returns the unresolved module behind the name's nearest lexical binding, when that binding
@@ -414,14 +422,7 @@ pub(super) fn partial_registration<'a>(
     let scoped = &registrations.scoped;
     let (request, reason) = match registration_callee(function, source)? {
         RegistrationCallee::Identifier(name) => {
-            let alias = scoped.partial_alias(function, name)?;
-            if alias.request.1 == ModuleMode::Require
-                && scoped
-                    .evidence(&scoped.writes, function, name)
-                    .is_some_and(|writes| writes.replaced_before(call))
-            {
-                return None; // pattern-ok: this call reaches the replacement, not the package alias.
-            }
+            let alias = scoped.partial_alias(function, name, call)?;
             (&alias.request, alias.reason.as_str())
         }
         RegistrationCallee::Property { object, name } => {
@@ -830,9 +831,13 @@ pub(super) fn detect_registrations(
             if !discovered.wrapper_writes.contains(&key)
                 && !discovered.wrapper_writes.contains(&target_key)
             {
-                if let Some(alias) = discovered
-                    .scoped
-                    .partial_alias(*target, target_name)
+                if let Some(alias) = target
+                    .parent()
+                    .and_then(|declaration| {
+                        discovered
+                            .scoped
+                            .partial_alias(*target, target_name, declaration)
+                    })
                     .cloned()
                 {
                     changed |= discovered
@@ -1748,13 +1753,13 @@ impl BindingWrites {
         self.assignments.insert(write.end_byte(), helper);
     }
 
-    /// The last preceding assignment must overwrite this alias on the path to this call.
-    fn replaced_before(&self, call: Node<'_>) -> bool {
+    /// The preceding assignment must overwrite this alias on the path to this use.
+    fn replaced_before(&self, usage: Node<'_>) -> bool {
         !self.uncertain
-            && self.block == statement_list(call)
+            && self.block == statement_list(usage)
             && self
                 .assignments
-                .range(..=call.start_byte())
+                .range(..=usage.start_byte())
                 .next_back()
                 .is_some_and(|(_, &helper)| helper)
     }
@@ -1798,11 +1803,14 @@ fn is_noop_function(value: Node<'_>) -> bool {
         })
 }
 
-/// A standalone expression or var declarator shares execution order with its statement list.
+/// A standalone expression or declarator shares execution order with its statement list.
 fn statement_list(expression: Node<'_>) -> Option<usize> {
-    let statement = expression
-        .parent()
-        .filter(|node| matches!(node.kind(), "expression_statement" | "variable_declaration"))?;
+    let statement = expression.parent().filter(|node| {
+        matches!(
+            node.kind(),
+            "expression_statement" | "variable_declaration" | "lexical_declaration"
+        )
+    })?;
     statement
         .parent()
         .filter(|node| matches!(node.kind(), "program" | "statement_block"))
