@@ -231,3 +231,39 @@ fn root_index_matches_the_walk_on_every_ruby_fixture() {
         "{checked} handlers, {deferred} deferred"
     );
 }
+
+/// Empty inventories stay empty while declared and unresolved callables retain their nodes.
+#[test]
+fn declaration_inventory_preserves_empty_and_callable_binding_facts() {
+    for (body, expected) in [
+        ("work()", 0),
+        ("register(-> { work() })", 0),
+        ("act = -> { work() }", 1),
+        ("act = -> { work() }; act.call", 1),
+        ("act = ->(value) { work(value) }; act.call(1)", 1),
+        ("act = -> { work() }; run(act)", 0),
+    ] {
+        let source = format!("Given('a task') {{ {body} }}");
+        let tree = parse(&source);
+        let root = tree.root_node();
+        let block = root
+            .named_child(0)
+            .unwrap()
+            .child_by_field_name("block")
+            .unwrap();
+        let scope = RootScope::new(root, &source);
+        let bindings = Bindings::collect(block, &scope, &source);
+        let inventory = declared_callables(block, &bindings);
+        assert_eq!(bindings.elided.len(), expected, "{body}");
+        assert_eq!(inventory.len(), expected, "{body}");
+        for (id, node) in inventory {
+            assert_eq!(id, node.id(), "{body}");
+            assert!(bindings.elided.contains(&id), "{body}");
+            assert_eq!(
+                text(node, &source),
+                body.split(';').next().unwrap().trim_start_matches("act = "),
+                "{body}"
+            );
+        }
+    }
+}
