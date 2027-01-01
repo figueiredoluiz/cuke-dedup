@@ -124,6 +124,38 @@ fn missing_forward_targets_report_only_reached_registration_calls() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A reached missing star must not mask an independent failure at the import.
+#[test]
+fn missing_star_preserves_the_module_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for reached in [false, true] {
+        write_case(root, false, None, reached);
+        write(root, "forward.ts", "export { defineFeature as liveSuite } from 'jest-cucumber';\nexport * from './absent';\nexports.unknown = build();");
+        let stderr = assert_incomplete(root);
+        assert_eq!(stderr.matches("CommonJS form").count(), 1, "{stderr}");
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.contains("steps.ts:2:1") && line.contains("CommonJS form")),
+            "{stderr}"
+        );
+        assert_eq!(
+            stderr.matches("static star target").count(),
+            usize::from(reached),
+            "{stderr}"
+        );
+        assert_eq!(
+            stderr.matches("unresolved step-registration calls").count(),
+            1 + usize::from(reached),
+            "{stderr}"
+        );
+        if reached {
+            assert!(missing_diagnostic_matches(&stderr, false), "{stderr}");
+        }
+    }
+}
+
 /// Multiple missing stars are reported once each and disappear as their files resolve.
 #[test]
 fn missing_star_diagnostic_tracks_each_distinct_target() {

@@ -592,6 +592,299 @@ fn project_resolved_registrations_propagate_framework_metadata() {
     }
 }
 
+/// Each edge selects a package condition by its own syntax, independent of session order.
+#[test]
+fn package_registration_conditions_follow_loader_syntax() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("package.json"),
+        r##"{
+          "name":"fixture-bdd","workspaces":["packages/*"],
+          "exports":{".":{"node":{"import":"./module.mjs"},"require":"./module.cjs"},"./array":[{"import":"./module.mjs","require":"./module.cjs"},42]},
+          "imports":{
+            "#local":{"require":"./module.cjs","import":"./module.mjs"},
+            "#forward":"fixture-bdd",
+            "#esm-only":{"import":"./module.mjs"},
+            "#cjs-only":{"require":"./module.cjs"},
+            "#blocked":{"node":{"require":null},"default":"./module.mjs"},
+            "#alternatives":{"node":[{"import":"./module.mjs"}],"require":"./module.cjs"},
+            "#nested":{"node":[[{"require":"./module.cjs"}]],"default":"./module.mjs"},
+            "#empty":{"node":[],"default":"./module.mjs"},
+            "#null":{"node":[null,{"import":"./module.mjs"}],"default":"./module.cjs"},
+            "#array":{"import":["./module.mjs",42],"require":[["./module.cjs",false],42]},
+            "#retry":["./missing.ts","#local",false],
+            "#priority":{"default":"./module.cjs","import":"./module.mjs"}
+          }
+        }"##,
+    )
+    .unwrap();
+    let package = root.join("packages/world");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        package.join("package.json"),
+        r#"{"name":"@test/world","exports":{"import":"./empty.mjs","require":"./world.cjs"}}"#,
+    )
+    .unwrap();
+    fs::write(package.join("empty.mjs"), "export {};").unwrap();
+    fs::write(
+        package.join("world.cjs"),
+        "const { Then } = require('@cucumber/cucumber'); module.exports = { register: Then };",
+    )
+    .unwrap();
+    for (file, source) in [
+        (
+            "module.mjs",
+            "export { Given as register } from '@cucumber/cucumber';",
+        ),
+        (
+            "module.cjs",
+            "const { When } = require('@cucumber/cucumber'); module.exports = { register: When };",
+        ),
+        (
+            "bridge.mjs",
+            "import { register as bound } from '#local'; export { bound as register };",
+        ),
+        (
+            "bridge.cjs",
+            "exports.register = require('#local').register;",
+        ),
+        ("forward.cjs", "module.exports = require('#local');"),
+        ("spread.cjs", "module.exports = { ...require('#local') };"),
+    ] {
+        fs::write(root.join(file), source).unwrap();
+    }
+    for (module, imported, required) in [
+        ("@test/world", None, Some("Then")),
+        ("#local", Some("Given"), Some("When")),
+        ("fixture-bdd", Some("Given"), Some("When")),
+        ("fixture-bdd/array", Some("Given"), Some("When")),
+        ("#forward", Some("Given"), Some("When")),
+        ("#esm-only", Some("Given"), None),
+        ("#cjs-only", None, Some("When")),
+        ("#blocked", Some("Given"), None),
+        ("#alternatives", Some("Given"), Some("When")),
+        ("#nested", Some("Given"), Some("When")),
+        ("#empty", None, None),
+        ("#null", Some("Given"), None),
+        ("#array", Some("Given"), Some("When")),
+        ("#retry", Some("Given"), Some("When")),
+        ("#priority", Some("When"), Some("When")),
+        ("./bridge.mjs", Some("Given"), Some("Given")),
+        ("./bridge.cjs", Some("When"), Some("When")),
+        ("./forward.cjs", Some("When"), Some("When")),
+        ("./spread.cjs", Some("When"), Some("When")),
+    ] {
+        for order in [[true, false], [false, true]] {
+            let mut session = TypeScriptExtractionSession::for_root(root, &[], &[]);
+            for require in order {
+                let (name, binding, expected) = if require {
+                    (
+                        "steps.cjs",
+                        format!("const {{ register }} = require('{module}');"),
+                        required,
+                    )
+                } else {
+                    (
+                        "steps.mjs",
+                        format!("import {{ register }} from '{module}';"),
+                        imported,
+                    )
+                };
+                let result = extract_written(
+                    root,
+                    name,
+                    &format!("{binding}\nregister('parcel ready', () => shipParcel());"),
+                    &mut session,
+                );
+                let actual: Vec<_> = result
+                    .definitions
+                    .iter()
+                    .map(|d| d.registration.as_str())
+                    .collect();
+                assert_eq!(
+                    actual,
+                    expected.into_iter().collect::<Vec<_>>(),
+                    "{module} {name} {order:?}"
+                );
+            }
+        }
+    }
+    let mut session = TypeScriptExtractionSession::for_root(root, &[], &[]);
+    let result = extract_written(
+        root, "mixed.ts",
+        "import { register } from '#local'; import b = require('#local'); register('one', () => a()); b.register('two', () => z());",
+        &mut session,
+    );
+    let actual: Vec<_> = result
+        .definitions
+        .iter()
+        .map(|d| d.registration.as_str())
+        .collect();
+    assert_eq!(actual, ["Given", "When"]);
+}
+
+/// A missing require target retains the package at reached registration aliases without granting trust.
+#[test]
+fn unresolved_require_bindings_report_the_package_at_the_call() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"steps","exports":{"import":"./api.cjs"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("api.cjs"),
+        "const { Given } = require('@cucumber/cucumber'); module.exports = { Given };",
+    )
+    .unwrap();
+    let mut session = TypeScriptExtractionSession::for_root(root, &[], &[]);
+    for (binding, call, definitions, missing) in [
+        ("const { Given: step } = require('steps');", "step", 0, true),
+        ("import { Given as step } from 'steps';", "step", 1, false),
+        ("const api = require('steps');", "api.Given", 0, true),
+        (
+            "const api = require('steps'); const { Given: step } = api;",
+            "step",
+            0,
+            true,
+        ),
+        (
+            "const api = require('steps'); const step = api.Given;",
+            "step",
+            0,
+            true,
+        ),
+        (
+            "const api = require('steps'); let step; step = api['Given'];",
+            "step",
+            0,
+            true,
+        ),
+        (
+            "const { Given: G } = require('steps'); const step = G;",
+            "step",
+            0,
+            true,
+        ),
+        (
+            "const { other: step } = require('steps');",
+            "step",
+            0,
+            false,
+        ),
+        (
+            "const { Given: step } = require('steps');",
+            "other",
+            0,
+            false,
+        ),
+        (
+            "const api = require('steps'); const step = api.helper.Given;",
+            "step",
+            0,
+            false,
+        ),
+        (
+            "const api = require('steps'); const step = api[dynamic];",
+            "step",
+            0,
+            false,
+        ),
+        (
+            "const { Given: step } = require('steps'); function f(step) { step('x', work); }",
+            "other",
+            0,
+            false,
+        ),
+        ("const api = require('steps');", "api.then", 0, false),
+        ("const { then: step } = require('steps');", "step", 0, false),
+        (
+            "const require = mock; const { Given: step } = require('steps');",
+            "step",
+            0,
+            false,
+        ),
+    ] {
+        let source = format!("\n{binding}\n  {call}('sample', () => run());");
+        let result = extract_written(root, "case.ts", &source, &mut session);
+        assert_eq!(result.definitions.len(), definitions, "{source}");
+        let warnings = result
+            .diagnostics
+            .iter()
+            .filter(|d| crate::source_adapter::is_completeness_diagnostic(d))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            warnings.len(),
+            usize::from(missing),
+            "{source}: {warnings:?}"
+        );
+        for warning in warnings {
+            assert_eq!((warning.location.line, warning.location.column), (3, 3));
+            assert!(
+                warning.message.contains("unresolved module `steps`"),
+                "{source}: {warning:?}"
+            );
+        }
+    }
+}
+
+/// Failures remain attached to the loader that selected the target, including local aliases.
+#[test]
+fn package_condition_diagnostics_keep_loader_provenance() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("package.json"),
+        r##"{"imports":{"#x":{"import":"../bad.mjs","require":"../bad.cjs"},"#same":"../bad.js"}}"##,
+    )
+    .unwrap();
+    let mut session = TypeScriptExtractionSession::for_root(root, &[], &[]);
+    for (source, esm, cjs) in [
+        ("import { Given } from '#x';\nconst x = require('#x');", (3, 3), (4, 13)),
+        ("const x = require('#x');\nimport { Given } from '#x';", (4, 3), (3, 13)),
+        ("import '#x';\nconst x = require('#x');\nimport '#x';", (3, 3), (4, 13)),
+        ("import '#x';\nimport { Given } from '#x';\nconst x = require('#x');", (4, 3), (5, 13)),
+        ("require('#x').Given('x', () => f());\nconst x = require('#x');\nimport { Given } from '#x';", (5, 3), (4, 13)),
+        ("import { Given } from '#x';\nrequire('#x').Given('x', () => f());", (3, 3), (4, 3)),
+        ("import { Given as step } from '#x';\nimport x = require('#x');\nconst other = x.Given;\nother('a', () => f());\nstep('b', () => g());", (7, 3), (4, 3)),
+        ("import { Given as step } from '#x';\nimport x = require('#x');\nconst { Given: other } = x;\nother('a', () => f());\nstep('b', () => g());", (7, 3), (6, 3)),
+    ] {
+        let source = format!("\n\n  {}", source.replace('\n', "\n  "));
+        let result = extract_written(root, "mixed.ts", &source, &mut session);
+        assert!(result.definitions.is_empty(), "{source}");
+        let failures: Vec<_> = result.diagnostics.iter()
+            .filter(|d| crate::source_adapter::is_completeness_diagnostic(d) && d.message.contains("../bad."))
+            .map(|d| ((d.location.line, d.location.column), d.message.as_str()))
+            .collect();
+        assert_eq!(failures.len(), 2, "{source}: {failures:?}");
+        for (position, target) in [(esm, "../bad.mjs"), (cjs, "../bad.cjs")] {
+            assert!(failures.iter().any(|(actual, message)| *actual == position && message.contains(target)), "{source}: {failures:?}");
+        }
+    }
+    let imports = "\n\n  import x = require('#same');\n  import { Given } from '#same';";
+    for (calls, row, message) in [
+        ("", 3, "could not be resolved statically"),
+        (
+            "\n  x.Given('a', () => f());\n  Given('b', () => g());",
+            5,
+            "2 call(s)",
+        ),
+    ] {
+        let result = extract_written(root, "same.ts", &format!("{imports}{calls}"), &mut session);
+        assert!(result.definitions.is_empty());
+        assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+        let warning = &result.diagnostics[0];
+        assert_eq!((warning.location.line, warning.location.column), (row, 3));
+        assert!(
+            warning.message.contains("../bad.js") && warning.message.contains(message),
+            "{}",
+            warning.message
+        );
+    }
+}
+
 /// Verify a shared extraction session keeps framework attribution local to each source file.
 #[test]
 fn mixed_framework_detection_is_scoped_to_each_source_file() {

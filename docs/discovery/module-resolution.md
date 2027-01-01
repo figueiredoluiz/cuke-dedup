@@ -13,6 +13,8 @@ file (`.d.ts`) or of a directory with no ECMAScript index resolves to nothing: t
 or parsed, a barrel that re-exports it keeps its other re-exports, and a registration name imported
 from it is reported as an unresolved import, as for any other unresolved module.
 
+Package `imports` and `exports` conditions follow the syntax of each reference. Static ECMAScript imports and re-exports select `import`. CommonJS `require()` and TypeScript `import x = require(...)` select `require`. Both also match `node` and `default`, in the order declared in the package manifest. A barrel uses its own syntax when it loads the next module.
+
 A resolved barrel re-exports registrations through either module system:
 
 - ESM `export { X } from './a'`, `export * from './a'`, aliased re-exports, and a split

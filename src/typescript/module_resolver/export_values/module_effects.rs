@@ -5,6 +5,7 @@ use super::{commonjs_export_target, node_text, push_named_children_reverse, Requ
 use crate::typescript::ast::{
     import_has_runtime_module_reference, import_requires_loader, import_statement_module,
 };
+use crate::typescript::project_resolution::ModuleMode;
 use crate::typescript::registrations::{for_each_import_binding, ImportBinding};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
@@ -12,7 +13,7 @@ use tree_sitter::Node;
 #[derive(Default)]
 pub(super) struct ModuleEffects {
     pub(super) changed: bool,
-    pub(super) dependencies: BTreeSet<String>,
+    pub(super) dependencies: BTreeSet<(String, ModuleMode)>,
     pub(super) reassigned: BTreeSet<String>,
 }
 
@@ -34,7 +35,9 @@ impl ModuleEffects {
             if let Some(module) = require_specifier(node, source, loader)
                 .or_else(|| runtime_import(node, source, loader))
             {
-                result.dependencies.insert(module.to_owned());
+                result
+                    .dependencies
+                    .insert((module.to_owned(), ModuleMode::for_reference(node)));
             }
             record_reassignment(node, source, &mut result.reassigned);
             nodes.push(node);
@@ -232,7 +235,9 @@ impl super::ExportScope<'_> {
     }
 
     /// Retains known module identities even when their export capabilities must be refused.
-    pub(in crate::typescript::module_resolver) fn module_dependencies(&self) -> &BTreeSet<String> {
+    pub(in crate::typescript::module_resolver) fn module_dependencies(
+        &self,
+    ) -> &BTreeSet<(String, ModuleMode)> {
         &self.module_effects.dependencies
     }
 

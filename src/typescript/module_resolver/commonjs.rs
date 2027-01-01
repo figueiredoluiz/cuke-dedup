@@ -216,15 +216,21 @@ impl OrderedExports {
         if self.may_alias_dependencies || scope.has_module_effects() {
             self.facts
                 .reexports
-                .extend(scope.module_dependencies().iter().map(|module| Reexport {
-                    module: module.clone(),
-                    specifiers: Vec::new(),
-                    star: false,
-                    omission_stable: false,
-                    object_forward: self.may_alias_dependencies,
-                    effectful: scope.has_module_effects(),
-                    ..Reexport::default()
-                }));
+                .extend(
+                    scope
+                        .module_dependencies()
+                        .iter()
+                        .map(|(module, mode)| Reexport {
+                            mode: *mode,
+                            module: module.clone(),
+                            specifiers: Vec::new(),
+                            star: false,
+                            omission_stable: false,
+                            object_forward: self.may_alias_dependencies,
+                            effectful: scope.has_module_effects(),
+                            ..Reexport::default()
+                        }),
+                );
         }
     }
 }
