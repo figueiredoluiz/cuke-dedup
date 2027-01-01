@@ -131,6 +131,10 @@ pub(super) fn declared_callables<'a>(
     block: Node<'a>,
     bindings: &Bindings,
 ) -> BTreeMap<usize, Node<'a>> {
+    if bindings.elided.is_empty() {
+        // pattern-ok: an empty ID set cannot select any descendant nodes.
+        return BTreeMap::new();
+    }
     descendants(block)
         .into_iter()
         .filter(|node| bindings.elided.contains(&node.id()))
