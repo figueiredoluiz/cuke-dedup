@@ -724,6 +724,112 @@ fn package_registration_conditions_follow_loader_syntax() {
     assert_eq!(actual, ["Given", "When"]);
 }
 
+/// A missing require target retains the package at reached registration aliases without granting trust.
+#[test]
+fn unresolved_require_bindings_report_the_package_at_the_call() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"steps","exports":{"import":"./api.cjs"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("api.cjs"),
+        "const { Given } = require('@cucumber/cucumber'); module.exports = { Given };",
+    )
+    .unwrap();
+    let mut session = TypeScriptExtractionSession::for_root(root, &[], &[]);
+    for (binding, call, definitions, missing) in [
+        ("const { Given: step } = require('steps');", "step", 0, true),
+        ("import { Given as step } from 'steps';", "step", 1, false),
+        ("const api = require('steps');", "api.Given", 0, true),
+        (
+            "const api = require('steps'); const { Given: step } = api;",
+            "step",
+            0,
+            true,
+        ),
+        (
+            "const api = require('steps'); const step = api.Given;",
+            "step",
+            0,
+            true,
+        ),
+        (
+            "const api = require('steps'); let step; step = api['Given'];",
+            "step",
+            0,
+            true,
+        ),
+        (
+            "const { Given: G } = require('steps'); const step = G;",
+            "step",
+            0,
+            true,
+        ),
+        (
+            "const { other: step } = require('steps');",
+            "step",
+            0,
+            false,
+        ),
+        (
+            "const { Given: step } = require('steps');",
+            "other",
+            0,
+            false,
+        ),
+        (
+            "const api = require('steps'); const step = api.helper.Given;",
+            "step",
+            0,
+            false,
+        ),
+        (
+            "const api = require('steps'); const step = api[dynamic];",
+            "step",
+            0,
+            false,
+        ),
+        (
+            "const { Given: step } = require('steps'); function f(step) { step('x', work); }",
+            "other",
+            0,
+            false,
+        ),
+        ("const api = require('steps');", "api.then", 0, false),
+        ("const { then: step } = require('steps');", "step", 0, false),
+        (
+            "const require = mock; const { Given: step } = require('steps');",
+            "step",
+            0,
+            false,
+        ),
+    ] {
+        let source = format!("\n{binding}\n  {call}('sample', () => run());");
+        let result = extract_written(root, "case.ts", &source, &mut session);
+        assert_eq!(result.definitions.len(), definitions, "{source}");
+        let warnings = result
+            .diagnostics
+            .iter()
+            .filter(|d| crate::source_adapter::is_completeness_diagnostic(d))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            warnings.len(),
+            usize::from(missing),
+            "{source}: {warnings:?}"
+        );
+        for warning in warnings {
+            assert_eq!((warning.location.line, warning.location.column), (3, 3));
+            assert!(
+                warning.message.contains("unresolved module `steps`"),
+                "{source}: {warning:?}"
+            );
+        }
+    }
+}
+
 /// Failures remain attached to the loader that selected the target, including local aliases.
 #[test]
 fn package_condition_diagnostics_keep_loader_provenance() {

@@ -5681,6 +5681,12 @@
           "behaviorClass": "language-specific-api"
         },
         {
+          "name": "unresolved_require_bindings_report_the_package_at_the_call",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: CommonJS binding aliases can refer to packages that expose only ECMAScript imports. Semantic residue: none. Ruby has no conditional package exports.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "package_condition_diagnostics_keep_loader_provenance",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: ECMAScript imports and CommonJS require select distinct package conditions. Semantic residue: none. Ruby has no conditional package exports.",

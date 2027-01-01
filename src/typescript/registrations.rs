@@ -51,6 +51,21 @@ pub(super) struct RegistrationNames {
 /// A name and its binding scope. Name first, so all bindings of a name sort together.
 type BindingKey = (String, usize);
 
+/// An unresolved namespace preserves the loader and how the binding was introduced.
+#[derive(Clone)]
+struct UnresolvedNamespace {
+    request: ModuleRequest,
+    require_call: bool,
+}
+
+impl UnresolvedNamespace {
+    /// CommonJS values may be promises. A failed lookup alone cannot identify their then method as a step.
+    fn registration(&self, member: &str) -> Option<&ModuleRequest> {
+        (REGISTRATIONS.contains(&member) && !(self.require_call && member == "then"))
+            .then_some(&self.request)
+    }
+}
+
 /// Runtime lexical bindings and the registration evidence attached to each binding.
 /// A name bound locally with no entry in these maps is untrusted, even when an outer
 /// binding has the same spelling.
@@ -66,7 +81,7 @@ struct ScopedRegistrations {
     /// Unmatched ESM names from a partial star, requiring a callback-shaped call.
     partial_star_aliases: BTreeMap<BindingKey, PartialStarAlias>,
     /// Bindings that name a namespace or default import of a module that failed to resolve.
-    unresolved_namespaces: BTreeMap<BindingKey, ModuleRequest>,
+    unresolved_namespaces: BTreeMap<BindingKey, UnresolvedNamespace>,
 }
 
 impl ScopedRegistrations {
@@ -138,8 +153,23 @@ impl ScopedRegistrations {
 
     /// Returns the unresolved module behind the name's nearest lexical binding, when that binding
     /// is an unresolved namespace or default import.
-    fn unresolved_namespace(&self, node: Node<'_>, name: &str) -> Option<&ModuleRequest> {
+    fn unresolved_namespace(&self, node: Node<'_>, name: &str) -> Option<&UnresolvedNamespace> {
         self.evidence(&self.unresolved_namespaces, node, name)
+    }
+
+    /// Associate only registration keys with the failed lookup at each destructured binding.
+    fn unresolved_pattern(
+        &mut self,
+        pattern: Node<'_>,
+        source: &[u8],
+        namespace: &UnresolvedNamespace,
+    ) {
+        for (member, local) in pattern_bindings(pattern, source) {
+            if let Some(request) = namespace.registration(member) {
+                let key = self.key(pattern, local);
+                self.unresolved_aliases.insert(key, request.clone());
+            }
+        }
     }
 
     /// Checks whether the nearest lexical binding has registration-factory evidence.
@@ -222,6 +252,8 @@ struct RegistrationDiscovery<'tree> {
     assignments: Vec<(String, String)>,
     scoped_assignments: Vec<(Node<'tree>, Node<'tree>)>,
     namespace_destructures: Vec<(Node<'tree>, String)>,
+    /// Static property reads can carry a missing module through an alias without proving a registration.
+    member_reads: Vec<(Node<'tree>, Node<'tree>)>,
     /// `import X = ns.Member` bindings: the alias name, the namespace and the member.
     namespace_aliases: Vec<(Node<'tree>, String, String)>,
     shadowed_defaults: BTreeSet<String>,
@@ -327,6 +359,7 @@ pub(super) fn unresolved_registration_module<'a>(
             registrations
                 .scoped
                 .unresolved_namespace(object, node_text(object, source))
+                .and_then(|namespace| namespace.registration(&name))
         }
         RegistrationCallee::Property { .. } => None,
     }
@@ -607,13 +640,36 @@ pub(super) fn detect_registrations(
                 discovered.aliases.insert(local.to_owned(), registration);
             }
         }
-        if REGISTRATIONS.contains(&member.as_str()) {
-            if let Some(module) = discovered
+        if let Some(request) = discovered
+            .scoped
+            .unresolved_namespace(*name, namespace)
+            .and_then(|value| value.registration(member))
+        {
+            discovered
                 .scoped
-                .unresolved_namespace(*name, namespace)
-                .cloned()
+                .unresolved_aliases
+                .insert(key, request.clone());
+        }
+    }
+
+    for &(local, value) in &discovered.member_reads {
+        if let Some(RegistrationCallee::Property { object, name }) =
+            registration_callee(value, source)
+        {
+            if object.kind() != "identifier" {
+                continue;
+            }
+            if let Some(request) = discovered
+                .scoped
+                .unresolved_namespace(object, node_text(object, source))
+                .filter(|namespace| namespace.require_call)
+                .and_then(|namespace| namespace.registration(&name))
             {
-                discovered.scoped.unresolved_aliases.insert(key, module);
+                let key = discovered.scoped.key(local, node_text(local, source));
+                discovered
+                    .scoped
+                    .unresolved_aliases
+                    .insert(key, request.clone());
             }
         }
     }
@@ -624,13 +680,9 @@ pub(super) fn detect_registrations(
             .unresolved_namespace(*pattern, namespace)
             .cloned()
         {
-            for local in pattern_registration_locals(*pattern, source) {
-                let key = discovered.scoped.key(*pattern, &local);
-                discovered
-                    .scoped
-                    .unresolved_aliases
-                    .insert(key, module.clone());
-            }
+            discovered
+                .scoped
+                .unresolved_pattern(*pattern, source, &module);
         }
         if let Some(exports) = discovered.scoped.namespace(*pattern, namespace).cloned() {
             let mut aliases = RegistrationExports::new();
@@ -1075,10 +1127,13 @@ fn collect_unresolved_imports(
         // A member call on either names the unresolved module in its warning.
         ImportBinding::Namespace(namespace) | ImportBinding::Default(namespace) => {
             let root = discovered.scoped.root;
-            discovered
-                .scoped
-                .unresolved_namespaces
-                .insert((namespace.to_owned(), root), (module.to_owned(), mode));
+            discovered.scoped.unresolved_namespaces.insert(
+                (namespace.to_owned(), root),
+                UnresolvedNamespace {
+                    request: (module.to_owned(), mode),
+                    require_call: false,
+                },
+            );
         }
     });
 }
@@ -1346,8 +1401,20 @@ fn collect_variable_registration<'tree>(
                             discovered,
                             effective_framework,
                             module_paths,
-                        );
-                        resolved?
+                        )?;
+                        if resolved.is_none() {
+                            let missing = UnresolvedNamespace {
+                                request: (module.to_owned(), ModuleMode::Require),
+                                require_call: true,
+                            };
+                            if name.kind() == "object_pattern" {
+                                discovered.scoped.unresolved_pattern(name, source, &missing);
+                            } else if name.kind() == "identifier" {
+                                let key = discovered.scoped.key(name, node_text(name, source));
+                                discovered.scoped.unresolved_namespaces.insert(key, missing);
+                            }
+                        }
+                        resolved
                     }
                     None => None,
                 }
@@ -1398,6 +1465,10 @@ fn collect_variable_registration<'tree>(
                 node_text(value, source).to_owned(),
             ));
             discovered.scoped_assignments.push((name, value));
+        } else if name.kind() == "identifier"
+            && matches!(value.kind(), "member_expression" | "subscript_expression")
+        {
+            discovered.member_reads.push((name, value));
         }
 
         if name.kind() == "identifier" {
@@ -1599,6 +1670,8 @@ fn collect_assignment<'tree>(
             .assignments
             .push((local.to_owned(), node_text(right, source).to_owned()));
         discovered.scoped_assignments.push((left, right));
+    } else if matches!(right.kind(), "member_expression" | "subscript_expression") {
+        discovered.member_reads.push((left, right));
     }
 }
 
@@ -1730,15 +1803,6 @@ fn without_default(element: Node<'_>) -> Option<Node<'_>> {
     } else {
         Some(element)
     }
-}
-
-/// The local names an object pattern binds to a registration name.
-fn pattern_registration_locals(pattern: Node<'_>, source: &[u8]) -> Vec<String> {
-    pattern_bindings(pattern, source)
-        .into_iter()
-        .filter(|(original, _)| REGISTRATIONS.contains(original))
-        .map(|(_, local)| local.to_owned())
-        .collect()
 }
 
 /// Records an `import X = ns.Member` binding: at the top level `X` shadows the ambient
