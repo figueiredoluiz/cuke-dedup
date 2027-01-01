@@ -13,6 +13,6 @@ is intentional domain vocabulary.
 | --- | --- |
 | Supported, with assertion evidence from recognized assertion packages. | Exact supported handler structure. Assertion evidence comes only from an explicitly configured provider; RSpec, Minitest and Capybara assertions are compared as ordinary calls. Unresolved captures, constants or receiver identity make the handler non-comparable and the run incomplete. |
 
-Cucumber-Ruby support is experimental; see [Cucumber-Ruby](../discovery/cucumber-ruby.md).
+Cucumber-Ruby support is limited to the [documented static subset](../discovery/cucumber-ruby.md).
 
 Back to the [rule index](../rules.md#duplicate-handler).

@@ -119,11 +119,8 @@ For an npm-only retry, start with a published, immutable GitHub release and disp
 
 npm can accept an upload minutes before its version, tarball and provenance are readable. Each phase (existing packages, platform packages, launcher) waits up to 10 minutes for that data, polling at most every 30 seconds. A failed `npm publish` is not fatal on its own. If the registry later serves the exact prepared tarball with this workflow's provenance, the package counts as published. A mismatch fails immediately. A package still unverified at the deadline fails the job, and a rerun resumes from the verified packages.
 
-## Experimental Ruby releases
+## Ruby releases
 
-An experimental Ruby release needs the ordinary project and packaging checks and the Ruby
-regression gate. The Ruby completion census tracks work toward broader support; pending evidence
-or design entries do not block an experimental release. Keep known limitations documented and
-assess serious regressions and security exposure before publication.
+Ruby releases use the ordinary project and packaging checks, the Ruby regression gate, and the reviewed real-project snapshot gate. Describe the [supported static subset](discovery/cucumber-ruby.md) and its conservative handling of unknown gems and unresolved loads in GitHub Release notes. The completion census and reviewed snapshots cover finite inputs; complete Ruby semantics and JavaScript/TypeScript parity remain outside their guarantee. Assess serious regressions and security exposure before publication.
 
 The project maintainer has final responsibility for scope, compatibility and release decisions.

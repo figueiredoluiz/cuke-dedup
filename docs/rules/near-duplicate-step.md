@@ -27,6 +27,6 @@ fuzzy matches when one callback adds or reorders assertions; exact matcher check
 | --- | --- |
 | Wording similarity plus handler-behavior overlap. | Wording similarity plus handler-behavior overlap: action streams for ordinary handlers whose every construct is modeled, configured assertion streams otherwise; a conflicting assertion is one differing event, as in JavaScript. Handlers with an unmodeled construct or an untrusted receiverless `expect` chain must be exactly equal. |
 
-Cucumber-Ruby support is experimental; see [Cucumber-Ruby](../discovery/cucumber-ruby.md).
+Cucumber-Ruby support is limited to the [documented static subset](../discovery/cucumber-ruby.md).
 
 Back to the [rule index](../rules.md#near-duplicate-step).

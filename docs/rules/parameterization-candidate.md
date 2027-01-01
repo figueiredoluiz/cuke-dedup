@@ -18,6 +18,6 @@ do not produce a parameterization suggestion solely because their expected liter
 | --- | --- |
 | Handler structures that differ in literal values. | Straight-line handlers of explicit simple-receiver calls with static string or numeric arguments; with a configured assertion provider, any supported handler abstracts its literal values. |
 
-Cucumber-Ruby support is experimental; see [Cucumber-Ruby](../discovery/cucumber-ruby.md).
+Cucumber-Ruby support is limited to the [documented static subset](../discovery/cucumber-ruby.md).
 
 Back to the [rule index](../rules.md#parameterization-candidate).
