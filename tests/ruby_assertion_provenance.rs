@@ -1899,21 +1899,6 @@ fn conflicting_assertions_compare_like_the_typescript_frontend() {
             ),
             NEAR,
         ),
-        // An outer operation is one complete-syntax effect, so a conflicting assertion nested in
-        // control flow or in an inline-invoked literal also differentiates its wrapper. The
-        // JavaScript frontend reports near (0.667 and 0.5) here; Ruby reports less.
-        (
-            "assertion nested in control flow",
-            format!("if ready; {}; end; settle()", check("1")),
-            format!("if ready; {}; end; settle()", check("2")),
-            NONE,
-        ),
-        (
-            "inline-invoked literal",
-            format!("(-> {{ {} }}).call; settle()", check("1")),
-            format!("(-> {{ {} }}).call; settle()", check("2")),
-            NONE,
-        ),
         (
             "three shared calls",
             format!("{}; warm(); sync(); flush()", check("1")),
@@ -2142,6 +2127,134 @@ fn callback_parameters_preserve_equal_assertion_trust_boundaries() {
                 expected,
                 "{extension}/uncertain={uncertain}"
             );
+        }
+    }
+}
+
+const OPAQUE_ASSERTION_PAIRS: [(&str, &str, &str, f64); 6] = [
+    (
+        "conditional",
+        "if ready; CHECK; end; settle()",
+        "if (ready) { CHECK; } settle();",
+        2.0 / 3.0,
+    ),
+    (
+        "negated conditional",
+        "unless ready; CHECK; end; settle()",
+        "if (!ready) { CHECK; } settle();",
+        2.0 / 3.0,
+    ),
+    (
+        "postfix conditional",
+        "CHECK if ready; settle()",
+        "if (ready) { CHECK; } settle();",
+        2.0 / 3.0,
+    ),
+    (
+        "immediate arrow",
+        "(-> { CHECK }).call; settle()",
+        "(() => { CHECK; })(); settle();",
+        0.5,
+    ),
+    (
+        "immediate lambda",
+        "(lambda { CHECK }).call; settle()",
+        "(() => { CHECK; })(); settle();",
+        0.5,
+    ),
+    (
+        "immediate proc",
+        "(proc { CHECK }).call; settle()",
+        "(function() { CHECK; })(); settle();",
+        0.5,
+    ),
+];
+
+/// Preserves opaque Ruby effects and TypeScript's separate control-flow and assertion events.
+#[test]
+fn opaque_assertions_preserve_frontend_overlap() {
+    for (label, ruby, typescript, typescript_overlap) in OPAQUE_ASSERTION_PAIRS {
+        for (extension, body, overlap) in
+            [("rb", ruby, 0.0), ("ts", typescript, typescript_overlap)]
+        {
+            for values in [[1, 2], [1, 1]] {
+                for floor in [0.5, 0.6, 0.8] {
+                    let expected = if values[0] == values[1] {
+                        vec!["duplicate-handler", "near-duplicate-step"]
+                    } else if floor <= overlap {
+                        vec!["near-duplicate-step"]
+                    } else {
+                        vec![]
+                    };
+                    let observed = callback_pair_rules(extension, [body; 2], values, floor);
+                    assert_eq!(observed, expected, "{label}/{extension}/{values:?}/{floor}");
+                }
+            }
+        }
+    }
+}
+
+/// Holds an opaque handler pair, its proof boundary and the differing ordinary call names.
+struct OpaqueAssertionBoundary {
+    label: &'static str,
+    ruby: &'static str,
+    typescript: &'static str,
+    unproven: bool,
+    rename: (&'static str, &'static str),
+}
+
+const OPAQUE_ASSERTION_BOUNDARIES: [OpaqueAssertionBoundary; 4] = [
+    OpaqueAssertionBoundary {
+        label: "unproven arrow parameters",
+        ruby: "(->(value) { CHECK }).call(state); warm(); sync(); settle()",
+        typescript: "((value) => { CHECK; })(state); warm(); sync(); settle();",
+        unproven: true,
+        rename: ("warm", "flush"),
+    },
+    OpaqueAssertionBoundary {
+        label: "unproven function parameters",
+        ruby: "(lambda { |value| CHECK }).call(state); warm(); sync(); settle()",
+        typescript: "(function(value) { CHECK; })(state); warm(); sync(); settle();",
+        unproven: true,
+        rename: ("warm", "flush"),
+    },
+    OpaqueAssertionBoundary {
+        label: "deferred conditional",
+        ruby: "register(-> { if ready; CHECK; end }); settle()",
+        typescript: "register(() => { if (ready) { CHECK; } }); settle();",
+        unproven: false,
+        rename: ("register", "enqueue"),
+    },
+    OpaqueAssertionBoundary {
+        label: "deferred immediate body",
+        ruby: "register(-> { (-> { CHECK }).call }); settle()",
+        typescript: "register(() => { (() => { CHECK; })(); }); settle();",
+        unproven: false,
+        rename: ("register", "enqueue"),
+    },
+];
+
+/// Unknown parameters and deferred conflicts cannot gain optional comparison from shared work.
+#[test]
+fn opaque_assertions_preserve_uncertainty_boundaries() {
+    for case in OPAQUE_ASSERTION_BOUNDARIES {
+        let label = case.label;
+        for (extension, body) in [("rb", case.ruby), ("ts", case.typescript)] {
+            let other_body = body.replace(case.rename.0, case.rename.1);
+            assert_ne!(body, other_body, "{label}/{extension}");
+            for values in [[1, 2], [1, 1]] {
+                for floor in [0.5, 0.6, 0.8] {
+                    let expected = if !case.unproven && values[0] == values[1] && floor <= 2.0 / 3.0
+                    {
+                        vec!["near-duplicate-step"]
+                    } else {
+                        vec![]
+                    };
+                    let observed =
+                        callback_pair_rules(extension, [body, &other_body], values, floor);
+                    assert_eq!(observed, expected, "{label}/{extension}/{values:?}/{floor}");
+                }
+            }
         }
     }
 }
