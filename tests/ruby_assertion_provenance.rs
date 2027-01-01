@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::fs;
 
 mod common;
+use common::records;
 
 const PROVIDER: &str = include_str!(
     "../fixtures/ruby-parity/equivalent-handlers/precision-inline-local/providers/assertions.rb"
@@ -451,11 +452,7 @@ fn analyze(root: &std::path::Path, definitions: &str) -> Vec<Value> {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+    records(output.stdout)
 }
 
 /// Creates an original synthetic Ruby provider in a temporary analysis root.
@@ -1902,26 +1899,6 @@ fn conflicting_assertions_compare_like_the_typescript_frontend() {
             ),
             NEAR,
         ),
-        // A parameterized callback withdraws comparison only when it contains an assertion (the
-        // JavaScript frontend withdraws for any parameterized callback and reports none here).
-        (
-            "parameterized callback beside a conflict",
-            format!(
-                "register(->(value) {{ use(value) }}); {}; settle()",
-                check("1")
-            ),
-            format!(
-                "register(->(value) {{ use(value) }}); {}; settle()",
-                check("2")
-            ),
-            NEAR,
-        ),
-        (
-            "parameterless callback beside a conflict",
-            format!("register(-> {{ use(1) }}); {}; settle()", check("1")),
-            format!("register(-> {{ use(1) }}); {}; settle()", check("2")),
-            NEAR,
-        ),
         // An outer operation is one complete-syntax effect, so a conflicting assertion nested in
         // control flow or in an inline-invoked literal also differentiates its wrapper. The
         // JavaScript frontend reports near (0.667 and 0.5) here; Ruby reports less.
@@ -1961,5 +1938,210 @@ fn conflicting_assertions_compare_like_the_typescript_frontend() {
         let (rules, incomplete) = handler_rules_at_floor(&[("steps.rb", &steps)], "0.70");
         assert_eq!(rules, expected, "{label}");
         assert!(!incomplete, "{label}");
+    }
+}
+
+/// Builds equivalent Ruby and TypeScript registration pairs from explicit callback templates.
+fn callback_pair_source(extension: &str, templates: [&str; 2], values: [u8; 2]) -> String {
+    let mut source = if extension == "rb" {
+        LOAD.to_owned()
+    } else {
+        "import { Given } from '@cucumber/cucumber'; import { expect } from 'vitest';\n".to_owned()
+    };
+    for ((name, value), template) in [
+        "the parcel status is verified",
+        "the parcel status is now verified",
+    ]
+    .into_iter()
+    .zip(values)
+    .zip(templates)
+    {
+        let assertion = if extension == "rb" {
+            format!("SyntheticAssertions.expect(state).to_be({value})")
+        } else {
+            format!("expect(state).toBe({value})")
+        };
+        let body = template.replace("CHECK", &assertion);
+        source.push_str(&if extension == "rb" {
+            format!("Given('{name}') {{ |state| {body} }}\n")
+        } else {
+            format!("Given('{name}', (state) => {{ {body} }});\n")
+        });
+    }
+    source
+}
+
+/// Creates a complete synthetic corpus with an explicit assertion provider and one feature step.
+fn callback_pair_project(
+    extension: &str,
+    templates: [&str; 2],
+    values: [u8; 2],
+    floor: f64,
+) -> (tempfile::TempDir, String) {
+    let root = project(PROVIDER);
+    fs::write(
+        root.path().join(".cuke-dedup.json"),
+        serde_json::json!({
+            "assertionModules": ["provider"], "threshold": 100,
+            "nearDuplicateHandlerSimilarity": floor, "rules": {"unused-definition": "off"},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let source = callback_pair_source(extension, templates, values);
+    fs::write(root.path().join("callbacks.feature"), "Feature: Callback comparison\n  Scenario: Selected registration\n    Given the parcel status is verified\n").unwrap();
+    let file = format!("steps.{extension}");
+    fs::write(root.path().join(&file), source).unwrap();
+    (root, file)
+}
+
+/// Checks successful, complete final output for a configured callback pair.
+fn callback_pair_rules(
+    extension: &str,
+    templates: [&str; 2],
+    values: [u8; 2],
+    floor: f64,
+) -> Vec<String> {
+    let (root, file) = callback_pair_project(extension, templates, values, floor);
+    let output = Command::cargo_bin("cuke-dedup")
+        .unwrap()
+        .arg(root.path())
+        .args(["--definitions", &file])
+        .args([
+            "--reporters",
+            "jsonl",
+            "--no-metrics",
+            "--fail-on-incomplete",
+        ])
+        .assert()
+        .success()
+        .stderr("")
+        .get_output()
+        .stdout
+        .clone();
+    let rows = records(output);
+    let summary = rows.last().unwrap();
+    assert_eq!(summary["summary"]["definitionsAnalyzed"], 2);
+    assert_eq!(summary["summary"]["featureStepsAnalyzed"], 1);
+    assert_eq!(summary["corpus"]["incomplete"], false);
+    common::active_handler_rules(&rows)
+}
+
+const ORDINARY_CALLBACK_PAIRS: [(&str, &str, &str, bool); 4] = [
+    (
+        "lambda and arrow",
+        "register(->(value) { use(value) }); CHECK; settle()",
+        "register((value) => { use(value); }); CHECK; settle();",
+        true,
+    ),
+    (
+        "proc and function",
+        "register(proc { |value| use(value) }); CHECK; settle()",
+        "register(function(value) { use(value); }); CHECK; settle();",
+        true,
+    ),
+    (
+        "block and arrow",
+        "register { |value| use(value) }; CHECK; settle()",
+        "register((value) => { use(value); }); CHECK; settle();",
+        true,
+    ),
+    (
+        "parameterless",
+        "register(-> { use(7) }); CHECK; settle()",
+        "register(() => { use(7); }); CHECK; settle();",
+        false,
+    ),
+];
+
+/// Pins Ruby's ordinary-callback comparison and TypeScript's broader parameter withdrawal.
+#[test]
+fn callback_parameters_preserve_ordinary_frontend_policies() {
+    for (label, ruby, typescript, parameterized) in ORDINARY_CALLBACK_PAIRS {
+        for (extension, body) in [("rb", ruby), ("ts", typescript)] {
+            for floor in [0.5, 0.7, 0.8] {
+                let upper_floor = if extension == "rb" { 0.5 } else { 0.7 };
+                let expected = if floor <= upper_floor && (extension == "rb" || !parameterized) {
+                    vec!["near-duplicate-step"]
+                } else {
+                    vec![]
+                };
+                assert_eq!(
+                    callback_pair_rules(extension, [body; 2], [1, 2], floor),
+                    expected,
+                    "{label}/{extension}/{floor}"
+                );
+            }
+        }
+    }
+}
+
+/// Conflicting deferred assertions never become near, while an eager assertion can share work.
+#[test]
+fn callback_parameters_preserve_deferred_assertion_boundaries() {
+    for (label, ruby, typescript, expected) in [
+        (
+            "parameterized lambda",
+            "register(->(value) { CHECK }); settle()",
+            "register((value) => { CHECK; }); settle();",
+            vec![],
+        ),
+        (
+            "parameterized proc",
+            "register(proc { |value| CHECK }); settle()",
+            "register(function(value) { CHECK; }); settle();",
+            vec![],
+        ),
+        (
+            "parameterless",
+            "register(-> { CHECK }); settle()",
+            "register(() => { CHECK; }); settle();",
+            vec![],
+        ),
+        (
+            "eager positive",
+            "CHECK; settle()",
+            "CHECK; settle();",
+            vec!["near-duplicate-step"],
+        ),
+    ] {
+        for (extension, body) in [("rb", ruby), ("ts", typescript)] {
+            assert_eq!(
+                callback_pair_rules(extension, [body; 2], [1, 2], 0.5),
+                expected,
+                "{label}/{extension}"
+            );
+        }
+    }
+}
+
+/// Equal deferred assertions require proven callback values even beside shared ordinary work.
+#[test]
+fn callback_parameters_preserve_equal_assertion_trust_boundaries() {
+    for (extension, parameterized, parameterless) in [
+        (
+            "rb",
+            "register(->(value) { CHECK }); warm(); sync(); settle()",
+            "register(-> { CHECK }); warm(); sync(); settle()",
+        ),
+        (
+            "ts",
+            "register((value) => { CHECK; }); warm(); sync(); settle();",
+            "register(() => { CHECK; }); warm(); sync(); settle();",
+        ),
+    ] {
+        for (body, uncertain) in [(parameterized, true), (parameterless, false)] {
+            let other_wrapper = body.replace("register", "enqueue");
+            let expected = if uncertain {
+                vec![]
+            } else {
+                vec!["near-duplicate-step"]
+            };
+            assert_eq!(
+                callback_pair_rules(extension, [body, &other_wrapper], [1, 1], 0.5),
+                expected,
+                "{extension}/uncertain={uncertain}"
+            );
+        }
     }
 }
