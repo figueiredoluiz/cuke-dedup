@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "suite": "middleman-middleman",
+  "repo": "https://github.com/middleman/middleman",
+  "commit": "ec3eab8d7540ec474a8ae187bd466fafe8e147ad",
+  "root": ".",
+  "framework": "cucumber-ruby",
+  "selection": "632e568bbb1f097a",
+  "exit": 1,
+  "census": {
+    "definitions": 41,
+    "featureSteps": 3101,
+    "definitionFiles": 7,
+    "featureFiles": 97,
+    "corpusIncomplete": true,
+    "frameworks": {
+      "cucumber-ruby": 41
+    },
+    "findings": {
+      "duplicate-handler": 3,
+      "near-duplicate-step": 3
+    },
+    "truncatedFindings": 0,
+    "suppressed": 0,
+    "pairs": {
+      "evaluated": 5,
+      "byRule": {
+        "duplicate-handler": 3,
+        "near-duplicate-step": 4
+      },
+      "bySource": {
+        "identicalHandler": 3,
+        "matcherBlocking": 2
+      }
+    },
+    "candidates": {
+      "truncated": false,
+      "evaluated": 5,
+      "skipped": 0,
+      "truncatedStructuralClasses": 0,
+      "sources": {
+        "identicalHandler": {
+          "evaluated": 3,
+          "skipped": 0
+        },
+        "matcherBlocking": {
+          "evaluated": 2,
+          "skipped": 0
+        },
+        "matcherOverlap": {
+          "evaluated": 0,
+          "skipped": 0
+        },
+        "normalizedMatcher": {
+          "evaluated": 0,
+          "skipped": 0
+        },
+        "structuralHandler": {
+          "evaluated": 0,
+          "skipped": 0
+        }
+      }
+    }
+  },
+  "findings": {
+    "duplicate-handler": [
+      {"id":"256d843d7e009d27","fp":"2c9d7d3ffddc441c"},
+      {"id":"b41969f983d0ded1","fp":"d067a3d9ab917820"},
+      {"id":"f066c744ccfa1f71","fp":"adfb1e36854d543f"}
+    ],
+    "near-duplicate-step": [
+      {"id":"4112889a30cd34a0","fp":"33bf66995770c358"},
+      {"id":"6a32e7293c6051b7","fp":"34d77aa2e3b85a82"},
+      {"id":"90b54b2bbc5487ad","fp":"0d4d878fb1b6c3ff"}
+    ]
+  }
+}

@@ -38,6 +38,22 @@
       "features": [
         "features/**/*.feature"
       ]
+    },
+    {
+      "name": "middleman-middleman",
+      "repo": "https://github.com/middleman/middleman",
+      "commit": "ec3eab8d7540ec474a8ae187bd466fafe8e147ad",
+      "root": ".",
+      "framework": "cucumber-ruby",
+      "expectedExits": [0, 1],
+      "definitions": [
+        "middleman-core/features/**/*.rb",
+        "middleman-core/lib/middleman-core/step_definitions.rb",
+        "middleman-core/lib/middleman-core/step_definitions/**/*.rb"
+      ],
+      "features": [
+        "middleman-core/features/**/*.feature"
+      ]
     }
   ]
 }
