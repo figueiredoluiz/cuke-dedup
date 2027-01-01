@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Command as ProcessCommand;
 
 mod common;
+use common::records;
 
 /// Builds a CLI command selecting the supplied definition pattern with JSONL output and metrics disabled.
 fn project_command(root: &std::path::Path, patterns: &str) -> Command {
@@ -28,15 +29,6 @@ fn run_project(root: &std::path::Path, patterns: &str, extra: &[&str]) -> std::p
         .args(extra)
         .output()
         .unwrap()
-}
-
-/// Parses every UTF-8 JSONL output line into a report record.
-fn records(stdout: Vec<u8>) -> Vec<Value> {
-    String::from_utf8(stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
 }
 
 /// Runs top-level Ruby sources in a project and parses their JSONL records.

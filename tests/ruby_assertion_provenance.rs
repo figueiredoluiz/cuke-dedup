@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::fs;
 
 mod common;
+use common::records;
 
 const PROVIDER: &str = include_str!(
     "../fixtures/ruby-parity/equivalent-handlers/precision-inline-local/providers/assertions.rb"
@@ -451,11 +452,7 @@ fn analyze(root: &std::path::Path, definitions: &str) -> Vec<Value> {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+    records(output.stdout)
 }
 
 /// Creates an original synthetic Ruby provider in a temporary analysis root.
@@ -2022,11 +2019,7 @@ fn callback_pair_rules(
         .get_output()
         .stdout
         .clone();
-    let rows: Vec<Value> = String::from_utf8(output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let rows = records(output);
     let summary = rows.last().unwrap();
     assert_eq!(summary["summary"]["definitionsAnalyzed"], 2);
     assert_eq!(summary["summary"]["featureStepsAnalyzed"], 1);

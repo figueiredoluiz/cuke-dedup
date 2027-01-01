@@ -19,3 +19,12 @@ pub fn active_handler_rules(rows: &[Value]) -> Vec<String> {
     rules.dedup();
     rules
 }
+
+/// Parses every UTF-8 JSONL output line into a report record.
+pub fn records(stdout: Vec<u8>) -> Vec<Value> {
+    String::from_utf8(stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
