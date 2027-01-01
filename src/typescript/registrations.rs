@@ -1,4 +1,6 @@
-use super::assertions::{is_module_declaration, BindingScopes, FileScopes, RequireBindings};
+use super::assertions::{
+    collect_binding_names, is_module_declaration, BindingScopes, FileScopes, RequireBindings,
+};
 use super::ast::{
     call_string_argument, export_has_runtime_bindings, import_has_runtime_bindings,
     import_has_runtime_module_reference, import_module, import_requires_loader,
@@ -92,6 +94,8 @@ struct ScopedRegistrations {
     unresolved_aliases: BTreeMap<BindingKey, ModuleRequest>,
     /// Unmatched exports that require a callback-shaped call.
     partial_aliases: BTreeMap<BindingKey, PartialAlias>,
+    /// Evidence for calls to local helpers that replace a partial CommonJS binding.
+    writes: BTreeMap<BindingKey, BindingWrites>,
     /// Bindings that name a namespace or default import of a module that failed to resolve.
     unresolved_namespaces: BTreeMap<BindingKey, UnresolvedNamespace>,
 }
@@ -107,6 +111,7 @@ impl ScopedRegistrations {
             factories: BTreeSet::new(),
             unresolved_aliases: BTreeMap::new(),
             partial_aliases: BTreeMap::new(),
+            writes: BTreeMap::new(),
             unresolved_namespaces: BTreeMap::new(),
         }
     }
@@ -410,6 +415,13 @@ pub(super) fn partial_registration<'a>(
     let (request, reason) = match registration_callee(function, source)? {
         RegistrationCallee::Identifier(name) => {
             let alias = scoped.partial_alias(function, name)?;
+            if alias.request.1 == ModuleMode::Require
+                && scoped
+                    .evidence(&scoped.writes, function, name)
+                    .is_some_and(|writes| writes.replaced_before(call))
+            {
+                return None; // pattern-ok: this call reaches the replacement, not the package alias.
+            }
             (&alias.request, alias.reason.as_str())
         }
         RegistrationCallee::Property { object, name } => {
@@ -1431,6 +1443,32 @@ fn collect_variable_registration<'tree>(
             return Ok(());
         };
 
+        // Only var can reinitialize the same binding. A pattern does not assign the
+        // initializer itself to its names, so it can only end a previous proof.
+        if declaration
+            .parent()
+            .is_some_and(|parent| parent.kind() == "variable_declaration")
+        {
+            if name.kind() == "identifier" && is_noop_function(value) {
+                let key = discovered.scoped.key(name, node_text(name, source));
+                discovered
+                    .scoped
+                    .writes
+                    .entry(key)
+                    .or_default()
+                    .record_value(declaration, true);
+            } else if !discovered.scoped.writes.is_empty() {
+                let mut bindings = BTreeSet::new();
+                collect_binding_names(name, source, &mut bindings);
+                for binding in bindings {
+                    let key = discovered.scoped.key(name, &binding);
+                    if let Some(writes) = discovered.scoped.writes.get_mut(&key) {
+                        writes.assignments.insert(declaration.end_byte(), false);
+                    }
+                }
+            }
+        }
+
         if value.kind() == "call_expression" {
             let function = call_name(value, source);
             let create_bdd = function.is_some_and(|name| {
@@ -1676,6 +1714,101 @@ fn collect_named_binding_aliases(
     }
 }
 
+/// Completed writes to a binding. Only a definite function replacement can silence a call.
+#[derive(Default)]
+struct BindingWrites {
+    block: Option<usize>,
+    assignments: BTreeMap<usize, bool>,
+    uncertain: bool,
+}
+
+impl BindingWrites {
+    /// Record the value only after the assignment has completed.
+    fn record(&mut self, target: Node<'_>) {
+        let Some(assignment) = target
+            .parent()
+            .filter(|node| node.kind() == "assignment_expression")
+        else {
+            self.uncertain = true;
+            return;
+        };
+        let helper = assignment
+            .child_by_field_name("right")
+            .is_some_and(is_noop_function);
+        self.record_value(assignment, helper);
+    }
+
+    /// Both assignments and initialized var declarations can replace the callee.
+    fn record_value(&mut self, write: Node<'_>, helper: bool) {
+        let Some(block) = statement_list(write) else {
+            self.uncertain = true;
+            return;
+        };
+        self.uncertain |= *self.block.get_or_insert(block) != block;
+        self.assignments.insert(write.end_byte(), helper);
+    }
+
+    /// The last preceding assignment must overwrite this alias on the path to this call.
+    fn replaced_before(&self, call: Node<'_>) -> bool {
+        !self.uncertain
+            && self.block == statement_list(call)
+            && self
+                .assignments
+                .range(..=call.start_byte())
+                .next_back()
+                .is_some_and(|(_, &helper)| helper)
+    }
+}
+
+/// A replacement can still forward a registration from its body or a parameter default.
+/// Suppress diagnostics only for an empty function with plain parameter bindings.
+fn is_noop_function(value: Node<'_>) -> bool {
+    // fail-closed: an unknown or incomplete value cannot silence a warning.
+    let Some(function) = unwrap_registration_callee(value).filter(|node| {
+        matches!(
+            node.kind(),
+            "arrow_function" | "function_expression" | "generator_function"
+        ) && !node.has_error()
+    }) else {
+        return false;
+    };
+    let plain = if let Some(parameters) = function.child_by_field_name("parameters") {
+        parameters
+            .named_children(&mut parameters.walk())
+            .all(|param| {
+                matches!(param.kind(), "identifier" | "comment")
+                    || (matches!(param.kind(), "required_parameter" | "optional_parameter")
+                        && param
+                            .child_by_field_name("pattern")
+                            .is_some_and(|pattern| pattern.kind() == "identifier")
+                        && param.child_by_field_name("value").is_none()
+                        && param.child_by_field_name("decorator").is_none())
+            })
+    } else {
+        function
+            .child_by_field_name("parameter")
+            .is_some_and(|parameter| parameter.kind() == "identifier")
+    };
+    plain
+        && function.child_by_field_name("body").is_some_and(|body| {
+            body.kind() == "statement_block"
+                && body
+                    .named_children(&mut body.walk())
+                    .all(|node| matches!(node.kind(), "comment" | "empty_statement"))
+        })
+}
+
+/// A standalone expression or var declarator shares execution order with its statement list.
+fn statement_list(expression: Node<'_>) -> Option<usize> {
+    let statement = expression
+        .parent()
+        .filter(|node| matches!(node.kind(), "expression_statement" | "variable_declaration"))?;
+    statement
+        .parent()
+        .filter(|node| matches!(node.kind(), "program" | "statement_block"))
+        .map(|node| node.id())
+}
+
 /// Records binding writes through supported assignment patterns; property writes do not replace wrapper identity.
 fn collect_wrapper_writes(
     node: Node<'_>,
@@ -1684,9 +1817,14 @@ fn collect_wrapper_writes(
 ) {
     match node.kind() {
         "identifier" | "shorthand_property_identifier_pattern" => {
+            let key = discovered.scoped.key(node, node_text(node, source));
+            discovered.wrapper_writes.insert(key.clone());
             discovered
-                .wrapper_writes
-                .insert(discovered.scoped.key(node, node_text(node, source)));
+                .scoped
+                .writes
+                .entry(key)
+                .or_default()
+                .record(node);
         }
         "pair_pattern" | "assignment_pattern" | "object_assignment_pattern" => {
             if let Some(value) = node

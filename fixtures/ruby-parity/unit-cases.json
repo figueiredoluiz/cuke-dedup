@@ -5687,6 +5687,12 @@
           "behaviorClass": "language-specific-api"
         },
         {
+          "name": "partial_package_alias_warnings_follow_straight_line_replacements",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: Reassignment changes the provenance of a CommonJS package alias. Semantic residue: none. Ruby has no CommonJS package bindings.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "missing_package_registration_aliases_are_diagnostic_only",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: CommonJS bindings can select missing conditional package exports. Semantic residue: none. Ruby has no CommonJS package maps.",

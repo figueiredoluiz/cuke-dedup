@@ -830,6 +830,140 @@ fn unresolved_require_bindings_report_the_package_at_the_call() {
     }
 }
 
+/// A helper replacement changes only later calls to that same package alias.
+#[test]
+fn partial_package_alias_warnings_follow_straight_line_replacements() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"pkg","exports":"./steps.cjs"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("steps.cjs"),
+        "const { Given } = require('@cucumber/cucumber'); exports.sibling = Given;",
+    )
+    .unwrap();
+    let mut session = TypeScriptExtractionSession::for_root(root, &[], &[]);
+    let call = "step('parcel', () => ship());";
+    let bindings = [
+        "let step = api.register;",
+        "let step = api['register'];",
+        "let { register: step } = require('pkg');",
+        "let { 'register': step } = api;",
+    ];
+    let mut check = |binding: &str, before: &str, after: &str, line: Option<usize>| {
+        let source = format!(
+            "const api = require('pkg');\napi.sibling('live', () => work());\n{binding}\n{before}\n  {call}{after}"
+        );
+        let result = extract_written(root, "case.ts", &source, &mut session);
+        assert_eq!(result.definitions.len(), 1, "{source}");
+        let warnings: Vec<_> = result
+            .diagnostics
+            .iter()
+            .filter(|d| crate::source_adapter::is_completeness_diagnostic(d))
+            .collect();
+        assert_eq!(
+            warnings.len(),
+            usize::from(line.is_some()),
+            "{source}: {warnings:?}"
+        );
+        if let Some(line) = line {
+            let warning = warnings[0];
+            assert_eq!(
+                (warning.location.line, warning.location.column),
+                (line, 3),
+                "{source}"
+            );
+            assert!(
+                warning.message.contains("1 call(s)")
+                    && warning.message.contains("unresolved module `pkg`"),
+                "{warning:?}"
+            );
+        }
+    };
+    for binding in bindings {
+        for (before, after, warn) in [
+            ("", "", true),
+            ("step = () => {};", "", false),
+            ("step = function() {}; work();", "", false),
+            ("step = function*() {};", "", false),
+            ("", "step = () => {};", true),
+            ("", "step = () => {}; step('later', () => ship());", true),
+            ("if (flag) step = () => {};", "", true),
+            ("step = () => {}; step &&= api.register;", "", true),
+            (
+                "step = () => {}; if (flag) { step = api.register; }",
+                "",
+                true,
+            ),
+            ("step = () => {};", "step = api.register;", false),
+            ("step = () => {}; function later() {", "}", true),
+            ("function later() { step = () => {}; }", "", true),
+            ("{ let step; step = () => {}; }", "", true),
+            ("step = () => {}; step = api.register;", "", true),
+            ("function run() { step = () => {};", "}", false),
+        ] {
+            check(binding, before, after, warn.then_some(5));
+        }
+
+        let first = binding.replacen("let", "var", 1);
+        let replaced = format!("{first} step = () => {{}};");
+        for helper in [
+            "var step = () => {};",
+            "var before = 1, step = function() {}, after = 1;",
+            "var step = (function*() {});",
+            "var step = (() => {}) as any;",
+        ] {
+            check(&first, helper, "", None);
+            check(&replaced, helper, "", None);
+            check(&first, "", helper, Some(5));
+            check(&replaced, "", helper, None);
+            check(&first, &format!("{helper} {first}"), "", Some(5));
+            check(&first, &format!("if (flag) {helper}"), "", Some(5));
+            check(&first, &format!("if (flag) {{ {helper} }}"), "", Some(5));
+        }
+        check(&first, "var { step } = () => {};", "", Some(5));
+        for (function, warning) in [
+            ("(text, handler) => api.register(text, handler)", Some(5)),
+            ("function(t, h) { return api['register'](t, h); }", Some(5)),
+            ("function*(t, h) { yield api.register(t, h); }", Some(5)),
+            ("(...args) => api.register(...args)", Some(5)),
+            ("(t, h, x = api.register(t, h)) => {}", Some(5)),
+            ("({ x = api.register(text, handler) }) => {}", Some(5)),
+            ("(text: string, handler) => { /* empty */ ; }", None),
+            ("function(t, h) { /* empty */ }", None),
+            ("text => {}", None),
+        ] {
+            check(binding, &format!("step = {function};"), "", warning);
+            check(&replaced, &format!("var step = {function};"), "", warning);
+        }
+        let saved = format!("{first} var saved = step; step = () => {{}};");
+        for restore in [
+            "var step = saved;",
+            "var step = unknown();",
+            "var { x: step } = { x: saved };",
+            "var [step] = [saved];",
+        ] {
+            check(&saved, restore, "", Some(5));
+            check(&saved, "", restore, None);
+            check(&saved, &format!("{restore} step = () => {{}};"), "", None);
+        }
+        check(&saved, "var step;", "", None);
+        check(&saved, "{ let step = saved; }", "", None);
+        check("function later() {", "", &format!("}} {first}"), Some(5));
+        check("", "step = () => {};", &first, None);
+        for next in bindings {
+            let restore = next.replacen("let", "var", 1);
+            let helper = "step = () => {};";
+            check(&first, helper, &restore, None);
+            check(&first, &format!("{helper} {restore}"), "", Some(5));
+            check(&first, helper, &format!("\n{restore}\n  {call}"), Some(7));
+        }
+    }
+}
+
 /// Only reached registration-shaped calls through missing package exports are incomplete.
 #[test]
 fn missing_package_registration_aliases_are_diagnostic_only() {
