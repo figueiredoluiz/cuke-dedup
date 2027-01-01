@@ -180,7 +180,7 @@ impl OrderedExports {
         mut self,
         esm: &mut ExportFacts,
         scope: &ExportScope<'_>,
-    ) -> BTreeSet<String> {
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
         let mixed = !esm.explicit_runtime_names.is_empty() || !esm.reexports.is_empty();
         self.uncertain |= self
             .facts
@@ -202,7 +202,7 @@ impl OrderedExports {
         esm.reexports.extend(self.facts.reexports);
         esm.star_omission_uncertain |= self.facts.star_omission_uncertain;
         esm.incomplete |= self.facts.incomplete;
-        self.runtime_names
+        (self.runtime_names, self.facts.explicit_runtime_names)
     }
     /// Refusal drops callable exports while preserving dependency identities and load effects.
     fn refuse_authority(&mut self, scope: &ExportScope<'_>) {
@@ -237,6 +237,7 @@ impl OrderedExports {
 
 /// Removes the replaced property's authority from prior named and copied exports.
 pub(super) fn remove_name(facts: &mut ExportFacts, name: &str) {
+    facts.explicit_runtime_names.remove(name);
     facts
         .direct_export_names
         .retain(|entry| entry.exported != name);
@@ -250,6 +251,7 @@ pub(super) fn remove_name(facts: &mut ExportFacts, name: &str) {
 
 /// A replaced export no longer supplies bindings, but its module load still executes.
 fn keep_dependencies(facts: &mut ExportFacts, preserve_identity: bool) {
+    facts.explicit_runtime_names.clear();
     facts.direct_export_names.clear();
     for edge in &mut facts.reexports {
         edge.object_forward &= preserve_identity;

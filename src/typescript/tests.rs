@@ -830,6 +830,251 @@ fn unresolved_require_bindings_report_the_package_at_the_call() {
     }
 }
 
+/// Only reached registration-shaped calls through missing package exports are incomplete.
+#[test]
+fn missing_package_registration_aliases_are_diagnostic_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("package.json"),
+        r##"{"name":"pkg","exports":{"./bridge":"./bridge.ts","./esm-*":"./esm-*.mjs","./*":{"require":"./*.cjs","import":"./valid.cjs"}}}"##,
+    )
+    .unwrap();
+    let partial = "const local = () => {}; module.exports = { sibling: Given, helper: () => {}, local, method() {} };";
+    let forward = "exports.register = require('./absent.cjs').register;";
+    for (name, body) in [
+        ("valid", "module.exports = { register: Given };"),
+        ("methods", "function register() {} module.exports = { sibling: Given, register, When: () => {}, 1() {} };"),
+        ("partial", partial),
+        ("forward", &format!("exports.sibling = Given; {forward}")),
+        ("sole", forward),
+        ("chain", "exports.register = require('./sole.cjs').register;"),
+        ("relay", "module.exports = require('./chain.cjs');"),
+        ("copy", "module.exports = require('./partial.cjs');"),
+        ("named", "exports.sibling = Given; exports.register = require('./copy.cjs').helper;"),
+        ("masked", "module.exports = { ...require('./relay.cjs'), register: () => {} };"),
+        ("lost", "module.exports = { ...require('./named.cjs') }; module.exports.register = require('./sole.cjs').register;"),
+        ("replaced", &format!("exports.register = () => {{}}; exports.sibling = Given; {forward}")),
+        ("indirect", "const register = require('./absent.cjs').register; module.exports = { sibling: Given, register };"),
+    ] {
+        fs::write(root.join(format!("{name}.cjs")), format!("const {{ Given }} = require('@cucumber/cucumber'); {body}")).unwrap();
+    }
+    fs::write(
+        root.join("other-helper.cjs"),
+        "module.exports = { helper: () => {} };",
+    )
+    .unwrap();
+    fs::write(
+        root.join("provider.mjs"),
+        "export { Given as helper } from '@cucumber/cucumber';",
+    )
+    .unwrap();
+    fs::write(
+        root.join("bridge.ts"),
+        "import { register } from './valid.cjs'; module.exports = { register };",
+    )
+    .unwrap();
+    fs::write(
+        root.join("esm-incomplete.mjs"),
+        "export { defineFeature as suite } from 'jest-cucumber'; export * from './absent.mjs';",
+    )
+    .unwrap();
+    let conflict = "export * from './other-helper.cjs';";
+    let explicit = "export { helper } from './partial.cjs';";
+    let star = "export * from './partial.cjs';";
+    let missing = "export { register as helper } from './absent.cjs';";
+    for (name, exports) in [
+        (
+            "named",
+            "export { helper as register } from './partial.cjs';",
+        ),
+        ("star", star),
+        (
+            "relay",
+            "export { helper as register } from './esm-star.mjs';",
+        ),
+        (
+            "provider",
+            &format!("{star} export * from './provider.mjs';"),
+        ),
+        ("conflict", &format!("{star} {conflict}")),
+        ("reverse", &format!("{conflict} {star}")),
+        ("nested", "export * from './esm-conflict.mjs';"),
+        (
+            "diamond",
+            &format!("{star} export * from './esm-star.mjs';"),
+        ),
+        ("winner", &format!("{explicit} {star} {conflict}")),
+        ("winner-last", &format!("{conflict} {star} {explicit}")),
+        ("before", &format!("{missing} {star}")),
+        ("after", &format!("{star} {missing}")),
+    ] {
+        fs::write(
+            root.join(format!("esm-{name}.mjs")),
+            format!("export {{ Given as sibling }} from '@cucumber/cucumber'; {exports}"),
+        )
+        .unwrap();
+    }
+    let mut session = TypeScriptExtractionSession::for_root(root, &[], &[]);
+    let binding = "const { register: step } = require('pkg/TARGET');";
+    let api = "const api = require('pkg/TARGET');";
+    let member = "const api = require('pkg/TARGET'); const step = api['register'];";
+    let alias = "const api = require('pkg/TARGET'); const { register: f } = api; const step = f;";
+    let external = "const { register: step } = require('external');";
+    let shadow = "function run(step) { step('parcel', () => ship()); }";
+    let mock = "const require = mock; const { register: step } = require('pkg/TARGET');";
+    let call = "step('parcel', () => ship());";
+    let mut check = |target: &str, declaration: &str, invocation: &str, incomplete: bool| {
+        let source = format!("{}\n  {invocation}", declaration.replace("TARGET", target));
+        let result = extract_written(root, "case.ts", &source, &mut session);
+        assert_eq!(
+            result.definitions.len(),
+            usize::from(matches!(target, "valid" | "bridge")),
+            "{source}"
+        );
+        let mut warnings = result
+            .diagnostics
+            .iter()
+            .filter(|d| crate::source_adapter::is_completeness_diagnostic(d));
+        if incomplete {
+            let warning = warnings
+                .next()
+                .unwrap_or_else(|| panic!("missing diagnostic for {source}"));
+            assert_eq!((warning.location.line, warning.location.column), (2, 3));
+            let package = format!("unresolved module `pkg/{target}`");
+            assert!(warning.message.contains(&package), "{warning:?}");
+        }
+        assert_eq!(warnings.count(), 0, "{source}: {:?}", result.diagnostics);
+    };
+    for (target, declaration, invocation, incomplete) in [
+        ("bridge", binding, call, false),
+        (
+            "esm-incomplete",
+            "import { missingSuite as run } from 'pkg/TARGET';",
+            "run(feature, test => test('parcel', () => ship()));",
+            true,
+        ),
+        ("valid", binding, call, false),
+        ("absent", binding, call, true),
+        ("partial", binding, call, true),
+        ("forward", binding, call, true),
+        ("sole", binding, call, true),
+        ("chain", binding, call, true),
+        ("relay", binding, call, true),
+        ("copy", api, "api.helper('x', () => ship());", false),
+        ("named", binding, call, false),
+        ("masked", binding, call, false),
+        ("lost", binding, call, true),
+        ("absent", binding, "step(`x${value}`, () => ship());", false),
+        ("absent", binding, "step(`parcel`, () => ship());", true),
+        (
+            "absent",
+            binding,
+            r"step(`x\${value}`, () => ship());",
+            true,
+        ),
+        ("replaced", binding, call, true),
+        ("indirect", binding, call, true),
+        ("absent", api, "api.register(/x/, {}, function() {});", true),
+        ("methods", binding, call, false),
+        ("partial", member, call, true),
+        ("partial", alias, call, true),
+        ("partial", api, "api.helper('x', () => ship());", false),
+        ("partial", api, "api.local('x', () => ship());", false),
+        ("partial", api, "api.method('x', () => ship());", false),
+        ("absent", binding, "step('message');", false),
+        ("absent", binding, "step(42, () => ship());", false),
+        ("absent", binding, shadow, false),
+        ("absent", mock, call, false),
+        ("absent", api, "api.then('x', () => ship());", false),
+        ("absent", external, call, false),
+    ] {
+        check(target, declaration, invocation, incomplete);
+    }
+
+    for (target, key, incomplete) in [
+        ("methods", "When", false),
+        ("methods", "Then", true),
+        ("valid", "'register'", false),
+        ("valid", "['register']", false),
+        ("partial", "'register'", true),
+        ("partial", "'helper'", false),
+        ("partial", r#"["he\u006cper"]"#, false),
+        ("partial", "[key]", false),
+        ("esm-named", "register", false),
+        ("esm-named", "helper", true),
+        ("esm-relay", "register", false),
+        ("esm-star", "helper", false),
+        ("esm-star", "'helper'", false),
+        ("esm-star", "register", true),
+        ("esm-provider", "helper", true),
+        ("esm-conflict", "helper", true),
+        ("esm-reverse", "helper", true),
+        ("esm-nested", "helper", true),
+        ("esm-diamond", "helper", false),
+        ("esm-winner", "helper", false),
+        ("esm-winner-last", "helper", false),
+        ("esm-before", "helper", true),
+        ("esm-after", "helper", true),
+    ] {
+        for value in ["require('pkg/TARGET')", "api"] {
+            let prefix = if value == "api" { api } else { "" };
+            let declaration = format!("{prefix} const {{ {key}: step }} = {value};");
+            check(target, &declaration, call, incomplete);
+        }
+    }
+
+    // A later unresolved spread invalidates earlier helper evidence, but a later helper restores its own key.
+    fs::write(
+        root.join("local.cjs"),
+        "const f = () => {}; exports.register = f;",
+    )
+    .unwrap();
+    fs::write(root.join("direct.cjs"), "exports.register = () => {};").unwrap();
+    fs::write(
+        root.join("incomplete.cjs"),
+        "module.exports = { ...require('./absent.cjs') };",
+    )
+    .unwrap();
+    for name in ["register", "other"] {
+        fs::write(
+            root.join(format!("{name}.cjs")),
+            format!("exports.{name} = require('./incomplete.cjs').original;"),
+        )
+        .unwrap();
+        fs::write(
+            root.join(format!("{name}-relay.cjs")),
+            format!("module.exports = require('./{name}.cjs');"),
+        )
+        .unwrap();
+    }
+    for (form, helper) in [
+        ("local", "...require('./local.cjs')"),
+        ("direct", "...require('./direct.cjs')"),
+        ("inline", "register: () => {}"),
+    ] {
+        for (child, affects_register) in [
+            ("absent", true),
+            ("sole", true),
+            ("register", true),
+            ("register-relay", true),
+            ("other", false),
+            ("other-relay", false),
+        ] {
+            let missing = format!("...require('./{child}.cjs')");
+            for (first, last, missing_last) in [
+                (helper, missing.as_str(), true),
+                (missing.as_str(), helper, false),
+            ] {
+                let target = format!("{form}-{child}-{missing_last}");
+                let body = format!("module.exports = {{ {first}, {last} }};");
+                fs::write(root.join(format!("{target}.cjs")), body).unwrap();
+                check(&target, binding, call, missing_last && affects_register);
+            }
+        }
+    }
+}
+
 /// Failures remain attached to the loader that selected the target, including local aliases.
 #[test]
 fn package_condition_diagnostics_keep_loader_provenance() {

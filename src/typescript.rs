@@ -521,6 +521,11 @@ fn extract_detailed_with_regex_limit(
         }
     }
     for ((module, reason), (count, location)) in calls_by_cause {
+        let action = if reason == Some(registrations::MISSING_PACKAGE_EXPORT) {
+            "may register steps"
+        } else {
+            "import a known registration"
+        };
         let cause = reason
             .map(|reason| format!(" ({reason})"))
             .unwrap_or_default();
@@ -529,7 +534,7 @@ fn extract_detailed_with_regex_limit(
             level: ExtractionDiagnosticLevel::Warning,
             location: location.clone(),
             message: format!(
-                "{UNRESOLVED_REGISTRATION_DIAGNOSTIC_PREFIX} {count} call(s) import a known registration through unresolved module `{module}`{cause}; definitions may be missing"
+                "{UNRESOLVED_REGISTRATION_DIAGNOSTIC_PREFIX} {count} call(s) {action} through unresolved module `{module}`{cause}; definitions may be missing"
             ),
         });
     }
@@ -810,17 +815,10 @@ fn unresolved_registration_call<'a>(
     {
         return Some(UnresolvedRegistration::Module(module, *mode, None));
     }
-    if let Some((module, reason)) = registrations::partial_star_registration(
-        call,
-        function,
-        context.source,
-        context.registrations,
-    ) {
-        return Some(UnresolvedRegistration::Module(
-            module,
-            ModuleMode::Import,
-            Some(reason),
-        ));
+    if let Some(((module, mode), reason)) =
+        registrations::partial_registration(call, function, context.source, context.registrations)
+    {
+        return Some(UnresolvedRegistration::Module(module, *mode, Some(reason)));
     }
     if context
         .framework_calls

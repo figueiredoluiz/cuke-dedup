@@ -5687,6 +5687,12 @@
           "behaviorClass": "language-specific-api"
         },
         {
+          "name": "missing_package_registration_aliases_are_diagnostic_only",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: CommonJS bindings can select missing conditional package exports. Semantic residue: none. Ruby has no CommonJS package maps.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "package_condition_diagnostics_keep_loader_provenance",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: ECMAScript imports and CommonJS require select distinct package conditions. Semantic residue: none. Ruby has no conditional package exports.",
