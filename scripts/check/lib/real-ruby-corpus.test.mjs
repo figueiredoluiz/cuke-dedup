@@ -9,6 +9,7 @@ function baseline(name) {
   return JSON.parse(JSON.stringify(SNAPSHOTS.get(name)));
 }
 
+/** Keep all required reviewed roots measurable without hiding source incompleteness. */
 test("all reviewed Ruby scopes retain nonempty findings despite explicit incompleteness", () => {
   assert.deepEqual(RUBY_SUITES, ["cucumber-cucumber-ruby", "cucumber-aruba", "middleman-middleman"]);
   assert.deepEqual([...SNAPSHOTS.keys()], RUBY_SUITES);
@@ -19,6 +20,7 @@ test("all reviewed Ruby scopes retain nonempty findings despite explicit incompl
   }
 });
 
+/** Reject weakened baselines on each evidence axis while retaining positive controls. */
 test("reviewed Ruby floors reject empty, unmeasured and weakened baselines", () => {
   const cases = [
     ["definitions", (s) => { s.census.definitions = 0; }, /definition floor/],
@@ -45,6 +47,7 @@ test("reviewed Ruby floors reject empty, unmeasured and weakened baselines", () 
   assert.throws(() => checkRubySnapshot("middleman-middleman", middleman), /near-duplicate-step floor/);
 });
 
+/** Refuse missing snapshots and evidence from an unreviewed suite or framework. */
 test("reviewed Ruby scopes reject missing or foreign snapshot evidence", () => {
   assert.throws(() => checkRubySnapshot("unknown", baseline(RUBY_SUITES[0])), /unreviewed Ruby suite/);
   assert.throws(() => checkRubySnapshot(RUBY_SUITES[0], null), /missing snapshot evidence/);
