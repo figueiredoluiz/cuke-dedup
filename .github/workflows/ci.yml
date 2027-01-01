@@ -422,6 +422,26 @@ jobs:
       # the overlap finding `ambiguous-step` owns.
       - name: Validate corpus with cross-window matcher compilation
         run: CUKE_DEDUP_MATCHER_WINDOW=1 node scripts/check/check-corpus.mjs target/release/cuke-dedup fixtures/corpus
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: cucumber/cucumber-ruby
+          ref: 41c9013df6e1639df191301f10e57d23ce213724
+          path: references.local/repos/cucumber-cucumber-ruby
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: cucumber/aruba
+          ref: 2503ef53a778d96cc7bef05e7d8a1200fb62d075
+          path: references.local/repos/cucumber-aruba
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: middleman/middleman
+          ref: ec3eab8d7540ec474a8ae187bd466fafe8e147ad
+          path: references.local/repos/middleman-middleman
+          persist-credentials: false
+      - name: Guard reviewed Ruby real-project findings
+        run: node scripts/check/check-real-ruby-corpus.mjs target/release/cuke-dedup
       - name: Check Ruby step keywords against the Gherkin dialect data
         run: node scripts/check/check-ruby-step-keywords.mjs
       # Blocking, so a Rust test added or renamed without a Ruby decision fails its own PR instead
