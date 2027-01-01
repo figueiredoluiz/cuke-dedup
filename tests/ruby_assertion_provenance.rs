@@ -2258,3 +2258,100 @@ fn opaque_assertions_preserve_uncertainty_boundaries() {
         }
     }
 }
+
+const LITERAL_WRITE_PAIRS: [(&str, &str, &str, usize); 6] = [
+    (
+        "local",
+        "result = VALUE; CHECK; settle()",
+        "let result = VALUE; CHECK; settle();",
+        3,
+    ),
+    (
+        "parenthesized local",
+        "(result = VALUE); CHECK; settle()",
+        "let result; (result = VALUE); CHECK; settle();",
+        3,
+    ),
+    (
+        "indexed",
+        "box[0] = VALUE; CHECK; settle()",
+        "box[0] = VALUE; CHECK; settle();",
+        3,
+    ),
+    (
+        "field",
+        "box.count = VALUE; CHECK; settle()",
+        "box.count = VALUE; CHECK; settle();",
+        3,
+    ),
+    (
+        "operator unset",
+        "result ||= VALUE; CHECK; settle()",
+        "let result; result ||= VALUE; CHECK; settle();",
+        3,
+    ),
+    (
+        "operator retained",
+        "result = 7; result ||= VALUE; CHECK; settle()",
+        "let result = 7; result ||= VALUE; CHECK; settle();",
+        4,
+    ),
+];
+
+/// Predicts rule selection from each frontend's independent write and assertion effects.
+fn literal_write_rules(
+    extension: &str,
+    different_writes: bool,
+    different_assertions: bool,
+    ruby_events: usize,
+    floor: f64,
+) -> &'static [&'static str] {
+    if !different_writes && !different_assertions {
+        return &["duplicate-handler", "near-duplicate-step"];
+    }
+    if extension == "ts" && !different_assertions {
+        return &["parameterization-candidate"];
+    }
+    let (events, write_changes) = if extension == "rb" {
+        (ruby_events, usize::from(different_writes))
+    } else {
+        (2, 0)
+    };
+    let overlap =
+        (events - write_changes - usize::from(different_assertions)) as f64 / events as f64;
+    if overlap >= floor {
+        &["near-duplicate-step"]
+    } else {
+        &[]
+    }
+}
+
+/// Checks integer-write policies and exact similarity boundaries across destinations.
+#[test]
+fn literal_writes_preserve_frontend_comparison_policies() {
+    for (label, ruby, typescript, ruby_events) in LITERAL_WRITE_PAIRS {
+        for (extension, template) in [("rb", ruby), ("ts", typescript)] {
+            for (different_writes, writes) in [(false, [1, 1]), (true, [1, 2])] {
+                let [first, second] =
+                    writes.map(|value| template.replace("VALUE", &value.to_string()));
+                assert_eq!(first == second, !different_writes, "{label}/{extension}");
+                for (different_assertions, values) in [(false, [1, 1]), (true, [1, 2])] {
+                    for floor in [0.5, 2.0 / 3.0, 0.7, 0.75, 0.9] {
+                        let expected = literal_write_rules(
+                            extension,
+                            different_writes,
+                            different_assertions,
+                            ruby_events,
+                            floor,
+                        );
+                        assert_eq!(
+                            callback_pair_rules(extension, [&first, &second], values, floor),
+                            expected,
+                            "{label}/{extension}/writes={writes:?}/assertions={values:?}/{floor}",
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
