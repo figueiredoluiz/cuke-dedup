@@ -47,7 +47,7 @@
     "type": "git",
     "url": "git+https://github.com/figueiredoluiz/cuke-dedup.git"
   },
-  "homepage": "https://github.com/figueiredoluiz/cuke-dedup",
+  "homepage": "https://cukededup.dev/",
   "bugs": "https://github.com/figueiredoluiz/cuke-dedup/issues",
   "license": "MIT",
   "keywords": [

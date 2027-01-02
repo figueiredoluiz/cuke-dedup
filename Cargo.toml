@@ -5,6 +5,7 @@ edition = "2021"
 rust-version = "1.100"
 description = "Static analysis for duplicate and reusable Cucumber step definitions"
 license = "MIT"
+homepage = "https://cukededup.dev/"
 repository = "https://github.com/figueiredoluiz/cuke-dedup"
 readme = "README.md"
 keywords = ["cucumber", "gherkin", "lint", "testing", "cli"]
