@@ -130,7 +130,33 @@ impl ModuleMode {
     }
 }
 
-type ResolutionMemo = BTreeMap<PathBuf, BTreeMap<String, Option<PathBuf>>>;
+/// A selected package path can be missing even though the condition matched.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ModuleLookup {
+    pub(super) path: Option<PathBuf>,
+    pub(super) package_target: bool,
+}
+
+/// A mapping chain preserves its importer, containment root and loader.
+struct PackageProbe<'a> {
+    importer: &'a Path,
+    root: &'a Path,
+    mode: ModuleMode,
+    selected: bool,
+}
+
+/// Apply the same mapping limit to package imports and their workspace redirects.
+fn check_mapping_depth(depth: usize, kind: &str) -> Result<()> {
+    if depth >= MAX_PROJECT_CONFIG_EXTENDS_DEPTH {
+        bail!(
+            "{kind} mapping exceeds the {}-step resolution limit",
+            MAX_PROJECT_CONFIG_EXTENDS_DEPTH
+        );
+    }
+    Ok(())
+}
+
+type ResolutionMemo = BTreeMap<PathBuf, BTreeMap<String, ModuleLookup>>;
 
 pub(super) struct ProjectResolution {
     root: Option<PathBuf>,
@@ -214,25 +240,27 @@ impl ProjectResolution {
         specifier: &str,
         fallback_boundary: &Path,
         mode: ModuleMode,
-    ) -> Result<Option<PathBuf>> {
+    ) -> Result<ModuleLookup> {
         // Without a root the boundary comes from the original importer, so the directory and
         // specifier do not determine the answer.
-        let Some(directory) = self.root.as_ref().and(importer.parent()) else {
-            return self.resolve_uncached(importer, specifier, fallback_boundary, mode);
-        };
-        if let Some(cached) = self
-            .resolved
-            .get(&mode)
-            .and_then(|memo| memo.get(directory))
+        let directory = self.root.as_ref().and(importer.parent());
+        if let Some(cached) = directory
+            .and_then(|dir| self.resolved.get(&mode)?.get(dir))
             .and_then(|by_specifier| by_specifier.get(specifier))
         {
             return Ok(cached.clone());
         }
         let resolved = self.resolve_uncached(importer, specifier, fallback_boundary, mode)?;
+        let Some(directory) = directory else {
+            return Ok(resolved);
+        };
         // Cache hits spend no probe allowance. Once the memo is full, new entries resolve again.
         let entry_bytes = directory.as_os_str().len()
             + specifier.len()
-            + resolved.as_ref().map_or(0, |path| path.as_os_str().len());
+            + resolved
+                .path
+                .as_ref()
+                .map_or(0, |path| path.as_os_str().len());
         if self.resolved_bytes.admit(entry_bytes) {
             self.resolved
                 .entry(mode)
@@ -251,7 +279,7 @@ impl ProjectResolution {
         specifier: &str,
         fallback_boundary: &Path,
         mode: ModuleMode,
-    ) -> Result<Option<PathBuf>> {
+    ) -> Result<ModuleLookup> {
         let boundary = self.root.as_deref().unwrap_or(fallback_boundary).to_owned();
         if is_relative_module(specifier) {
             let directory = importer.parent().unwrap_or(&boundary);
@@ -262,18 +290,31 @@ impl ProjectResolution {
             } else {
                 directory.join(specifier)
             };
-            return self.resolve_path(&base, &boundary);
+            return Ok(ModuleLookup {
+                path: self.resolve_path(&base, &boundary)?,
+                ..ModuleLookup::default()
+            });
         }
         let Some(root) = self.root.clone() else {
-            return Ok(None);
+            return Ok(ModuleLookup::default());
         };
-        if specifier.starts_with('#') {
-            return self.resolve_package_import(importer, specifier, &root, 0, mode);
-        }
-        if let Some(path) = self.resolve_tsconfig_path(importer, specifier, &root)? {
-            return Ok(Some(path));
-        }
-        self.resolve_workspace_specifier(importer, specifier, &root, 0, mode)
+        let mut probe = PackageProbe {
+            importer,
+            root: &root,
+            mode,
+            selected: false,
+        };
+        let path = if specifier.starts_with('#') {
+            self.resolve_package_import(specifier, 0, &mut probe)?
+        } else if let Some(path) = self.resolve_tsconfig_path(importer, specifier, &root)? {
+            Some(path)
+        } else {
+            self.resolve_workspace_specifier(specifier, 0, &mut probe)?
+        };
+        Ok(ModuleLookup {
+            path,
+            package_target: probe.selected,
+        })
     }
 
     /// Tries targets from the most specific matching path alias in the nearest effective project configuration.
@@ -588,32 +629,27 @@ impl ProjectResolution {
     /// Follows nearest-package import targets within a bounded chain, allowing contained paths and workspace mappings.
     fn resolve_package_import(
         &mut self,
-        importer: &Path,
         specifier: &str,
-        root: &Path,
         depth: usize,
-        mode: ModuleMode,
+        probe: &mut PackageProbe<'_>,
     ) -> Result<Option<PathBuf>> {
-        if depth >= MAX_PROJECT_CONFIG_EXTENDS_DEPTH {
-            bail!(
-                "package import mapping exceeds the {}-step resolution limit",
-                MAX_PROJECT_CONFIG_EXTENDS_DEPTH
-            );
-        }
-        let Some(package) = self.nearest_package(importer, root)? else {
+        check_mapping_depth(depth, "package import")?;
+        let Some(package) = self.nearest_package(probe.importer, probe.root)? else {
             return Ok(None);
         };
         let Some(imports) = package.imports.as_ref() else {
             return Ok(None);
         };
+        let mode = probe.mode;
         resolve_package_map(imports, specifier, "package imports", mode, |target| {
             if target.starts_with("./") {
                 reject_invalid_package_target(target, "package import target")?;
+                probe.selected = true;
                 self.resolve_path(&package.root.join(target), &package.root)
             } else if target.starts_with('#') {
-                self.resolve_package_import(importer, target, root, depth + 1, mode)
+                self.resolve_package_import(target, depth + 1, probe)
             } else if is_bare_module(target) {
-                self.resolve_workspace_specifier(importer, target, root, depth + 1, mode)
+                self.resolve_workspace_specifier(target, depth + 1, probe)
             } else {
                 bail!("package import target `{target}` is not a static contained module target");
             }
@@ -623,29 +659,26 @@ impl ProjectResolution {
     /// Resolves package self-references before declared workspace packages, enforcing the mapping-depth limit.
     fn resolve_workspace_specifier(
         &mut self,
-        importer: &Path,
         specifier: &str,
-        root: &Path,
         depth: usize,
-        mode: ModuleMode,
+        probe: &mut PackageProbe<'_>,
     ) -> Result<Option<PathBuf>> {
-        if depth >= MAX_PROJECT_CONFIG_EXTENDS_DEPTH {
-            bail!(
-                "package mapping exceeds the {}-step resolution limit",
-                MAX_PROJECT_CONFIG_EXTENDS_DEPTH
-            );
-        }
+        check_mapping_depth(depth, "package")?;
         let Some((name, subpath)) = split_package_specifier(specifier) else {
             return Ok(None);
         };
-        if let Some(scope) = self.nearest_package(importer, root)? {
-            if scope.name.as_deref() == Some(name) {
-                return self.resolve_package_entry(&scope, subpath, root, mode);
-            }
-        }
-        let package = self.workspace_packages(root)?.get(name).cloned();
+        let package = match self.nearest_package(probe.importer, probe.root)? {
+            Some(scope) if scope.name.as_deref() == Some(name) => Some(scope),
+            _ => self.workspace_packages(probe.root)?.get(name).cloned(),
+        };
         match package {
-            Some(package) => self.resolve_package_entry(&package, subpath, root, mode),
+            Some(package) => self.resolve_package_entry(
+                &package,
+                subpath,
+                probe.root,
+                probe.mode,
+                &mut probe.selected,
+            ),
             None => Ok(None),
         }
     }
@@ -657,6 +690,7 @@ impl ProjectResolution {
         subpath: &str,
         root: &Path,
         mode: ModuleMode,
+        package_target: &mut bool,
     ) -> Result<Option<PathBuf>> {
         let key = if subpath.is_empty() {
             ".".to_owned()
@@ -666,6 +700,7 @@ impl ProjectResolution {
         if let Some(exports) = package.exports.as_ref() {
             return resolve_package_map(exports, &key, "package exports", mode, |target| {
                 reject_invalid_package_target(target, "package export target")?;
+                *package_target = true;
                 let path = self.resolve_path(&package.root.join(target), &package.root)?;
                 if path.as_ref().is_some_and(|path| !path.starts_with(root)) {
                     bail!(

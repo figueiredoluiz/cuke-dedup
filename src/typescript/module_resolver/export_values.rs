@@ -232,6 +232,19 @@ impl<'tree> ExportScope<'tree> {
         scope
     }
 
+    /// Local helpers can exclude a missing-name warning. A forwarded load cannot.
+    pub(super) fn is_local_helper(&self, name: &str, source: &[u8]) -> bool {
+        self.declarations.get(name).is_some_and(|value| {
+            value.is_some_and(|node| {
+                if is_callable_declaration(node) {
+                    !self.tainted.contains(name)
+                } else {
+                    self.is_inert(node, source)
+                }
+            })
+        })
+    }
+
     /// Classifies one export value.
     ///
     /// An identifier is followed once, to its declaration. Following further is never needed:

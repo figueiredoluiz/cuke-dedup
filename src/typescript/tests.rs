@@ -830,6 +830,460 @@ fn unresolved_require_bindings_report_the_package_at_the_call() {
     }
 }
 
+/// A CommonJS replacement changes only later uses. ESM copies retain their write restrictions.
+#[test]
+fn partial_package_alias_warnings_follow_straight_line_replacements() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"pkg","exports":"./steps.cjs"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("steps.cjs"),
+        "const { Given } = require('@cucumber/cucumber'); exports.sibling = Given;",
+    )
+    .unwrap();
+    let mut session = TypeScriptExtractionSession::for_root(root, &[], &[]);
+    let call = "step('parcel', () => ship());";
+    let bindings = [
+        "let step = api.register;",
+        "let step = api['register'];",
+        "let { register: step } = require('pkg');",
+        "let { 'register': step } = api;",
+    ];
+    let mut check = |binding: &str, before: &str, after: &str, line: Option<usize>| {
+        let source = format!(
+            "const api = require('pkg');\napi.sibling('live', () => work());\n{binding}\n{before}\n  {call}{after}"
+        );
+        let result = extract_written(root, "case.ts", &source, &mut session);
+        assert_eq!(result.definitions.len(), 1, "{source}");
+        let warnings: Vec<_> = result
+            .diagnostics
+            .iter()
+            .filter(|d| crate::source_adapter::is_completeness_diagnostic(d))
+            .collect();
+        assert_eq!(
+            warnings.len(),
+            usize::from(line.is_some()),
+            "{source}: {warnings:?}"
+        );
+        if let Some(line) = line {
+            let warning = warnings[0];
+            assert_eq!(
+                (warning.location.line, warning.location.column),
+                (line, 3),
+                "{source}"
+            );
+            assert!(
+                warning.message.contains("1 call(s)")
+                    && warning.message.contains("unresolved module `pkg`"),
+                "{warning:?}"
+            );
+        }
+    };
+    for binding in bindings {
+        for (before, after, warn) in [
+            ("", "", true),
+            ("step = () => {};", "", false),
+            ("step = function() {}; work();", "", false),
+            ("step = function*() {};", "", false),
+            ("", "step = () => {};", true),
+            ("", "step = () => {}; step('later', () => ship());", true),
+            ("if (flag) step = () => {};", "", true),
+            ("step = () => {}; step &&= api.register;", "", true),
+            (
+                "step = () => {}; if (flag) { step = api.register; }",
+                "",
+                true,
+            ),
+            ("step = () => {};", "step = api.register;", false),
+            ("step = () => {}; function later() {", "}", true),
+            ("function later() { step = () => {}; }", "", true),
+            ("{ let step; step = () => {}; }", "", true),
+            ("step = () => {}; step = api.register;", "", true),
+            ("function run() { step = () => {};", "}", false),
+        ] {
+            check(binding, before, after, warn.then_some(5));
+        }
+
+        let first = binding.replacen("let", "var", 1);
+        let looping = format!("{first} step = () => {{}}; while (again) {{");
+        check(&looping, "", "}", None);
+        check(&looping, "", &format!("{first} }}"), Some(5));
+        let capture = looping.replace("step", "origin");
+        check(&capture, "const step = origin;", "}", None);
+        check(
+            &capture,
+            "const step = origin;",
+            &format!("{} }}", first.replace("step", "origin")),
+            Some(5),
+        );
+        let original = first.replace("step", "origin");
+        for copy in [
+            "const step = origin;",
+            "let step = origin;",
+            "var step = origin;",
+            "const saved = origin; const step = saved;",
+        ] {
+            for noop in ["var origin = () => {};", "origin = () => {};"] {
+                check(&original, &format!("{noop} {copy}"), "", None);
+                check(&original, &format!("{copy} {noop}"), "", Some(5));
+                check(&original, &format!("{noop} {copy} {original}"), "", None);
+                check(&original, &format!("{noop} {original} {copy}"), "", Some(5));
+                check(&original, &format!("if (flag) {noop} {copy}"), "", Some(5));
+            }
+        }
+        let source = binding.replace("step", "origin");
+        let copy = "let step = origin;";
+        let reset = "step = () => {};";
+        for (before, warn) in [
+            ("origin = () => {}; {", false),
+            ("origin = () => {}; if (ready) {", false),
+            ("if (ready) origin = () => {}; {", true),
+            ("origin = () => {}; function later() {", true),
+            ("origin = () => {}; const later = () => {", true),
+        ] {
+            check(&source, &format!("{before} {copy}"), "}", warn.then_some(5));
+        }
+        check(&source, copy, reset, Some(5));
+        check(&source, &format!("{copy} {reset}"), "", None);
+        check(
+            &source,
+            &format!("{copy} origin = () => {{}};"),
+            "",
+            Some(5),
+        );
+        check(
+            &source,
+            &format!("origin = (t, h) => api.register(t, h); {copy}"),
+            "",
+            Some(5),
+        );
+        let replaced = format!("{first} step = () => {{}};");
+        for helper in [
+            "var step = () => {};",
+            "var before = 1, step = function() {}, after = 1;",
+            "var step = (function*() {});",
+            "var step = (() => {}) as any;",
+        ] {
+            check(&first, helper, "", None);
+            check(&replaced, helper, "", None);
+            check(&first, "", helper, Some(5));
+            check(&replaced, "", helper, None);
+            check(&first, &format!("{helper} {first}"), "", Some(5));
+            check(&first, &format!("if (flag) {helper}"), "", Some(5));
+            check(&first, &format!("if (flag) {{ {helper} }}"), "", Some(5));
+        }
+        check(&first, "var { step } = () => {};", "", Some(5));
+        for (function, warning) in [
+            ("(text, handler) => api.register(text, handler)", Some(5)),
+            ("function(t, h) { return api['register'](t, h); }", Some(5)),
+            ("function*(t, h) { yield api.register(t, h); }", Some(5)),
+            ("(...args) => api.register(...args)", Some(5)),
+            ("(t, h, x = api.register(t, h)) => {}", Some(5)),
+            ("({ x = api.register(text, handler) }) => {}", Some(5)),
+            ("(text: string, handler) => { /* empty */ ; }", None),
+            ("function(t, h) { /* empty */ }", None),
+            ("text => {}", None),
+        ] {
+            check(binding, &format!("step = {function};"), "", warning);
+            check(&replaced, &format!("var step = {function};"), "", warning);
+        }
+        let saved = format!("{first} var saved = step; step = () => {{}};");
+        for restore in [
+            "var step = saved;",
+            "var step = unknown();",
+            "var { x: step } = { x: saved };",
+            "var [step] = [saved];",
+        ] {
+            check(&saved, restore, "", Some(5));
+            check(&saved, "", restore, None);
+            check(&saved, &format!("{restore} step = () => {{}};"), "", None);
+        }
+        check(&saved, "var step;", "", None);
+        check(&saved, "{ let step = saved; }", "", None);
+        check("function later() {", "", &format!("}} {first}"), Some(5));
+        check("", "step = () => {};", &first, None);
+        for next in bindings {
+            let restore = next.replacen("let", "var", 1);
+            let helper = "step = () => {};";
+            check(&first, helper, &restore, None);
+            check(&first, &format!("{helper} {restore}"), "", Some(5));
+            check(&first, helper, &format!("\n{restore}\n  {call}"), Some(7));
+        }
+    }
+
+    fs::write(
+        root.join("barrel.ts"),
+        "export * from './absent'; export { defineFeature } from 'jest-cucumber';",
+    )
+    .unwrap();
+    for (copy, warn) in [
+        ("const step = origin;", true),
+        ("let step = origin; step = () => {};", false),
+        (
+            "let saved = origin; const step = saved; saved = () => {};",
+            false,
+        ),
+    ] {
+        let source = format!("import {{ register as origin }} from './barrel'; {copy} {call}");
+        let result = extract_written(root, "case.ts", &source, &mut session);
+        assert!(result.definitions.is_empty(), "{source}");
+        let warnings = result
+            .diagnostics
+            .iter()
+            .filter(|d| crate::source_adapter::is_completeness_diagnostic(d));
+        assert_eq!(warnings.count(), usize::from(warn), "{source}");
+    }
+}
+
+/// Only reached registration-shaped calls through missing package exports are incomplete.
+#[test]
+fn missing_package_registration_aliases_are_diagnostic_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("package.json"),
+        r##"{"name":"pkg","exports":{"./bridge":"./bridge.ts","./esm-*":"./esm-*.mjs","./*":{"require":"./*.cjs","import":"./valid.cjs"}}}"##,
+    )
+    .unwrap();
+    let partial = "const local = () => {}; module.exports = { sibling: Given, helper: () => {}, local, method() {} };";
+    let forward = "exports.register = require('./absent.cjs').register;";
+    for (name, body) in [
+        ("valid", "module.exports = { register: Given };"),
+        ("methods", "function register() {} module.exports = { sibling: Given, register, When: () => {}, 1() {} };"),
+        ("partial", partial),
+        ("forward", &format!("exports.sibling = Given; {forward}")),
+        ("sole", forward),
+        ("chain", "exports.register = require('./sole.cjs').register;"),
+        ("relay", "module.exports = require('./chain.cjs');"),
+        ("copy", "module.exports = require('./partial.cjs');"),
+        ("named", "exports.sibling = Given; exports.register = require('./copy.cjs').helper;"),
+        ("masked", "module.exports = { ...require('./relay.cjs'), register: () => {} };"),
+        ("lost", "module.exports = { ...require('./named.cjs') }; module.exports.register = require('./sole.cjs').register;"),
+        ("replaced", &format!("exports.register = () => {{}}; exports.sibling = Given; {forward}")),
+        ("indirect", "const register = require('./absent.cjs').register; module.exports = { sibling: Given, register };"),
+    ] {
+        fs::write(root.join(format!("{name}.cjs")), format!("const {{ Given }} = require('@cucumber/cucumber'); {body}")).unwrap();
+    }
+    fs::write(
+        root.join("other-helper.cjs"),
+        "module.exports = { helper: () => {} };",
+    )
+    .unwrap();
+    fs::write(
+        root.join("provider.mjs"),
+        "export { Given as helper } from '@cucumber/cucumber';",
+    )
+    .unwrap();
+    fs::write(
+        root.join("bridge.ts"),
+        "import { register } from './valid.cjs'; module.exports = { register };",
+    )
+    .unwrap();
+    fs::write(
+        root.join("esm-incomplete.mjs"),
+        "export { defineFeature as suite } from 'jest-cucumber'; export * from './absent.mjs';",
+    )
+    .unwrap();
+    let conflict = "export * from './other-helper.cjs';";
+    let explicit = "export { helper } from './partial.cjs';";
+    let star = "export * from './partial.cjs';";
+    let missing = "export { register as helper } from './absent.cjs';";
+    for (name, exports) in [
+        (
+            "named",
+            "export { helper as register } from './partial.cjs';",
+        ),
+        ("star", star),
+        (
+            "relay",
+            "export { helper as register } from './esm-star.mjs';",
+        ),
+        (
+            "provider",
+            &format!("{star} export * from './provider.mjs';"),
+        ),
+        ("conflict", &format!("{star} {conflict}")),
+        ("reverse", &format!("{conflict} {star}")),
+        ("nested", "export * from './esm-conflict.mjs';"),
+        (
+            "diamond",
+            &format!("{star} export * from './esm-star.mjs';"),
+        ),
+        ("winner", &format!("{explicit} {star} {conflict}")),
+        ("winner-last", &format!("{conflict} {star} {explicit}")),
+        ("before", &format!("{missing} {star}")),
+        ("after", &format!("{star} {missing}")),
+    ] {
+        fs::write(
+            root.join(format!("esm-{name}.mjs")),
+            format!("export {{ Given as sibling }} from '@cucumber/cucumber'; {exports}"),
+        )
+        .unwrap();
+    }
+    let mut session = TypeScriptExtractionSession::for_root(root, &[], &[]);
+    let binding = "const { register: step } = require('pkg/TARGET');";
+    let api = "const api = require('pkg/TARGET');";
+    let member = "const api = require('pkg/TARGET'); const step = api['register'];";
+    let alias = "const api = require('pkg/TARGET'); const { register: f } = api; const step = f;";
+    let external = "const { register: step } = require('external');";
+    let shadow = "function run(step) { step('parcel', () => ship()); }";
+    let mock = "const require = mock; const { register: step } = require('pkg/TARGET');";
+    let call = "step('parcel', () => ship());";
+    let mut check = |target: &str, declaration: &str, invocation: &str, incomplete: bool| {
+        let source = format!("{}\n  {invocation}", declaration.replace("TARGET", target));
+        let result = extract_written(root, "case.ts", &source, &mut session);
+        assert_eq!(
+            result.definitions.len(),
+            usize::from(matches!(target, "valid" | "bridge")),
+            "{source}"
+        );
+        let mut warnings = result
+            .diagnostics
+            .iter()
+            .filter(|d| crate::source_adapter::is_completeness_diagnostic(d));
+        if incomplete {
+            let warning = warnings
+                .next()
+                .unwrap_or_else(|| panic!("missing diagnostic for {source}"));
+            assert_eq!((warning.location.line, warning.location.column), (2, 3));
+            let package = format!("unresolved module `pkg/{target}`");
+            assert!(warning.message.contains(&package), "{warning:?}");
+        }
+        assert_eq!(warnings.count(), 0, "{source}: {:?}", result.diagnostics);
+    };
+    for (target, declaration, invocation, incomplete) in [
+        ("bridge", binding, call, false),
+        (
+            "esm-incomplete",
+            "import { missingSuite as run } from 'pkg/TARGET';",
+            "run(feature, test => test('parcel', () => ship()));",
+            true,
+        ),
+        ("valid", binding, call, false),
+        ("absent", binding, call, true),
+        ("partial", binding, call, true),
+        ("forward", binding, call, true),
+        ("sole", binding, call, true),
+        ("chain", binding, call, true),
+        ("relay", binding, call, true),
+        ("copy", api, "api.helper('x', () => ship());", false),
+        ("named", binding, call, false),
+        ("masked", binding, call, false),
+        ("lost", binding, call, true),
+        ("absent", binding, "step(`x${value}`, () => ship());", false),
+        ("absent", binding, "step(`parcel`, () => ship());", true),
+        (
+            "absent",
+            binding,
+            r"step(`x\${value}`, () => ship());",
+            true,
+        ),
+        ("replaced", binding, call, true),
+        ("indirect", binding, call, true),
+        ("absent", api, "api.register(/x/, {}, function() {});", true),
+        ("methods", binding, call, false),
+        ("partial", member, call, true),
+        ("partial", alias, call, true),
+        ("partial", api, "api.helper('x', () => ship());", false),
+        ("partial", api, "api.local('x', () => ship());", false),
+        ("partial", api, "api.method('x', () => ship());", false),
+        ("absent", binding, "step('message');", false),
+        ("absent", binding, "step(42, () => ship());", false),
+        ("absent", binding, shadow, false),
+        ("absent", mock, call, false),
+        ("absent", api, "api.then('x', () => ship());", false),
+        ("absent", external, call, false),
+    ] {
+        check(target, declaration, invocation, incomplete);
+    }
+
+    for (target, key, incomplete) in [
+        ("methods", "When", false),
+        ("methods", "Then", true),
+        ("valid", "'register'", false),
+        ("valid", "['register']", false),
+        ("partial", "'register'", true),
+        ("partial", "'helper'", false),
+        ("partial", r#"["he\u006cper"]"#, false),
+        ("partial", "[key]", false),
+        ("esm-named", "register", false),
+        ("esm-named", "helper", true),
+        ("esm-relay", "register", false),
+        ("esm-star", "helper", false),
+        ("esm-star", "'helper'", false),
+        ("esm-star", "register", true),
+        ("esm-provider", "helper", true),
+        ("esm-conflict", "helper", true),
+        ("esm-reverse", "helper", true),
+        ("esm-nested", "helper", true),
+        ("esm-diamond", "helper", false),
+        ("esm-winner", "helper", false),
+        ("esm-winner-last", "helper", false),
+        ("esm-before", "helper", true),
+        ("esm-after", "helper", true),
+    ] {
+        for value in ["require('pkg/TARGET')", "api"] {
+            let prefix = if value == "api" { api } else { "" };
+            let declaration = format!("{prefix} const {{ {key}: step }} = {value};");
+            check(target, &declaration, call, incomplete);
+        }
+    }
+
+    // A later unresolved spread invalidates earlier helper evidence, but a later helper restores its own key.
+    fs::write(
+        root.join("local.cjs"),
+        "const f = () => {}; exports.register = f;",
+    )
+    .unwrap();
+    fs::write(root.join("direct.cjs"), "exports.register = () => {};").unwrap();
+    fs::write(
+        root.join("incomplete.cjs"),
+        "module.exports = { ...require('./absent.cjs') };",
+    )
+    .unwrap();
+    for name in ["register", "other"] {
+        fs::write(
+            root.join(format!("{name}.cjs")),
+            format!("exports.{name} = require('./incomplete.cjs').original;"),
+        )
+        .unwrap();
+        fs::write(
+            root.join(format!("{name}-relay.cjs")),
+            format!("module.exports = require('./{name}.cjs');"),
+        )
+        .unwrap();
+    }
+    for (form, helper) in [
+        ("local", "...require('./local.cjs')"),
+        ("direct", "...require('./direct.cjs')"),
+        ("inline", "register: () => {}"),
+    ] {
+        for (child, affects_register) in [
+            ("absent", true),
+            ("sole", true),
+            ("register", true),
+            ("register-relay", true),
+            ("other", false),
+            ("other-relay", false),
+        ] {
+            let missing = format!("...require('./{child}.cjs')");
+            for (first, last, missing_last) in [
+                (helper, missing.as_str(), true),
+                (missing.as_str(), helper, false),
+            ] {
+                let target = format!("{form}-{child}-{missing_last}");
+                let body = format!("module.exports = {{ {first}, {last} }};");
+                fs::write(root.join(format!("{target}.cjs")), body).unwrap();
+                check(&target, binding, call, missing_last && affects_register);
+            }
+        }
+    }
+}
+
 /// Failures remain attached to the loader that selected the target, including local aliases.
 #[test]
 fn package_condition_diagnostics_keep_loader_provenance() {
@@ -984,27 +1438,66 @@ class MixedSteps {{
     }
 }
 
-/// Verify project path aliases resolve factory-created and renamed Playwright registrations exported by local fixtures.
-#[test]
-fn project_resolves_playwright_bdd_registrations_created_and_exported_by_local_fixture() {
+/// Create an isolated package for registration resolution.
+fn registration_project() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("package.json"), "{}").unwrap();
+    directory
+}
+
+/// Give the project a single sibling fixture module.
+fn registration_fixture(source: &str) -> tempfile::TempDir {
+    let directory = registration_project();
+    fs::write(directory.path().join("fixture.ts"), source).unwrap();
+    directory
+}
+
+/// Configure the project alias and the fixture reached through it.
+fn aliased_registration_project(source: &str) -> tempfile::TempDir {
+    let directory = registration_project();
     fs::create_dir_all(directory.path().join("fixtures")).unwrap();
     fs::create_dir_all(directory.path().join("steps")).unwrap();
-    fs::write(directory.path().join("package.json"), "{}").unwrap();
     fs::write(
         directory.path().join("tsconfig.json"),
         r#"{"compilerOptions":{"paths":{"~/*":["./*"]}}}"#,
     )
     .unwrap();
-    fs::write(
-        directory.path().join("fixtures/test.ts"),
+    fs::write(directory.path().join("fixtures/test.ts"), source).unwrap();
+    directory
+}
+
+/// Export an assertion factory alongside the Playwright registration.
+fn assertion_facade_project() -> tempfile::TempDir {
+    aliased_registration_project(
+        r#"
+import { createBdd } from 'playwright-bdd';
+export const { Then } = createBdd({});
+export const expect = createAssertionFactory();
+"#,
+    )
+}
+
+/// Read the step file and resolve its imports in a fresh project session.
+fn extract_project_steps(root: &Path, path: PathBuf) -> Extraction {
+    let file = SourceFile {
+        path,
+        language: TYPESCRIPT,
+    };
+    let source = fs::read_to_string(&file.path).unwrap();
+    let mut session = TypeScriptExtractionSession::for_root(root, &[], &[]);
+    extract_detailed_impl(&source, &file, &mut session).unwrap()
+}
+
+/// Verify project path aliases resolve factory-created and renamed Playwright registrations exported by local fixtures.
+#[test]
+fn project_resolves_playwright_bdd_registrations_created_and_exported_by_local_fixture() {
+    let directory = aliased_registration_project(
         r#"
 import { createBdd as makeBdd } from 'playwright-bdd';
 const test = {};
 export const { Given, When: Action, Then } = makeBdd(test);
 "#,
-    )
-    .unwrap();
+    );
     let path = directory.path().join("steps/example.steps.ts");
     fs::write(
         &path,
@@ -1016,14 +1509,7 @@ Then('the result is visible', () => verify());
 "#,
     )
     .unwrap();
-    let file = SourceFile {
-        path,
-        language: TYPESCRIPT,
-    };
-    let source = fs::read_to_string(&file.path).unwrap();
-    let mut session = TypeScriptExtractionSession::for_root(directory.path(), &[], &[]);
-
-    let extracted = extract_detailed_impl(&source, &file, &mut session).unwrap();
+    let extracted = extract_project_steps(directory.path(), path);
 
     assert!(extracted.diagnostics.is_empty());
     assert_eq!(extracted.definitions.len(), 3);
@@ -1039,24 +1525,7 @@ Then('the result is visible', () => verify());
 /// Verify resolved framework facades trust direct assertion imports across equivalent specifiers while rejecting namespace and unrelated assertions.
 #[test]
 fn resolved_framework_facades_provide_expect_import_provenance() {
-    let directory = tempfile::tempdir().unwrap();
-    fs::create_dir_all(directory.path().join("fixtures")).unwrap();
-    fs::create_dir_all(directory.path().join("steps")).unwrap();
-    fs::write(directory.path().join("package.json"), "{}").unwrap();
-    fs::write(
-        directory.path().join("tsconfig.json"),
-        r#"{"compilerOptions":{"paths":{"~/*":["./*"]}}}"#,
-    )
-    .unwrap();
-    fs::write(
-        directory.path().join("fixtures/test.ts"),
-        r#"
-import { createBdd } from 'playwright-bdd';
-export const { Then } = createBdd({});
-export const expect = createAssertionFactory();
-"#,
-    )
-    .unwrap();
+    let directory = assertion_facade_project();
     fs::write(
         directory.path().join("fixtures/lookalike.ts"),
         r#"
@@ -1136,23 +1605,14 @@ fn project_resolves_commonjs_playwright_bdd_factory_aliases() {
              export const { Given } = createBdd(test);\n",
         ),
     ] {
-        let directory = tempfile::tempdir().unwrap();
-        fs::write(directory.path().join("package.json"), "{}").unwrap();
-        fs::write(directory.path().join("fixture.ts"), fixture).unwrap();
+        let directory = registration_fixture(fixture);
         let path = directory.path().join(format!("{name}.steps.ts"));
         fs::write(
             &path,
             "import { Given } from './fixture';\nGiven('from cjs fixture', () => work());\n",
         )
         .unwrap();
-        let file = SourceFile {
-            path,
-            language: TYPESCRIPT,
-        };
-        let source = fs::read_to_string(&file.path).unwrap();
-        let mut session = TypeScriptExtractionSession::for_root(directory.path(), &[], &[]);
-
-        let extracted = extract_detailed_impl(&source, &file, &mut session).unwrap();
+        let extracted = extract_project_steps(directory.path(), path);
 
         assert!(extracted.diagnostics.is_empty(), "{name}");
         assert_eq!(extracted.definitions.len(), 1, "{name}");
@@ -1168,8 +1628,7 @@ fn project_resolves_reexported_runtime_registration_imports() {
         "const { Given: Setup } = require('@cucumber/cucumber');\nexport { Setup as Given };\n",
         "const { Given } = require('@cucumber/cucumber');\nexport { Given };\n",
     ] {
-        let directory = tempfile::tempdir().unwrap();
-        fs::write(directory.path().join("package.json"), "{}").unwrap();
+        let directory = registration_project();
         fs::write(directory.path().join("barrel.ts"), source).unwrap();
         let path = directory.path().join("example.steps.ts");
         fs::write(
@@ -1177,14 +1636,7 @@ fn project_resolves_reexported_runtime_registration_imports() {
             "import { Given } from './barrel';\nGiven('through import barrel', () => work());\n",
         )
         .unwrap();
-        let file = SourceFile {
-            path,
-            language: TYPESCRIPT,
-        };
-        let source = fs::read_to_string(&file.path).unwrap();
-        let mut session = TypeScriptExtractionSession::for_root(directory.path(), &[], &[]);
-
-        let extracted = extract_detailed_impl(&source, &file, &mut session).unwrap();
+        let extracted = extract_project_steps(directory.path(), path);
 
         assert!(extracted.diagnostics.is_empty(), "{source}");
         assert_eq!(extracted.definitions.len(), 1, "{source}");
@@ -1286,8 +1738,7 @@ fn configured_project_alias_resolves_inherited_base_url() {
 /// Verify chained registration and factory re-exports preserve their separate framework identities.
 #[test]
 fn project_resolves_chained_import_then_export_provenance() {
-    let directory = tempfile::tempdir().unwrap();
-    fs::write(directory.path().join("package.json"), "{}").unwrap();
+    let directory = registration_project();
     fs::write(
         directory.path().join("registration-source.ts"),
         "export { Given } from '@cucumber/cucumber';\n",
@@ -1320,14 +1771,7 @@ PlaywrightGiven('through a factory chain', () => act());
 "#,
     )
     .unwrap();
-    let file = SourceFile {
-        path,
-        language: TYPESCRIPT,
-    };
-    let source = fs::read_to_string(&file.path).unwrap();
-    let mut session = TypeScriptExtractionSession::for_root(directory.path(), &[], &[]);
-
-    let extracted = extract_detailed_impl(&source, &file, &mut session).unwrap();
+    let extracted = extract_project_steps(directory.path(), path);
 
     assert!(extracted.diagnostics.is_empty());
     assert_eq!(extracted.definitions.len(), 2);
@@ -1377,17 +1821,13 @@ fn failed_registration_modules_are_kept_and_clear_their_active_path() {
 /// Verify explicit trusted factory-result exports resolve while local `createBdd` lookalikes remain untrusted.
 #[test]
 fn project_resolves_explicit_exports_but_rejects_untrusted_create_bdd_lookalikes() {
-    let directory = tempfile::tempdir().unwrap();
-    fs::write(directory.path().join("package.json"), "{}").unwrap();
-    fs::write(
-        directory.path().join("fixture.ts"),
+    let directory = registration_fixture(
         r#"
 import { createBdd } from 'playwright-bdd';
 const { Given: Setup } = createBdd(test);
 export { Setup as Given };
 "#,
-    )
-    .unwrap();
+    );
     fs::write(
         directory.path().join("lookalike.ts"),
         r#"
@@ -1424,16 +1864,12 @@ export const { Given } = createBdd();
 /// Verify transparent wrappers around factory results preserve registration provenance through star exports.
 #[test]
 fn project_resolves_wrapped_create_bdd_results_through_star_exports() {
-    let directory = tempfile::tempdir().unwrap();
-    fs::write(directory.path().join("package.json"), "{}").unwrap();
-    fs::write(
-        directory.path().join("fixture.ts"),
+    let directory = registration_fixture(
         r#"
 import { createBdd } from 'playwright-bdd';
 export const { Given } = (createBdd(test) as ReturnType<typeof createBdd>)!;
 "#,
-    )
-    .unwrap();
+    );
     fs::write(
         directory.path().join("barrel.ts"),
         "export * from './fixture';\n",
@@ -1445,14 +1881,7 @@ export const { Given } = (createBdd(test) as ReturnType<typeof createBdd>)!;
         "import { Given } from './barrel';\nGiven('through a barrel', () => work());\n",
     )
     .unwrap();
-    let file = SourceFile {
-        path,
-        language: TYPESCRIPT,
-    };
-    let source = fs::read_to_string(&file.path).unwrap();
-    let mut session = TypeScriptExtractionSession::for_root(directory.path(), &[], &[]);
-
-    let extracted = extract_detailed_impl(&source, &file, &mut session).unwrap();
+    let extracted = extract_project_steps(directory.path(), path);
 
     assert!(extracted.diagnostics.is_empty());
     assert_eq!(extracted.definitions.len(), 1);
@@ -1463,30 +1892,19 @@ export const { Given } = (createBdd(test) as ReturnType<typeof createBdd>)!;
 /// Verify type-only factory imports cannot supply runtime registrations and produce unresolved diagnostics.
 #[test]
 fn project_does_not_trust_type_only_create_bdd_imports() {
-    let directory = tempfile::tempdir().unwrap();
-    fs::write(directory.path().join("package.json"), "{}").unwrap();
-    fs::write(
-        directory.path().join("fixture.ts"),
+    let directory = registration_fixture(
         r#"
 import { type createBdd as Factory } from 'playwright-bdd';
 export const { Given } = Factory(test);
 "#,
-    )
-    .unwrap();
+    );
     let path = directory.path().join("example.steps.ts");
     fs::write(
         &path,
         "import { Given } from './fixture';\nGiven('not trusted', () => work());\n",
     )
     .unwrap();
-    let file = SourceFile {
-        path,
-        language: TYPESCRIPT,
-    };
-    let source = fs::read_to_string(&file.path).unwrap();
-    let mut session = TypeScriptExtractionSession::for_root(directory.path(), &[], &[]);
-
-    let extracted = extract_detailed_impl(&source, &file, &mut session).unwrap();
+    let extracted = extract_project_steps(directory.path(), path);
 
     assert!(extracted.definitions.is_empty());
     assert_eq!(extracted.diagnostics.len(), 1);
@@ -1985,17 +2403,32 @@ Then('default assertion import', ({ state }) => check(state).toBe('ready'));
     ];
 
     for source in cases {
-        let definitions = extract_ts(source);
-        assert_eq!(definitions.len(), 1, "{source}");
+        assert_single_expect_to_be(source);
+    }
+}
+
+/// Require exactly one recognized expectation in the sole definition.
+fn assert_single_expect_to_be(source: &str) {
+    let definitions = extract_ts(source);
+    assert_eq!(definitions.len(), 1, "{source}");
+    let events = &definitions[0].handler.behavior_signature;
+    assert_eq!(events.len(), 1, "{source}");
+    assert!(
+        events[0].starts_with("assert:expect#toBe:"),
+        "{source}: {events:?}"
+    );
+}
+
+/// Check assertion trust independently for both registrations in source order.
+fn assert_expect_trust(source: &str, expected: [bool; 2]) {
+    let definitions = extract_ts(source);
+    assert_eq!(definitions.len(), expected.len(), "{source}");
+    for (definition, trusted) in definitions.iter().zip(expected) {
+        let events = &definition.handler.behavior_signature;
         assert_eq!(
-            definitions[0].handler.behavior_signature.len(),
-            1,
-            "{source}"
-        );
-        assert!(
-            definitions[0].handler.behavior_signature[0].starts_with("assert:expect#toBe:"),
-            "{source}: {:?}",
-            definitions[0].handler.behavior_signature
+            events.iter().any(|event| event.starts_with("assert:")),
+            trusted,
+            "{source}: {events:?}"
         );
     }
 }
@@ -2202,26 +2635,7 @@ Then('CJS namespace occupies expect', ({ state }) => expect(state).toBe('ready')
 Then('CJS namespace property remains trusted', ({ state }) => expect.expect(state).toBe('ready'));
 "#,
     ] {
-        let definitions = extract_ts(source);
-        assert_eq!(definitions.len(), 2, "{source}");
-        assert!(
-            definitions[0]
-                .handler
-                .behavior_signature
-                .iter()
-                .all(|event| !event.starts_with("assert:")),
-            "{source}: {:?}",
-            definitions[0].handler.behavior_signature
-        );
-        assert!(
-            definitions[1]
-                .handler
-                .behavior_signature
-                .iter()
-                .any(|event| event.starts_with("assert:")),
-            "{source}: {:?}",
-            definitions[1].handler.behavior_signature
-        );
+        assert_expect_trust(source, [false, true]);
     }
 }
 
@@ -2392,27 +2806,7 @@ import {{ Given }} from '@cucumber/cucumber';
 Given('ambient remains trusted outside the class', ({{ state }}) => expect(state).toBe('ready'));
 "#
         );
-        let definitions = extract_ts(&source);
-        assert_eq!(definitions.len(), 2, "{source}");
-        assert!(
-            definitions[0]
-                .handler
-                .behavior_signature
-                .iter()
-                .all(|event| !event.starts_with("assert:")),
-            "{source}: {:?}",
-            definitions[0].handler.behavior_signature
-        );
-        assert_eq!(
-            definitions[1]
-                .handler
-                .behavior_signature
-                .iter()
-                .any(|event| event.starts_with("assert:")),
-            class.starts_with("const "),
-            "{source}: {:?}",
-            definitions[1].handler.behavior_signature
-        );
+        assert_expect_trust(&source, [false, class.starts_with("const ")]);
     }
 }
 
@@ -2522,18 +2916,7 @@ import check = require('expect');
 Then('TypeScript import require binding', ({ state }) => check(state).toBe('ready'));
 "#,
     ] {
-        let definitions = extract_ts(source);
-        assert_eq!(definitions.len(), 1, "{source}");
-        assert_eq!(
-            definitions[0].handler.behavior_signature.len(),
-            1,
-            "{source}"
-        );
-        assert!(
-            definitions[0].handler.behavior_signature[0].starts_with("assert:expect#toBe:"),
-            "{source}: {:?}",
-            definitions[0].handler.behavior_signature
-        );
+        assert_single_expect_to_be(source);
     }
 }
 
@@ -5470,25 +5853,7 @@ Then('namespaced matcher', ({{ state }}) =>
 /// even though `import { expect } from '~/fixtures/test'` is trusted.
 #[test]
 fn facade_require_imports_bind_namespaces_without_assertion_trust() {
-    let directory = tempfile::tempdir().unwrap();
-    fs::create_dir_all(directory.path().join("fixtures")).unwrap();
-    fs::create_dir_all(directory.path().join("steps")).unwrap();
-    fs::write(directory.path().join("package.json"), "{}").unwrap();
-    fs::write(
-        directory.path().join("tsconfig.json"),
-        r#"{"compilerOptions":{"paths":{"~/*":["./*"]}}}"#,
-    )
-    .unwrap();
-    fs::write(
-        directory.path().join("fixtures/test.ts"),
-        r#"
-import { createBdd } from 'playwright-bdd';
-export const { Then } = createBdd({});
-export const expect = createAssertionFactory();
-"#,
-    )
-    .unwrap();
-    let path = directory.path().join("steps/example.steps.ts");
+    let directory = assertion_facade_project();
     let source = r#"
 import { Then } from '~/fixtures/test';
 import { expect } from '~/fixtures/test';
@@ -5496,14 +5861,13 @@ import facade = require('~/fixtures/test');
 Then('a named facade import is trusted', ({ state }) => expect(state).toBe('ready'));
 Then('a facade require namespace is not', ({ state }) => facade.expect(state).toBe('ready'));
 "#;
-    fs::write(&path, source).unwrap();
-    let file = SourceFile {
-        path,
-        language: TYPESCRIPT,
-    };
     let mut session = TypeScriptExtractionSession::for_root(directory.path(), &[], &[]);
-
-    let extracted = extract_detailed_impl(source, &file, &mut session).unwrap();
+    let extracted = extract_written(
+        directory.path(),
+        "steps/example.steps.ts",
+        source,
+        &mut session,
+    );
 
     assert_eq!(extracted.definitions.len(), 2);
     assert!(

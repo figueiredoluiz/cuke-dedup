@@ -9,7 +9,9 @@ impl ProjectResolution {
         specifier: &str,
         root: &Path,
     ) -> Result<Option<PathBuf>> {
-        self.resolve_for(importer, specifier, root, ModuleMode::Import)
+        Ok(self
+            .resolve_for(importer, specifier, root, ModuleMode::Import)?
+            .path)
     }
 }
 
@@ -1224,7 +1226,7 @@ fn package_export_targets_outside_the_analysis_root_are_refused() {
     };
 
     let error = ProjectResolution::for_root(&root)
-        .resolve_package_entry(&package, "", &root, ModuleMode::Import)
+        .resolve_package_entry(&package, "", &root, ModuleMode::Import, &mut false)
         .unwrap_err();
     assert!(
         error

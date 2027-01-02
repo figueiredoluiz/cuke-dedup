@@ -1,4 +1,7 @@
-use super::assertions::{is_module_declaration, BindingScopes, FileScopes, RequireBindings};
+use super::assertions::{
+    collect_binding_names, is_module_declaration, nearest_function_scope, BindingScopes,
+    FileScopes, RequireBindings,
+};
 use super::ast::{
     call_string_argument, export_has_runtime_bindings, import_has_runtime_bindings,
     import_has_runtime_module_reference, import_module, import_requires_loader,
@@ -56,12 +59,24 @@ type BindingKey = (String, usize);
 struct UnresolvedNamespace {
     request: ModuleRequest,
     require_call: bool,
+    package_names: Option<Rc<BTreeSet<String>>>,
 }
 
 impl UnresolvedNamespace {
     /// CommonJS values may be promises. A failed lookup alone cannot identify their then method as a step.
     fn registration(&self, member: &str) -> Option<&ModuleRequest> {
-        (REGISTRATIONS.contains(&member) && !(self.require_call && member == "then"))
+        (REGISTRATIONS.contains(&member)
+            && !(self.require_call && member == "then")
+            && self
+                .package_names
+                .as_ref()
+                .is_none_or(|names| !names.contains(member)))
+        .then_some(&self.request)
+    }
+
+    /// A missing package member warrants a call-shape check, never registration authority.
+    fn partial(&self, member: &str) -> Option<&ModuleRequest> {
+        (member != "then" && !self.package_names.as_ref()?.contains(member))
             .then_some(&self.request)
     }
 }
@@ -78,8 +93,10 @@ struct ScopedRegistrations {
     factories: BTreeSet<BindingKey>,
     /// Bindings that name a registration of a module that failed to resolve, with that module.
     unresolved_aliases: BTreeMap<BindingKey, ModuleRequest>,
-    /// Unmatched ESM names from a partial star, requiring a callback-shaped call.
-    partial_star_aliases: BTreeMap<BindingKey, PartialStarAlias>,
+    /// Unmatched exports that require a callback-shaped call.
+    partial_aliases: BTreeMap<BindingKey, PartialAlias>,
+    /// Evidence for calls to local helpers that replace a partial CommonJS binding.
+    writes: BTreeMap<BindingKey, BindingWrites>,
     /// Bindings that name a namespace or default import of a module that failed to resolve.
     unresolved_namespaces: BTreeMap<BindingKey, UnresolvedNamespace>,
 }
@@ -94,7 +111,8 @@ impl ScopedRegistrations {
             namespaces: BTreeMap::new(),
             factories: BTreeSet::new(),
             unresolved_aliases: BTreeMap::new(),
-            partial_star_aliases: BTreeMap::new(),
+            partial_aliases: BTreeMap::new(),
+            writes: BTreeMap::new(),
             unresolved_namespaces: BTreeMap::new(),
         }
     }
@@ -146,9 +164,17 @@ impl ScopedRegistrations {
         self.evidence(&self.unresolved_aliases, node, name)
     }
 
-    /// Returns an uncertain static-star source only for the nearest runtime binding.
-    fn partial_star_alias(&self, node: Node<'_>, name: &str) -> Option<&PartialStarAlias> {
-        self.evidence(&self.partial_star_aliases, node, name)
+    /// A copy observes the binding at its initializer, even when called after a later write.
+    fn partial_alias(&self, node: Node<'_>, name: &str, usage: Node<'_>) -> Option<&PartialAlias> {
+        let alias = self.evidence(&self.partial_aliases, node, name)?;
+        if alias.request.1 == ModuleMode::Require
+            && self
+                .evidence(&self.writes, node, name)
+                .is_some_and(|writes| writes.replaced_before(usage))
+        {
+            return None; // pattern-ok: this use observes a proven no-op replacement.
+        }
+        Some(alias)
     }
 
     /// Returns the unresolved module behind the name's nearest lexical binding, when that binding
@@ -157,7 +183,27 @@ impl ScopedRegistrations {
         self.evidence(&self.unresolved_namespaces, node, name)
     }
 
-    /// Associate only registration keys with the failed lookup at each destructured binding.
+    /// Keeps known registrations distinct from members that still need a call-shape check.
+    fn unresolved_member(
+        &mut self,
+        key: BindingKey,
+        namespace: &UnresolvedNamespace,
+        member: &str,
+    ) {
+        if let Some(request) = namespace.registration(member) {
+            self.unresolved_aliases.insert(key, request.clone());
+        } else if let Some(request) = namespace.partial(member) {
+            self.partial_aliases.insert(
+                key,
+                PartialAlias {
+                    request: request.clone(),
+                    reason: MISSING_PACKAGE_EXPORT.to_owned(),
+                },
+            );
+        }
+    }
+
+    /// Retains the exported name even when the local binding is renamed.
     fn unresolved_pattern(
         &mut self,
         pattern: Node<'_>,
@@ -165,10 +211,7 @@ impl ScopedRegistrations {
         namespace: &UnresolvedNamespace,
     ) {
         for (member, local) in pattern_bindings(pattern, source) {
-            if let Some(request) = namespace.registration(member) {
-                let key = self.key(pattern, local);
-                self.unresolved_aliases.insert(key, request.clone());
-            }
+            self.unresolved_member(self.key(pattern, local), namespace, &member);
         }
     }
 
@@ -259,6 +302,8 @@ struct RegistrationDiscovery<'tree> {
     shadowed_defaults: BTreeSet<String>,
     unresolved_reasons: BTreeMap<ModuleRequest, UnresolvedModuleReason>,
     partial_stars: BTreeMap<String, PartialStar>,
+    /// Share the selected require target's names across bindings in this source file.
+    package_names: BTreeMap<String, Rc<BTreeSet<String>>>,
     /// Local identifiers proven to be Playwright-BDD's `createBdd` export.
     create_bdd_factories: BTreeSet<String>,
     /// Locally declared functions that may forward to a registration, resolved after imports.
@@ -274,9 +319,12 @@ struct PartialStar {
     runtime_names: BTreeSet<String>,
 }
 
+pub(super) const MISSING_PACKAGE_EXPORT: &str =
+    "the selected package target does not provide a verifiable registration";
+
 #[derive(Clone)]
-struct PartialStarAlias {
-    module: String,
+struct PartialAlias {
+    request: ModuleRequest,
     reason: String,
 }
 
@@ -365,22 +413,48 @@ pub(super) fn unresolved_registration_module<'a>(
     }
 }
 
-/// Returns the exact missing-star cause bound to a reached callback-shaped named import.
-pub(super) fn partial_star_registration<'a>(
+/// Checks uncertain named exports at the call, preserving the loader and the original cause.
+pub(super) fn partial_registration<'a>(
     call: Node<'_>,
     function: Node<'_>,
     source: &[u8],
     registrations: &'a RegistrationNames,
-) -> Option<(&'a str, &'a str)> {
-    let RegistrationCallee::Identifier(name) = registration_callee(function, source)? else {
-        return None;
+) -> Option<(&'a ModuleRequest, &'a str)> {
+    let scoped = &registrations.scoped;
+    let (request, reason) = match registration_callee(function, source)? {
+        RegistrationCallee::Identifier(name) => {
+            let alias = scoped.partial_alias(function, name, call)?;
+            (&alias.request, alias.reason.as_str())
+        }
+        RegistrationCallee::Property { object, name } => {
+            let namespace = scoped.unresolved_namespace(object, node_text(object, source))?;
+            (namespace.partial(&name)?, MISSING_PACKAGE_EXPORT)
+        }
     };
-    registration_arguments(call)
-        .and_then(|arguments| arguments.get(1).copied())
-        .and_then(unwrap_registration_callee)
-        .filter(|callback| matches!(callback.kind(), "arrow_function" | "function_expression"))?;
-    let alias = registrations.scoped.partial_star_alias(function, name)?;
-    Some((alias.module.as_str(), alias.reason.as_str()))
+    let arguments = registration_arguments(call)?;
+    let candidates = if request.1 == ModuleMode::Require {
+        let matcher = unwrap_registration_callee(*arguments.first()?)?;
+        if !matches!(matcher.kind(), "string" | "template_string" | "regex")
+            || first_named_kind(matcher, "template_substitution").is_some()
+        {
+            return None;
+        }
+        match arguments.as_slice() {
+            [_, _] => arguments.as_slice(),
+            [_, options, _] if unwrap_registration_callee(*options)?.kind() == "object" => {
+                arguments.as_slice()
+            }
+            _ => return None, // pattern-ok: unrelated call shapes provide no registration evidence.
+        }
+    } else {
+        // pattern-ok: ESM feature callbacks only consider the feature and its following callback.
+        arguments.get(..2)?
+    };
+    matches!(
+        registration_handler(candidates)?.kind(),
+        "arrow_function" | "function_expression"
+    )
+    .then_some((request, reason))
 }
 
 /// Decodes identifier, member, or static-string subscript callees after removing supported transparent wrappers.
@@ -640,15 +714,12 @@ pub(super) fn detect_registrations(
                 discovered.aliases.insert(local.to_owned(), registration);
             }
         }
-        if let Some(request) = discovered
+        if let Some(value) = discovered
             .scoped
             .unresolved_namespace(*name, namespace)
-            .and_then(|value| value.registration(member))
+            .cloned()
         {
-            discovered
-                .scoped
-                .unresolved_aliases
-                .insert(key, request.clone());
+            discovered.scoped.unresolved_member(key, &value, member);
         }
     }
 
@@ -659,17 +730,14 @@ pub(super) fn detect_registrations(
             if object.kind() != "identifier" {
                 continue;
             }
-            if let Some(request) = discovered
+            if let Some(namespace) = discovered
                 .scoped
                 .unresolved_namespace(object, node_text(object, source))
                 .filter(|namespace| namespace.require_call)
-                .and_then(|namespace| namespace.registration(&name))
+                .cloned()
             {
                 let key = discovered.scoped.key(local, node_text(local, source));
-                discovered
-                    .scoped
-                    .unresolved_aliases
-                    .insert(key, request.clone());
+                discovered.scoped.unresolved_member(key, &namespace, &name);
             }
         }
     }
@@ -760,21 +828,33 @@ pub(super) fn detect_registrations(
                     .insert(key.clone(), module)
                     .is_none();
             }
-            let target_key = discovered.scoped.key(*target, target_name);
-            if !discovered.wrapper_writes.contains(&key)
-                && !discovered.wrapper_writes.contains(&target_key)
+            // A declaration snapshots the source. Assignment expressions do not
+            // establish new partial aliases.
+            let Some(declaration) = target
+                .parent()
+                .filter(|node| node.kind() == "variable_declarator")
+            else {
+                continue;
+            };
+            let Some(alias) = discovered
+                .scoped
+                .partial_alias(*target, target_name, declaration)
+            else {
+                continue;
+            };
+            // CommonJS diagnostics check writes at each use. Keep the existing
+            // whole-binding restriction for copies of ESM imports.
+            if alias.request.1 == ModuleMode::Require
+                || (!discovered.wrapper_writes.contains(&key)
+                    && !discovered
+                        .wrapper_writes
+                        .contains(&discovered.scoped.key(*target, target_name)))
             {
-                if let Some(alias) = discovered
+                changed |= discovered
                     .scoped
-                    .partial_star_alias(*target, target_name)
-                    .cloned()
-                {
-                    changed |= discovered
-                        .scoped
-                        .partial_star_aliases
-                        .insert(key, alias)
-                        .is_none();
-                }
+                    .partial_aliases
+                    .insert(key, alias.clone())
+                    .is_none();
             }
         }
     }
@@ -1132,6 +1212,7 @@ fn collect_unresolved_imports(
                 UnresolvedNamespace {
                     request: (module.to_owned(), mode),
                     require_call: false,
+                    package_names: None,
                 },
             );
         }
@@ -1160,10 +1241,10 @@ fn collect_partial_star_imports(
                     .map(|target| format!("`{target}`"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                scoped.partial_star_aliases.insert(
+                scoped.partial_aliases.insert(
                     (local.to_owned(), scoped.root),
-                    PartialStarAlias {
-                        module: module.to_owned(),
+                    PartialAlias {
+                        request: (module.to_owned(), ModuleMode::Import),
                         reason: format!("static star target {targets} could not be resolved"),
                     },
                 );
@@ -1286,9 +1367,7 @@ fn collect_shadowing_imports(
     }
 }
 
-/// Resolves a non-supported (project-local) module specifier through the registration resolver, as
-/// the ESM import path does, recording an unresolved reason and merging framework/module-path
-/// provenance. Returns the resolved exports, or `None` when the specifier is unresolvable.
+/// Resolves local registrations, their provenance and any source-local failure.
 fn resolve_local_module_exports<'tree>(
     (node, source): (Node<'tree>, &[u8]),
     module: &str,
@@ -1300,7 +1379,12 @@ fn resolve_local_module_exports<'tree>(
 ) -> Result<Option<RegistrationExports>> {
     let mode = ModuleMode::for_reference(node);
     let outcome = resolver.registration_exports_for(file_path, module, mode)?;
-    if mode == ModuleMode::Import
+    if outcome.check_package_members {
+        discovered
+            .package_names
+            .entry(module.to_owned())
+            .or_insert_with(|| Rc::new(outcome.runtime_names));
+    } else if mode == ModuleMode::Import
         && (!outcome.missing_star_targets.is_empty() || !outcome.missing_named_targets.is_empty())
         && outcome.resolution.as_ref().is_some_and(|resolution| {
             super::framework_callbacks::uses_callbacks(resolution.framework)
@@ -1373,6 +1457,33 @@ fn collect_variable_registration<'tree>(
             return Ok(());
         };
 
+        // Only var can reinitialize the same binding. A pattern does not assign the
+        // initializer itself to its names, so it can only end a previous proof.
+        if declaration
+            .parent()
+            .is_some_and(|parent| parent.kind() == "variable_declaration")
+        {
+            if name.kind() == "identifier" && is_noop_function(value) {
+                let key = discovered.scoped.key(name, node_text(name, source));
+                discovered
+                    .scoped
+                    .writes
+                    .entry(key)
+                    .or_default()
+                    .record_value(declaration, true);
+            } else if !discovered.scoped.writes.is_empty() {
+                let mut bindings = BTreeSet::new();
+                collect_binding_names(name, source, &mut bindings);
+                for binding in bindings {
+                    let key = discovered.scoped.key(name, &binding);
+                    if let Some(writes) = discovered.scoped.writes.get_mut(&key) {
+                        // A loop can reach an earlier use again after this initializer.
+                        writes.record_value(declaration, false);
+                    }
+                }
+            }
+        }
+
         if value.kind() == "call_expression" {
             let function = call_name(value, source);
             let create_bdd = function.is_some_and(|name| {
@@ -1402,10 +1513,12 @@ fn collect_variable_registration<'tree>(
                             effective_framework,
                             module_paths,
                         )?;
-                        if resolved.is_none() {
+                        let package_names = discovered.package_names.get(module).cloned();
+                        if resolved.is_none() || package_names.is_some() {
                             let missing = UnresolvedNamespace {
                                 request: (module.to_owned(), ModuleMode::Require),
                                 require_call: true,
+                                package_names,
                             };
                             if name.kind() == "object_pattern" {
                                 discovered.scoped.unresolved_pattern(name, source, &missing);
@@ -1616,6 +1729,112 @@ fn collect_named_binding_aliases(
     }
 }
 
+/// Completed writes to a binding. Only a definite function replacement can silence a call.
+#[derive(Default)]
+struct BindingWrites {
+    block: Option<usize>,
+    assignments: BTreeMap<usize, bool>,
+    uncertain: bool,
+}
+
+impl BindingWrites {
+    /// Record the value only after the assignment has completed.
+    fn record(&mut self, target: Node<'_>) {
+        let Some(assignment) = target
+            .parent()
+            .filter(|node| node.kind() == "assignment_expression")
+        else {
+            self.uncertain = true;
+            return;
+        };
+        let helper = assignment
+            .child_by_field_name("right")
+            .is_some_and(is_noop_function);
+        self.record_value(assignment, helper);
+    }
+
+    /// Both assignments and initialized var declarations can replace the callee.
+    fn record_value(&mut self, write: Node<'_>, helper: bool) {
+        let Some(block) = statement_list(write) else {
+            self.uncertain = true;
+            return;
+        };
+        self.uncertain |= *self.block.get_or_insert(block) != block;
+        self.assignments.insert(write.end_byte(), helper);
+    }
+
+    /// The preceding assignment must overwrite this alias on the path to this use.
+    fn replaced_before(&self, usage: Node<'_>) -> bool {
+        if self.uncertain
+            || !self
+                .assignments
+                .range(..=usage.start_byte())
+                .next_back()
+                .is_some_and(|(_, &helper)| helper)
+        {
+            return false;
+        }
+        // A reached inner block follows the earlier write in its enclosing
+        // statement list. Function bodies and instance fields can run later.
+        let boundary = nearest_function_scope(usage.parent());
+        std::iter::successors(usage.parent(), |node| node.parent())
+            .take_while(|node| Some(*node) != boundary && node.kind() != "class_body")
+            .any(|node| Some(node.id()) == self.block)
+    }
+}
+
+/// A replacement can still forward a registration from its body or a parameter default.
+/// Suppress diagnostics only for an empty function with plain parameter bindings.
+fn is_noop_function(value: Node<'_>) -> bool {
+    // fail-closed: an unknown or incomplete value cannot silence a warning.
+    let Some(function) = unwrap_registration_callee(value).filter(|node| {
+        matches!(
+            node.kind(),
+            "arrow_function" | "function_expression" | "generator_function"
+        ) && !node.has_error()
+    }) else {
+        return false;
+    };
+    let plain = if let Some(parameters) = function.child_by_field_name("parameters") {
+        parameters
+            .named_children(&mut parameters.walk())
+            .all(|param| {
+                matches!(param.kind(), "identifier" | "comment")
+                    || (matches!(param.kind(), "required_parameter" | "optional_parameter")
+                        && param
+                            .child_by_field_name("pattern")
+                            .is_some_and(|pattern| pattern.kind() == "identifier")
+                        && param.child_by_field_name("value").is_none()
+                        && param.child_by_field_name("decorator").is_none())
+            })
+    } else {
+        function
+            .child_by_field_name("parameter")
+            .is_some_and(|parameter| parameter.kind() == "identifier")
+    };
+    plain
+        && function.child_by_field_name("body").is_some_and(|body| {
+            body.kind() == "statement_block"
+                && body
+                    .named_children(&mut body.walk())
+                    .all(|node| matches!(node.kind(), "comment" | "empty_statement"))
+        })
+}
+
+/// A standalone expression or declarator shares execution order with its statement list.
+fn statement_list(expression: Node<'_>) -> Option<usize> {
+    let statement = expression.parent().filter(|node| {
+        matches!(
+            node.kind(),
+            "expression_statement" | "variable_declaration" | "lexical_declaration"
+        )
+    })?;
+    statement
+        .parent()
+        .filter(|node| matches!(node.kind(), "program" | "statement_block"))
+        .map(|node| node.id())
+}
+
 /// Records binding writes through supported assignment patterns; property writes do not replace wrapper identity.
 fn collect_wrapper_writes(
     node: Node<'_>,
@@ -1624,9 +1843,14 @@ fn collect_wrapper_writes(
 ) {
     match node.kind() {
         "identifier" | "shorthand_property_identifier_pattern" => {
+            let key = discovered.scoped.key(node, node_text(node, source));
+            discovered.wrapper_writes.insert(key.clone());
             discovered
-                .wrapper_writes
-                .insert(discovered.scoped.key(node, node_text(node, source)));
+                .scoped
+                .writes
+                .entry(key)
+                .or_default()
+                .record(node);
         }
         "pair_pattern" | "assignment_pattern" | "object_assignment_pattern" => {
             if let Some(value) = node
@@ -1754,7 +1978,7 @@ fn collect_pattern_aliases(
     create_bdd_factories: &mut BTreeSet<String>,
 ) {
     for (original, alias) in pattern_bindings(pattern, source) {
-        if let Some(registration) = exports.get(original) {
+        if let Some(registration) = exports.get(original.as_ref()) {
             // A destructured factory (Playwright-BDD's `createBdd`) enters the factory path, as
             // it does for an ESM import; every other export is a call alias.
             if registration.kind == RegistrationExportKind::Factory {
@@ -1771,7 +1995,7 @@ fn collect_pattern_aliases(
 fn pattern_bindings<'source>(
     pattern: Node<'_>,
     source: &'source [u8],
-) -> Vec<(&'source str, &'source str)> {
+) -> Vec<(Cow<'source, str>, &'source str)> {
     let mut cursor = pattern.walk();
     pattern
         .named_children(&mut cursor)
@@ -1785,7 +2009,17 @@ fn pattern_bindings<'source>(
                 .map(|local| (local, local)),
             _ => None, // fail-closed: a rest element's member calls report by name
         })
-        .map(|(original, local)| (node_text(original, source), node_text(local, source)))
+        .filter_map(|(key, local)| {
+            let member = match key.kind() {
+                "string" => Cow::Owned(static_string_key(key, source)?),
+                "computed_property_name" => {
+                    let value = unwrap_registration_callee(key.named_child(0)?)?;
+                    Cow::Owned(static_string_key(value, source)?)
+                }
+                _ => Cow::Borrowed(node_text(key, source)),
+            };
+            Some((member, node_text(local, source)))
+        })
         .filter(|(_, local)| local.chars().all(is_identifier_character))
         .collect()
 }
