@@ -9,6 +9,6 @@
     "type": "git",
     "url": "git+https://github.com/figueiredoluiz/cuke-dedup.git"
   },
-  "homepage": "https://cukededup.dev/",
+  "homepage": "https://cukededup.dev",
   "license": "MIT"
 }
