@@ -5111,6 +5111,12 @@
           "behaviorClass": "language-specific-api"
         },
         {
+          "name": "cyclic_aliases_preserve_explicit_export_precedence",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: explicit ESM exports take precedence over star exports. Semantic residue: the load-cycle group covers cyclic Ruby loads.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "cycles_do_not_poison_context_dependent_export_results",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: tsconfig/JSONC, package maps and workspace resolution (`cycles do not poison context dependent export results`). Semantic residue: Ruby load-path resolution and cycles are pinned by the `load-provider-root` and `load-cycle` groups.",
@@ -7623,6 +7629,12 @@
           "name": "partial_registration_barrels_keep_known_groups_and_report_the_cutoff",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: ESM and CommonJS registration re-exports have a module-depth limit. Semantic residue: registration_module_budget_is_shared_across_definition_files maps to the corresponding Ruby load-budget test.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
+          "name": "strict_barrel_cycles_preserve_resolved_registrations",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: ESM and CommonJS barrels can re-export a binding under another name. Semantic residue: the load-cycle group covers cyclic Ruby loads.",
           "behaviorClass": "language-specific-api"
         },
         {

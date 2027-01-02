@@ -391,6 +391,87 @@ fn cached_cutoff_keeps_an_active_sibling_out_of_registration_aliases() {
     }
 }
 
+/// Cyclic aliases respect explicit ESM bindings and the order of CommonJS copies.
+#[test]
+fn cyclic_aliases_preserve_explicit_export_precedence() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for (name, source) in [
+        (
+            "known.cjs",
+            "exports.Alias = require('@cucumber/cucumber').Given;",
+        ),
+        (
+            "first.cjs",
+            "exports.Alias = require('./settled.cjs').Alias;",
+        ),
+        (
+            "last.cjs",
+            "exports.Alias = require('./pending.cjs').Alias;",
+        ),
+        (
+            "settled.cjs",
+            "Object.assign(module.exports, require('./first.cjs'), require('./known.cjs'));",
+        ),
+        (
+            "pending.cjs",
+            "Object.assign(module.exports, require('./known.cjs'), require('./last.cjs'));",
+        ),
+        ("helper.cjs", "function help() {} exports.Alias = help;"),
+        ("back.cjs", "exports.Alias = require('./combined.cjs').Alias;"),
+        ("combined.cjs", "exports.Seed = require('@cucumber/cucumber').Given; Object.assign(module.exports, require('./helper.cjs'), require('./back.cjs'));"),
+        ("outer.ts", "export { Alias, Seed } from './combined.cjs';"),
+        ("return.cjs", "exports.Alias = require('./restored.cjs').Alias;"),
+        ("restored.cjs", "exports.Seed = require('@cucumber/cucumber').Given; Object.assign(module.exports, require('./return.cjs'), require('./helper.cjs'));"),
+        ("helper-last.ts", "export { Alias, Seed } from './restored.cjs';"),
+        ("package.json", "{}"),
+        (
+            "a.ts",
+            "export { Given } from '@cucumber/cucumber'; export { Given as Alias } from './b';",
+        ),
+        ("b.ts", "export * from './a';"),
+        (
+            "fallback.ts",
+            "export { When as Alias } from '@cucumber/cucumber';",
+        ),
+        (
+            "stars.ts",
+            "export * from './a'; export * from './fallback';",
+        ),
+        (
+            "explicit.ts",
+            "export * from './a'; export { Alias } from './fallback';",
+        ),
+        ("known.ts", "export { Given as Alias } from './a';"),
+    ] {
+        fs::write(root.join(name), source).unwrap();
+    }
+    let mut resolver = RegistrationResolver::for_root(root);
+    for (entry, expected, partial) in [
+        ("./settled.cjs", Some("Given"), false),
+        ("./pending.cjs", None, true),
+        ("./outer", None, true),
+        ("./helper-last", None, false),
+        ("./stars", None, true),
+        ("./known", Some("Given"), false),
+        ("./explicit", Some("When"), false),
+        ("./a", None, true),
+    ] {
+        let outcome = resolver
+            .registration_exports(&root.join("steps.ts"), entry)
+            .unwrap();
+        assert_eq!(outcome.reason.is_some(), partial, "{entry}");
+        let exports = outcome.resolution.unwrap().exports;
+        assert_eq!(
+            exports
+                .get("Alias")
+                .map(|binding| binding.canonical.as_str()),
+            expected,
+            "{entry}"
+        );
+    }
+}
+
 /// Verify resolving one side of a cycle does not suppress exports when resolving the other side later.
 #[test]
 fn cycles_do_not_poison_context_dependent_export_results() {
