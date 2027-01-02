@@ -4915,6 +4915,12 @@
           "behaviorClass": "language-specific-api"
         },
         {
+          "name": "overlapping_registration_suffixes_preserve_the_classification",
+          "requiredStatus": "language-inapplicable",
+          "rationale": "JS/TS-only: overlapping comments and type wrappers in the JavaScript bundle prefilter. Semantic residue: none. Ruby does not use this prefilter.",
+          "behaviorClass": "language-specific-api"
+        },
+        {
           "name": "repeated_unbalanced_type_arguments_do_not_scale_quadratically",
           "requiredStatus": "language-inapplicable",
           "rationale": "JS/TS-only: JavaScript bundle, minified and binary source filtering (`repeated unbalanced type arguments do not scale quadratically`). Semantic residue: the Ruby parser policy for binary content is covered by `source_exclusion_stays_with_javascript_adapter`.",

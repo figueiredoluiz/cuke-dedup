@@ -12,7 +12,7 @@
 
 use crate::resource_limits::{MINIFIED_MEAN_LINE_BYTES, SOURCE_CLASSIFICATION_PREFIX_BYTES};
 use crate::typescript::frameworks::registration_modules;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -152,7 +152,8 @@ fn mentions_registration(prefix: &[u8], registrations: &[String]) -> bool {
     // `import { Given as Action } from '~/facade'`, which the project resolver follows and this
     // scan otherwise cannot see. A bundle has already resolved its own imports, so it carries no
     // such specifier in import position.
-    if imports_project_module(prefix) {
+    let trivia = trivia_offsets(prefix);
+    if imports_project_module(prefix, &trivia) {
         return true;
     }
 
@@ -168,24 +169,22 @@ fn mentions_registration(prefix: &[u8], registrations: &[String]) -> bool {
         .map(|name| name.as_bytes())
         .collect::<BTreeSet<_>>();
 
-    let angles = angle_bracket_pairs(prefix);
+    let mut calls = None;
     identifiers(prefix).any(|identifier| {
         let name = &prefix[identifier.start..identifier.end];
-        // The name is checked before the call, because a set lookup is far cheaper than scanning
-        // the trivia that may follow every identifier in the prefix.
+        // Most bundles contain no candidate names and need no wrapper index.
         (qualifiable.contains(&name) || (!identifier.qualified && bare_only.contains(&name)))
-            && is_call_callee(prefix, identifier.end, &angles)
+            && calls.get_or_insert_with(|| call_suffixes(prefix, &trivia))[identifier.end]
     })
 }
 
 /// Reports whether the prefix imports a module from inside the project.
 ///
-/// Scans forward from each import keyword rather than backward from each string, so trivia
-/// between the keyword and the specifier is skipped by the same routine the callee scan uses.
+/// Use the same trivia index for import keywords, parenthesized specifiers and callees.
 /// The import context is required rather than the bare specifier: `"./` occurs 80 times inside
 /// one reference bundle's string data, while no bundle carries such a specifier in import
 /// position.
-fn imports_project_module(prefix: &[u8]) -> bool {
+fn imports_project_module(prefix: &[u8], trivia: &[usize]) -> bool {
     identifiers(prefix).any(|identifier| {
         if identifier.qualified {
             return false;
@@ -194,15 +193,10 @@ fn imports_project_module(prefix: &[u8]) -> bool {
         if !matches!(keyword, b"from" | b"import" | b"require" | b"export") {
             return false;
         }
-        let Some(mut index) = skip_trivia(prefix, identifier.end) else {
-            return false;
-        };
+        let mut index = trivia[identifier.end];
         // `require('./x')` and the dynamic `import('./x')` wrap the specifier in a call.
         if prefix.get(index) == Some(&b'(') {
-            match skip_trivia(prefix, index + 1) {
-                Some(next) => index = next,
-                None => return false,
-            }
+            index = trivia[index + 1];
         }
         prefix
             .get(index)
@@ -229,24 +223,29 @@ fn opens_local_specifier(after: &[u8]) -> bool {
         .any(|prefix| after.starts_with(prefix))
 }
 
-/// Skips whitespace and comments from `at`, returning the next significant byte's index.
+/// Index the next significant byte for every offset, using EOF for unterminated comments.
 ///
-/// Returns `None` when an unterminated comment swallows the rest of the prefix, because nothing
-/// significant can then follow within what was inspected.
-fn skip_trivia(prefix: &[u8], at: usize) -> Option<usize> {
-    let mut index = at;
-    loop {
-        while let Some(length) = whitespace_length(prefix, index) {
-            index += length;
+/// A keyword inside a comment is still a lexical candidate. Its own comment opener may
+/// share a terminator with many others, so cache the nearest terminators at least two
+/// bytes ahead. This also keeps the star of `/*/` from closing its own comment.
+fn trivia_offsets(prefix: &[u8]) -> Vec<usize> {
+    let end = prefix.len();
+    let mut offsets = vec![end; end + 1];
+    let (mut block_end, mut line_end) = (end, end);
+    for at in (0..end).rev() {
+        match prefix.get(at + 2..) {
+            Some([b'*', b'/', ..]) => block_end = at + 4,
+            Some([b'\n', ..]) => line_end = at + 3,
+            // pattern-ok: Other bytes leave the nearest later terminators unchanged.
+            _ => {}
         }
-        match prefix.get(index..index + 2) {
-            Some(b"/*") => index += 2 + find_subslice(&prefix[index + 2..], b"*/")? + 2,
-            Some(b"//") => {
-                index += 2 + prefix[index + 2..].iter().position(|byte| *byte == b'\n')? + 1;
-            }
-            _ => return Some(index),
-        }
+        offsets[at] = match &prefix[at..] {
+            [b'/', b'*', ..] => offsets[block_end],
+            [b'/', b'/', ..] => offsets[line_end],
+            _ => whitespace_length(prefix, at).map_or(at, |width| offsets[at + width]),
+        };
     }
+    offsets
 }
 
 /// One identifier found in a prefix, with the byte range it occupies.
@@ -281,41 +280,28 @@ fn identifiers(prefix: &[u8]) -> impl Iterator<Item = Identifier> + '_ {
     })
 }
 
-/// Reports whether a call opens at `from`, skipping everything transparent in between.
+/// Decide once per offset whether a call follows transparent wrappers and trivia.
 ///
-/// `typescript::registrations::unwrap_registration_callee` treats parentheses, `as`, `satisfies`,
-/// non-null `!`, type assertions and instantiation `<T>` as transparent wrappers around a
-/// registration callee, so `Given!('a step', handler)` and `(Given as typeof Given)('a step', h)`
-/// both register. This skips the same wrappers, plus whitespace and comments, so neither
-/// formatting nor type syntax decides whether an authored file is excluded. None of these
-/// sequences follows a registration name anywhere in the reference bundles, so accepting them
-/// costs no exclusion.
-fn is_call_callee(prefix: &[u8], from: usize, angles: &BTreeMap<usize, usize>) -> bool {
-    let mut index = from;
-    loop {
-        let Some(next) = skip_trivia(prefix, index) else {
-            return false;
+/// The lexical scan skips the wrappers accepted by `unwrap_registration_callee`.
+/// Each step moves right, so a reverse pass can reuse the verdict after a long wrapper chain.
+/// A jump to EOF means there is no visible call in the inspected prefix.
+fn call_suffixes(prefix: &[u8], trivia: &[usize]) -> Vec<bool> {
+    let angles = angle_bracket_pairs(prefix);
+    let boundaries = type_boundaries(prefix);
+    let mut calls = vec![false; prefix.len() + 1];
+    for at in (0..prefix.len()).rev() {
+        calls[at] = match prefix[at] {
+            b'(' => true,
+            b')' | b'!' => calls[at + 1],
+            b'<' => calls[angles[at]],
+            b'a' | b's' => type_body_start(prefix, at).is_some_and(|body| calls[boundaries[body]]),
+            _ => trivia[at] != at && calls[trivia[at]],
         };
-        index = next;
-        match prefix.get(index) {
-            Some(b'(') => return true,
-            // A closing parenthesis belongs to a wrapper around the callee, as in
-            // `(Given)('a step', handler)`, and `!` is a non-null assertion.
-            Some(b')' | b'!') => index += 1,
-            // An instantiation expression, `Given<Type>('a step', handler)`.
-            Some(b'<') => match angles.get(&index) {
-                Some(close) => index = close + 1,
-                None => return false,
-            },
-            _ => match skip_type_operator(prefix, index) {
-                Some(next) => index = next,
-                None => return false,
-            },
-        }
     }
+    calls
 }
 
-/// Pairs every `<` in the prefix with its closing `>`, in one pass.
+/// Index the byte after each matching `>` for every `<`, defaulting to EOF.
 ///
 /// Scanning forward from each `<` separately is quadratic: a prefix of repeated `Given<` gives one
 /// unbalanced scan per occurrence, each running to the end. Pairing with a stack answers every
@@ -323,9 +309,9 @@ fn is_call_callee(prefix: &[u8], from: usize, angles: &BTreeMap<usize, usize>) -
 /// type argument list cannot span a statement, and the `>` of an arrow is punctuation. Capping the
 /// scan length instead would stop recognizing a long but valid type argument list, and so could
 /// exclude an authored file.
-fn angle_bracket_pairs(prefix: &[u8]) -> BTreeMap<usize, usize> {
+fn angle_bracket_pairs(prefix: &[u8]) -> Vec<usize> {
     let mut unclosed = Vec::new();
-    let mut pairs = BTreeMap::new();
+    let mut pairs = vec![prefix.len(); prefix.len()];
     // One entry per open brace, recording whether a `:` has appeared inside it.
     let mut braces: Vec<bool> = Vec::new();
     for (index, byte) in prefix.iter().enumerate() {
@@ -334,7 +320,7 @@ fn angle_bracket_pairs(prefix: &[u8]) -> BTreeMap<usize, usize> {
             b'>' if index > 0 && prefix[index - 1] == b'=' => {}
             b'>' => {
                 if let Some(start) = unclosed.pop() {
-                    pairs.insert(start, index);
+                    pairs[start] = index + 1;
                 }
             }
             // A brace is not itself a boundary: `Given<{ value: string }>(...)` puts an object
@@ -364,12 +350,8 @@ fn angle_bracket_pairs(prefix: &[u8]) -> BTreeMap<usize, usize> {
     pairs
 }
 
-/// Skips an `as` or `satisfies` operator and the type that follows, returning the next byte.
-///
-/// Returns `None` when no such operator is present, which ends the callee scan. The type is
-/// consumed by bracket depth rather than by a set of permitted bytes, so an inline object or
-/// function type — `as { (pattern: string, fn: () => void): void }` — is skipped whole.
-fn skip_type_operator(prefix: &[u8], from: usize) -> Option<usize> {
+/// Find the start of the type after a complete `as` or `satisfies` keyword.
+fn type_body_start(prefix: &[u8], from: usize) -> Option<usize> {
     let operator = [&b"as"[..], &b"satisfies"[..]].into_iter().find(|word| {
         prefix[from..].starts_with(word)
             && !prefix[from + word.len()..]
@@ -377,23 +359,35 @@ fn skip_type_operator(prefix: &[u8], from: usize) -> Option<usize> {
                 .is_some_and(|byte| is_identifier_byte(*byte))
     })?;
 
-    let body = &prefix[from + operator.len()..];
-    let mut depth = 0_usize;
-    for (offset, byte) in body.iter().enumerate() {
-        match byte {
-            b'(' | b'[' | b'{' | b'<' => depth += 1,
-            // The `>` of an arrow is punctuation, not a closing bracket, so `() => void` inside a
-            // type argument list must not be read as closing it.
-            b'>' if offset > 0 && body[offset - 1] == b'=' => {}
-            b')' | b']' | b'}' | b'>' if depth > 0 => depth -= 1,
-            // At depth zero these end the type: the wrapper closing, or a boundary meaning this
-            // was never a call. A `(` is not among them, because at depth zero it opens a
-            // function type, as in `as (pattern: string) => void`.
-            b')' | b',' | b';' if depth == 0 => return Some(from + operator.len() + offset),
-            _ => {}
-        }
+    Some(from + operator.len())
+}
+
+/// Index the first top-level `)`, comma or semicolon after each possible type start.
+///
+/// Inside a type, brackets only track depth. Save the continuation after each closing
+/// bracket so its opener can skip the entire group, including any internal delimiters.
+/// Thus `as (x: T, y: U) => V` stays whole. Unclosed groups run to EOF.
+fn type_boundaries(prefix: &[u8]) -> Vec<usize> {
+    let mut ends = vec![prefix.len(); prefix.len() + 1];
+    let mut continuations = Vec::new();
+    for at in (0..prefix.len()).rev() {
+        let next = ends[at + 1];
+        ends[at] = match prefix[at] {
+            b'(' | b'[' | b'{' | b'<' => continuations.pop().unwrap_or(prefix.len()),
+            b'>' if at > 0 && prefix[at - 1] == b'=' => next,
+            b')' | b']' | b'}' | b'>' => {
+                continuations.push(next);
+                if prefix[at] == b')' {
+                    at
+                } else {
+                    next
+                }
+            }
+            b',' | b';' => at,
+            _ => next,
+        };
     }
-    None
+    ends
 }
 
 /// Returns the offset of the first occurrence of `needle` in `haystack`.

@@ -572,6 +572,40 @@ fn an_unterminated_comment_does_not_run_past_the_prefix() {
     );
 }
 
+/// Check overlapping lexical matches through the whole prefix, including a decisive late call or import.
+#[test]
+fn overlapping_registration_suffixes_preserve_the_classification() {
+    let excluded = Some(ExcludedSource::Minified);
+    let names = [String::from("Action")];
+    for (repeated, tail, expected) in [
+        ("Given as ", "T; fn()", excluded),
+        ("Given as ", "T", excluded),
+        ("Given as ", "T]>)(", None),
+        ("Given as ", "T<(x)(", excluded),
+        ("Given as ", "T) asOne)(", excluded),
+        ("Given satisfies ", "{ f: () => [T, U]; })!<U>(", None),
+        ("Action as ", "(x: T) => U, fn()", excluded),
+        ("Action as ", "((x: T) => U))(", None),
+        // The final star can close an earlier comment but cannot close its own opener.
+        ("Given/*", "/(", None),
+        ("x", ";Given/*/(", excluded),
+        ("Given/*", "(", excluded),
+        ("Given/*", " */ !)(", None),
+        ("require/*", " */ ('./steps')", None),
+        ("import//", "'./steps'", excluded),
+        ("import//", "\n './steps'", None),
+        ("Given as ", "T; obj.then()", excluded),
+    ] {
+        let count = (SOURCE_CLASSIFICATION_PREFIX_BYTES - tail.len()) / repeated.len();
+        let prefix = format!("{}{tail}", repeated.repeat(count));
+        assert_eq!(
+            classify(prefix.as_bytes(), &names),
+            expected,
+            "{repeated}{tail}"
+        );
+    }
+}
+
 /// Verify repeated unbalanced type arguments remain excluded within the classification timing bound.
 #[test]
 fn repeated_unbalanced_type_arguments_do_not_scale_quadratically() {
