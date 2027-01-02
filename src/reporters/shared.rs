@@ -204,8 +204,30 @@ pub(super) fn report_value_with_metadata<'a>(
 /// Keeps up to `MAX_REPORTED_CLUSTER_MEMBERS` cluster fingerprints and one fewer related
 /// locations, flagging either cut. Every string is sampled before copying and sanitizing.
 fn convert_finding(finding: &Finding, root: &Path) -> ReportFinding {
-    let comparison = finding
-        .evidence
+    let retained_related = MAX_REPORTED_CLUSTER_MEMBERS.saturating_sub(1);
+    ReportFinding {
+        rule: finding.rule,
+        severity: finding.severity,
+        message: report_safe(&finding.message),
+        primary: convert_location(&finding.primary, root),
+        related: finding
+            .related
+            .iter()
+            .take(retained_related)
+            .map(|location| convert_location(location, root))
+            .collect(),
+        related_locations_truncated: finding.related.len() > retained_related,
+        evidence: convert_evidence(&finding.evidence),
+        suggested_action: report_safe(&finding.suggested_action),
+        suppression: finding.suppression.as_ref().map(|suppression| Suppression {
+            reason: report_safe(&suppression.reason),
+        }),
+    }
+}
+
+/// Sanitizes comparison and cluster evidence while retaining scores, counts and omission flags.
+fn convert_evidence(evidence: &FindingEvidence) -> FindingEvidence {
+    let comparison = evidence
         .comparison
         .as_ref()
         .map(|comparison| DefinitionComparison {
@@ -222,7 +244,7 @@ fn convert_finding(finding: &Finding, root: &Path) -> ReportFinding {
                 suffix: report_safe(&comparison.matcher_diff.suffix),
             },
         });
-    let cluster = finding.evidence.cluster.as_ref().map(|cluster| {
+    let cluster = evidence.cluster.as_ref().map(|cluster| {
         let definition_fingerprints = cluster
             .definition_fingerprints
             .iter()
@@ -237,32 +259,13 @@ fn convert_finding(finding: &Finding, root: &Path) -> ReportFinding {
             pair_findings_collapsed: cluster.pair_findings_collapsed,
         }
     });
-    let evidence = FindingEvidence {
-        matcher_similarity: finding.evidence.matcher_similarity,
-        handler_similarity: finding.evidence.handler_similarity,
-        matcher_difference: report_safe(&finding.evidence.matcher_difference),
-        handler_evidence: report_safe(&finding.evidence.handler_evidence),
+    FindingEvidence {
+        matcher_similarity: evidence.matcher_similarity,
+        handler_similarity: evidence.handler_similarity,
+        matcher_difference: report_safe(&evidence.matcher_difference),
+        handler_evidence: report_safe(&evidence.handler_evidence),
         comparison,
         cluster,
-    };
-    let retained_related = MAX_REPORTED_CLUSTER_MEMBERS.saturating_sub(1);
-    ReportFinding {
-        rule: finding.rule,
-        severity: finding.severity,
-        message: report_safe(&finding.message),
-        primary: convert_location(&finding.primary, root),
-        related: finding
-            .related
-            .iter()
-            .take(retained_related)
-            .map(|location| convert_location(location, root))
-            .collect(),
-        related_locations_truncated: finding.related.len() > retained_related,
-        evidence,
-        suggested_action: report_safe(&finding.suggested_action),
-        suppression: finding.suppression.as_ref().map(|suppression| Suppression {
-            reason: report_safe(&suppression.reason),
-        }),
     }
 }
 

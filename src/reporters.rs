@@ -92,6 +92,22 @@ impl ReportFiles {
             .remove(name)
             .map_or_else(|| OutputFile::open(path, false), Ok)
     }
+
+    /// Renders before consuming a bound destination, preserving format-specific write errors.
+    fn write(
+        &mut self,
+        config: &Config,
+        name: &'static str,
+        format_name: &str,
+        render: impl FnOnce() -> Result<String>,
+    ) -> Result<std::path::PathBuf> {
+        let path = config.output_path(name);
+        let bytes = render()?;
+        self.take_or_open(name, &path)?
+            .replace(bytes.as_bytes())
+            .with_context(|| format!("failed to write {format_name} report {}", path.display()))?;
+        Ok(path)
+    }
 }
 
 /// Writes every configured report and returns the paths of file-based reports.
@@ -154,48 +170,63 @@ fn write_reports_context(
         .iter()
         .any(|reporter| matches!(reporter, ReporterKind::Terminal | ReporterKind::Jsonl));
     for reporter in unique_reporters(&config.reporters) {
-        match reporter {
-            ReporterKind::Terminal => {
-                terminal::write_terminal_with_color(context, terminal, terminal_color)?
-            }
-            ReporterKind::Json => {
-                let path = config.output_path(JSON_REPORT_FILE);
-                let bytes = json::render_json_context_with_metadata(context, metadata)?;
-                report_files
-                    .take_or_open(JSON_REPORT_FILE, &path)?
-                    .replace(bytes.as_bytes())
-                    .with_context(|| format!("failed to write JSON report {}", path.display()))?;
-                written.push(path);
-            }
-            ReporterKind::Jsonl => jsonl::write_jsonl_context(context, metadata, terminal)?,
-            ReporterKind::Html => {
-                let path = config.output_path(HTML_REPORT_FILE);
-                let bytes = html::render_html_context_with_metadata(context, metadata)?;
-                report_files
-                    .take_or_open(HTML_REPORT_FILE, &path)?
-                    .replace(bytes.as_bytes())
-                    .with_context(|| format!("failed to write HTML report {}", path.display()))?;
-                written.push(path);
-            }
-            ReporterKind::Sarif => {
-                let path = config.output_path(SARIF_REPORT_FILE);
-                let bytes = sarif::render_sarif_context_with_metadata(context, metadata)?;
-                report_files
-                    .take_or_open(SARIF_REPORT_FILE, &path)?
-                    .replace(bytes.as_bytes())
-                    .with_context(|| format!("failed to write SARIF report {}", path.display()))?;
-                written.push(path);
-            }
+        if let Some(path) = write_report(
+            reporter,
+            context,
+            config,
+            metadata,
+            terminal,
+            terminal_color,
+            &mut report_files,
+        )? {
+            written.push(path);
         }
     }
     if !has_stdout_reporter && !written.is_empty() {
-        writeln!(terminal, "Reports written to:")?;
-        for path in &written {
-            let display = path.to_string_lossy().replace('\\', "/");
-            writeln!(terminal, "  {}", terminal_safe(&display))?;
-        }
+        write_report_paths(&written, terminal)?;
     }
     Ok(written)
+}
+
+/// Announces sanitized destinations after every selected file-only report succeeds.
+fn write_report_paths(written: &[std::path::PathBuf], terminal: &mut dyn Write) -> Result<()> {
+    writeln!(terminal, "Reports written to:")?;
+    for path in written {
+        let display = path.to_string_lossy().replace('\\', "/");
+        writeln!(terminal, "  {}", terminal_safe(&display))?;
+    }
+    Ok(())
+}
+
+/// Dispatches one selected format without changing the shared output order or error boundary.
+fn write_report(
+    reporter: ReporterKind,
+    context: &ReportContext<'_>,
+    config: &Config,
+    metadata: Option<&CliReportMetadata<'_>>,
+    terminal: &mut dyn Write,
+    terminal_color: bool,
+    report_files: &mut ReportFiles,
+) -> Result<Option<std::path::PathBuf>> {
+    let written = match reporter {
+        ReporterKind::Terminal => {
+            return terminal::write_terminal_with_color(context, terminal, terminal_color)
+                .map(|()| None);
+        }
+        ReporterKind::Jsonl => {
+            return jsonl::write_jsonl_context(context, metadata, terminal).map(|()| None);
+        }
+        ReporterKind::Json => report_files.write(config, JSON_REPORT_FILE, "JSON", || {
+            json::render_json_context_with_metadata(context, metadata)
+        }),
+        ReporterKind::Html => report_files.write(config, HTML_REPORT_FILE, "HTML", || {
+            html::render_html_context_with_metadata(context, metadata)
+        }),
+        ReporterKind::Sarif => report_files.write(config, SARIF_REPORT_FILE, "SARIF", || {
+            sarif::render_sarif_context_with_metadata(context, metadata)
+        }),
+    };
+    written.map(Some)
 }
 
 #[cfg(test)]
