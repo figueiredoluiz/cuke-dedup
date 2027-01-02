@@ -9,6 +9,7 @@ use crate::model::{
 use crate::typescript::semantics::default_policy;
 use std::path::{Path, PathBuf};
 
+mod dispatch;
 mod output_limits;
 
 /// Builds a synthetic Cucumber-expression definition with an empty non-comparable handler.

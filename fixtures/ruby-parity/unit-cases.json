@@ -4249,6 +4249,38 @@
         }
       ]
     },
+    "src/reporters/tests/dispatch.rs": {
+      "tests": [
+        {
+          "name": "file_dispatch_preserves_renderer_bytes_and_announcements",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The dispatch fixture discards all definitions and their frontend policy values before building the report context; shared output IO receives only caller-built findings, locations and configuration. Exact renderer bytes, destination paths and announcements are preserved for all three file formats.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "stream_failure_preserves_prior_files_and_skips_later_reports",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The dispatch fixture discards all definitions and their frontend policy values before building the report context; shared output IO receives only caller-built findings, locations and configuration. A deliberate stdout write failure preserves earlier files, propagates its original cause and skips later reporters.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "file_open_failure_names_the_destination_and_stops_dispatch",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The dispatch fixture discards all definitions and their frontend policy values before building the report context; shared output IO receives only caller-built findings, locations and configuration. A directory at the file destination is preserved, names the failed path and prevents subsequent stdout output.",
+          "behaviorClass": "shared-engine-invariant"
+        },
+        {
+          "name": "bound_file_failure_preserves_format_context_without_reopening_the_path",
+          "requiredStatus": "engine-invariant",
+          "stage": "bounded-io",
+          "rationale": "The dispatch fixture discards all definitions and their frontend policy values before building the report context; shared output IO receives only caller-built findings, locations and configuration. On Unix, removal of the bound directory preserves format-specific replacement errors without recreating the directory or announcing output.",
+          "behaviorClass": "shared-engine-invariant"
+        }
+      ]
+    },
     "src/resource_limits/tests.rs": {
       "tests": [
         {
