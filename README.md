@@ -18,13 +18,13 @@ either one.
 
 It supports:
 
-- JavaScript, JSX, TypeScript, and TSX step definitions, plus experimental Cucumber-Ruby support.
+- JavaScript, JSX, TypeScript, and TSX step definitions, plus the documented Cucumber-Ruby subset.
 - Cucumber.js, Playwright-BDD, Cypress Cucumber, Jest-Cucumber, and Vitest Cucumber Plugin projects.
 - Classic `.feature` files and Gherkin Markdown `.feature.md` files.
 - Terminal, JSON, JSON Lines, HTML, and SARIF reports.
 - Thresholds, baselines, changed-file analysis, suppressions, and ignore files.
 
-Ruby support is experimental. Run `cuke-dedup` from the project root to analyze a conventional Cucumber-Ruby suite under `features/`. In mixed repositories, automatic discovery can analyze it alongside a JS/TS suite with separate feature paths declared in a Cucumber.js configuration file. For custom Ruby layouts, select the suite explicitly and include its support files. See the [supported subset and known limitations](docs/discovery-and-frameworks.md#cucumber-ruby).
+Run `cuke-dedup` from the project root to analyze a conventional Cucumber-Ruby suite under `features/`. In mixed repositories, automatic discovery can analyze it alongside a JS/TS suite with separate feature paths declared in a Cucumber.js configuration file. For custom Ruby layouts, select the suite explicitly and include its support files. See the [supported subset and known limitations](docs/discovery-and-frameworks.md#cucumber-ruby).
 
 ## Install
 
@@ -77,7 +77,7 @@ use `cuke-dedup ./check` to analyze a directory literally named `check`.
 Languages:
 ![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
-[![Ruby (experimental)](https://img.shields.io/badge/Ruby-experimental-CC342D?logo=ruby&logoColor=white)](https://github.com/figueiredoluiz/cuke-dedup/blob/main/docs/discovery-and-frameworks.md#cucumber-ruby)
+[![Ruby](https://img.shields.io/badge/Ruby-CC342D?logo=ruby&logoColor=white)](https://github.com/figueiredoluiz/cuke-dedup/blob/main/docs/discovery-and-frameworks.md#cucumber-ruby)
 
 Frameworks:
 ![Cucumber.js](https://img.shields.io/badge/Cucumber.js-23D96C?logo=cucumber&logoColor=white)
@@ -85,7 +85,7 @@ Frameworks:
 ![Cypress Cucumber](https://img.shields.io/badge/Cypress%20Cucumber-69D3A7?logo=cypress&logoColor=black)
 ![Jest-Cucumber](https://img.shields.io/badge/Jest--Cucumber-C21325?logo=jest&logoColor=white)
 ![Vitest Cucumber Plugin](https://img.shields.io/badge/Vitest%20Cucumber%20Plugin-6E9F18?logo=vitest&logoColor=white)
-![Cucumber-Ruby (experimental)](https://img.shields.io/badge/Cucumber--Ruby-experimental-CC342D?logo=cucumber&logoColor=white)
+![Cucumber-Ruby](https://img.shields.io/badge/Cucumber--Ruby-CC342D?logo=cucumber&logoColor=white)
 
 | Workflow | Recognized registrations |
 | --- | --- |

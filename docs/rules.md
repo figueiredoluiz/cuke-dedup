@@ -52,9 +52,7 @@ No successfully parsed feature step matches the definition. Disabled when the fe
 
 ## Language support
 
-Rules run on the shared representation, but each source language supplies different evidence.
-Cucumber-Ruby support is experimental; its details are in
-[Cucumber-Ruby](discovery/cucumber-ruby.md).
+Rules run on the shared representation, but each source language supplies different evidence. Cucumber-Ruby supports the [documented static subset](discovery/cucumber-ruby.md).
 
 Per-rule language support is on each rule page. Inline suppressions: JavaScript/TypeScript `// cuke-dedup:ignore RULE -- REASON`, Cucumber-Ruby `# cuke-dedup:ignore RULE -- REASON`.
 

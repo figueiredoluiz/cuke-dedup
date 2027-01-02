@@ -11,6 +11,6 @@ the usage.
 | --- | --- |
 | Feature-file usage. | Feature-file usage and literal `step` calls; dynamic `step`/`steps` calls disable the rule. |
 
-Cucumber-Ruby support is experimental; see [Cucumber-Ruby](../discovery/cucumber-ruby.md).
+Cucumber-Ruby support is limited to the [documented static subset](../discovery/cucumber-ruby.md).
 
 Back to the [rule index](../rules.md#unused-definition).

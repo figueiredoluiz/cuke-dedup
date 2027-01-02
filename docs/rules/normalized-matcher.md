@@ -11,6 +11,6 @@ survives normalization.
 | --- | --- |
 | Supported. | Supported for Cucumber Expressions and the translated Ruby regex subset. Other regexes are indeterminate and the run is incomplete. |
 
-Cucumber-Ruby support is experimental; see [Cucumber-Ruby](../discovery/cucumber-ruby.md).
+Cucumber-Ruby support is limited to the [documented static subset](../discovery/cucumber-ruby.md).
 
 Back to the [rule index](../rules.md#normalized-matcher).

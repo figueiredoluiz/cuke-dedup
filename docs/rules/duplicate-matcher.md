@@ -16,6 +16,6 @@ separate two matchers. Cucumber-Ruby: every supported flag (`i`, `m`, `n`, `u`),
 flags `n` and `u` keep two matchers apart. Flag order and repetition never separate two
 matchers.
 
-Cucumber-Ruby support is experimental; see [Cucumber-Ruby](../discovery/cucumber-ruby.md).
+Cucumber-Ruby support is limited to the [documented static subset](../discovery/cucumber-ruby.md).
 
 Back to the [rule index](../rules.md#duplicate-matcher).
