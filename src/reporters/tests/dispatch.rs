@@ -1,11 +1,19 @@
 use super::*;
 
+/// Keeps caller-built findings while discarding definitions that carry frontend policy values.
+fn dispatch_result(root: &Path) -> AnalysisResult {
+    AnalysisResult {
+        definitions: Vec::new(),
+        ..result(root)
+    }
+}
+
 /// Each file reporter publishes its own renderer's exact bytes and announces its destination.
 #[test]
 fn file_dispatch_preserves_renderer_bytes_and_announcements() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = Config::load(directory.path(), ConfigOverrides::default()).unwrap();
-    let analysis = result(&config.root);
+    let analysis = dispatch_result(&config.root);
     let context = ReportContext::new(&analysis, &config.root, 100.0);
     for (kind, name, expected) in [
         (
@@ -79,7 +87,7 @@ fn stream_failure_preserves_prior_files_and_skips_later_reports() {
         let directory = tempfile::tempdir().unwrap();
         let mut config = Config::load(directory.path(), ConfigOverrides::default()).unwrap();
         config.reporters = vec![before, stream, after];
-        let analysis = result(&config.root);
+        let analysis = dispatch_result(&config.root);
         let context = ReportContext::new(&analysis, &config.root, 100.0);
         let error = write_reports(&context, &config, &mut BrokenOutput).unwrap_err();
         let cause = error.downcast_ref::<std::io::Error>().unwrap();
@@ -101,7 +109,7 @@ fn file_open_failure_names_the_destination_and_stops_dispatch() {
         let directory = tempfile::tempdir().unwrap();
         let mut config = Config::load(directory.path(), ConfigOverrides::default()).unwrap();
         config.reporters = vec![kind, ReporterKind::Terminal];
-        let analysis = result(&config.root);
+        let analysis = dispatch_result(&config.root);
         let context = ReportContext::new(&analysis, &config.root, 100.0);
         let path = config.output_path(name);
         std::fs::create_dir_all(&path).unwrap();
@@ -135,7 +143,7 @@ fn bound_file_failure_preserves_format_context_without_reopening_the_path() {
         )
         .unwrap();
         config.reporters = vec![kind];
-        let analysis = result(&config.root);
+        let analysis = dispatch_result(&config.root);
         let context = ReportContext::new(&analysis, &config.root, 100.0);
         let path = config.output_path(name);
         let bound = OutputFile::open(&path, false).unwrap();
