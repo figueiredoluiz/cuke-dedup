@@ -20,7 +20,7 @@ fn assert_index_matches_walk(source: &str, label: &str) -> (usize, usize) {
         if !matches!(node.kind(), "block" | "do_block" | "lambda" | "method") {
             continue;
         }
-        let (mut indexed, mut looked_up, mut walked) = (false, false, false);
+        let (mut indexed, mut looked_up, mut walked) = (None, None, None);
         let before = locals_before(root, node, source, &mut walked);
         assert_eq!(
             scope.locals_before(node, &mut indexed),
@@ -197,8 +197,10 @@ fn handlers_outside_registration_calls_keep_their_own_walk() {
         .collect();
     handlers.sort_by_key(Node::start_byte);
     let [lambda, block]: [Node<'_>; 2] = handlers.try_into().unwrap();
-    assert!(!Bindings::collect(lambda, &scope, source).uncertain);
-    assert!(Bindings::collect(block, &scope, source).uncertain);
+    assert!(Bindings::collect(lambda, &scope, source)
+        .uncertain
+        .is_none());
+    assert!(Bindings::collect(block, &scope, source).uncertain.is_some());
     assert!(!scope.stable_capture("text"));
 }
 

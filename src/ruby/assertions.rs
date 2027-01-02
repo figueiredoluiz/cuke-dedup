@@ -461,7 +461,7 @@ impl AssertionBindings {
         source: &str,
     ) -> bool {
         let bindings = self.bindings(block, file, source);
-        !bindings.uncertain
+        bindings.uncertain.is_none()
             && (self
                 .events(block, source, &bindings)
                 .iter()

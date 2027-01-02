@@ -843,11 +843,22 @@ fn extract_with_proof(
                 assertions.rejected_comparison(block, &file_scope, source)
             })
         {
-            result.diagnostics.push(diagnostic(
-                columns.location(file, block, source),
-                Kind::Incomplete,
-                "Ruby handler comparison has unresolved syntax, captures or receiver identity",
-            ));
+            result.diagnostics.push(
+                proof
+                    .and_then(|proof| proof.handler_diagnostics.get(&node.start_byte()))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        handler::comparison_diagnostic(
+                            block,
+                            &file_scope,
+                            source,
+                            assertions,
+                            file,
+                            &columns,
+                            handler::UNRESOLVED_CONTEXT,
+                        )
+                    }),
+            );
         }
         // Translation preserves Ruby capture arity. Flags have their own comparison partition,
         // so the key carries the translated body without its flag group.

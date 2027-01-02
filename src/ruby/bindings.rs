@@ -4,6 +4,13 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
+/// The established reason and causal start byte for an unresolved binding identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Uncertainty {
+    Syntax(usize),
+    Capture(usize),
+}
+
 #[derive(Default)]
 pub(super) struct Bindings {
     pub names: BTreeMap<usize, String>,
@@ -11,7 +18,8 @@ pub(super) struct Bindings {
     /// A capture whose identity holds only inside its file.
     pub lexical: bool,
     pub calls: BTreeSet<usize>,
-    pub uncertain: bool,
+    /// First binding refusal, keeping its reason and causal start byte together.
+    pub uncertain: Option<Uncertainty>,
     /// Lambda literals assigned to handler locals: syntax, not behaviour.
     pub elided: BTreeSet<usize>,
     /// Zero-argument invocations whose single declaration executes in place.
@@ -370,10 +378,12 @@ fn locals_before(
     scope: Node<'_>,
     before: Node<'_>,
     source: &str,
-    uncertain: &mut bool,
+    uncertain: &mut Option<Uncertainty>,
 ) -> BTreeSet<String> {
     let locals = RootLocals::walk(scope, before.start_byte(), source);
-    *uncertain |= locals.first_uncertain.is_some();
+    if let Some(start) = locals.first_uncertain {
+        uncertain.get_or_insert(Uncertainty::Syntax(start));
+    }
     locals
         .assignments
         .into_iter()
@@ -440,20 +450,29 @@ impl<'a> RootScope<'a> {
         }
     }
 
+    /// Resolves a recorded binding-refusal offset in this file's syntax tree.
+    pub(super) fn node_at(&self, offset: usize) -> Option<Node<'a>> {
+        self.root
+            .named_descendant_for_byte_range(offset, offset + 1)
+    }
+
     /// The program-level locals assigned before `limit`, equal by name to
     /// `locals_before(root, before)` for a handler starting at `limit`; `None` for a handler
     /// that closes over no file local, which reads nothing from the file.
-    fn outer_locals(&self, limit: Option<usize>, uncertain: &mut bool) -> OuterLocals<'_> {
+    fn outer_locals(
+        &self,
+        limit: Option<usize>,
+        uncertain: &mut Option<Uncertainty>,
+    ) -> OuterLocals<'_> {
         let Some(limit) = limit else {
             return OuterLocals {
                 first_assignment: &NO_LOCALS,
                 limit: 0,
             };
         };
-        *uncertain |= self
-            .locals()
-            .first_uncertain
-            .is_some_and(|start| start < limit);
+        if let Some(start) = self.locals().first_uncertain.filter(|start| *start < limit) {
+            uncertain.get_or_insert(Uncertainty::Syntax(start));
+        }
         let first_assignment = self.first_assignment.get_or_init(|| {
             let mut first = BTreeMap::new();
             for (start, names) in &self.locals().assignments {
@@ -497,10 +516,16 @@ impl<'a> RootScope<'a> {
     /// lambda or wall that start before `before`, and whether a node is entered depends only on
     /// its kind; so the visit set is one source-ordered list cut at `before`.
     #[cfg(test)]
-    fn locals_before(&self, before: Node<'_>, uncertain: &mut bool) -> BTreeSet<String> {
+    fn locals_before(
+        &self,
+        before: Node<'_>,
+        uncertain: &mut Option<Uncertainty>,
+    ) -> BTreeSet<String> {
         let locals = self.locals();
         let limit = before.start_byte();
-        *uncertain |= locals.first_uncertain.is_some_and(|start| start < limit);
+        if let Some(start) = locals.first_uncertain.filter(|start| *start < limit) {
+            uncertain.get_or_insert(Uncertainty::Syntax(start));
+        }
         locals
             .assignments
             .iter()
@@ -657,7 +682,9 @@ impl Bindings {
             if binds_locals(node, source)
                 || (node.kind() == "pair" && node.child_by_field_name("value").is_none())
             {
-                result.uncertain = true;
+                result
+                    .uncertain
+                    .get_or_insert(Uncertainty::Syntax(node.start_byte()));
             }
             if matches!(node.kind(), "assignment" | "operator_assignment") {
                 if let Some(left) = node.child_by_field_name("left") {
@@ -733,16 +760,22 @@ impl Bindings {
                             | "instance_eval"
                     )
                 {
-                    result.uncertain = true;
+                    result
+                        .uncertain
+                        .get_or_insert(Uncertainty::Syntax(node.start_byte()));
                 }
                 if spelling
                     .strip_prefix('_')
                     .is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=9).contains(&n)))
                 {
-                    result.uncertain = true;
+                    result
+                        .uncertain
+                        .get_or_insert(Uncertainty::Syntax(node.start_byte()));
                 }
                 if spelling == "it" && result.calls.contains(&node.id()) {
-                    result.uncertain = true;
+                    result
+                        .uncertain
+                        .get_or_insert(Uncertainty::Syntax(node.start_byte()));
                 }
                 if matches!(spelling, "__FILE__" | "__dir__") {
                     result.captures.insert("<source-file>".to_owned());
@@ -768,11 +801,24 @@ impl Bindings {
             .collect::<BTreeSet<String>>();
         // A block a registration call defers reads the file's facts, which are the same for
         // every such block; any other handler shape keeps its own walk.
-        result.uncertain |= if registration_block(block, source) {
-            !unresolved.iter().all(|name| file.stable_capture(name))
+        let unstable = if registration_block(block, source) {
+            unresolved
+                .iter()
+                .find(|name| !file.stable_capture(name))
+                .map(String::as_str)
         } else {
-            !stable_captures(block, file.root, source, &unresolved, &BTreeSet::new())
+            unstable_capture(block, file.root, source, &unresolved, &BTreeSet::new())
         };
+        if let Some(name) = unstable {
+            result.uncertain.get_or_insert_with(|| {
+                Uncertainty::Capture(capture_position(
+                    &format!("capture:{name}"),
+                    &reads,
+                    &writes,
+                    block,
+                ))
+            });
+        }
         for (scope, parameters) in enclosing_scopes {
             let prefix = format!("scope:{}:", scope.start_byte());
             let names = result
@@ -781,7 +827,16 @@ impl Bindings {
                 .filter_map(|name| name.strip_prefix(prefix.as_str()))
                 .map(str::to_owned)
                 .collect();
-            result.uncertain |= !stable_captures(block, scope, source, &names, &parameters);
+            if let Some(name) = unstable_capture(block, scope, source, &names, &parameters) {
+                result.uncertain.get_or_insert_with(|| {
+                    Uncertainty::Capture(capture_position(
+                        &format!("{prefix}{name}"),
+                        &reads,
+                        &writes,
+                        block,
+                    ))
+                });
+            }
         }
         result.declare_callables(block, source, &writes, &reads);
         result
@@ -877,6 +932,27 @@ fn registration_block(node: Node<'_>, source: &str) -> bool {
 ///
 /// `scope` is the program or an enclosing block whose body initializes the captures;
 /// `parameters` are the scope's own parameters, stable without a write.
+fn unstable_capture<'a>(
+    handler: Node<'_>,
+    scope: Node<'_>,
+    source: &str,
+    captures: &'a BTreeSet<String>,
+    parameters: &BTreeSet<String>,
+) -> Option<&'a str> {
+    if captures.is_empty() {
+        return None;
+    }
+    let facts = CaptureFacts::walk(Some(handler), scope, source, &|name| {
+        captures.contains(name)
+    });
+    captures
+        .iter()
+        .find(|name| !facts.stable(name, parameters))
+        .map(String::as_str)
+}
+
+/// Retains the Boolean oracle used by the indexed-binding differential tests.
+#[cfg(test)]
 fn stable_captures(
     handler: Node<'_>,
     scope: Node<'_>,
@@ -884,13 +960,24 @@ fn stable_captures(
     captures: &BTreeSet<String>,
     parameters: &BTreeSet<String>,
 ) -> bool {
-    if captures.is_empty() {
-        return true;
-    }
-    let facts = CaptureFacts::walk(Some(handler), scope, source, &|name| {
-        captures.contains(name)
-    });
-    captures.iter().all(|name| facts.stable(name, parameters))
+    unstable_capture(handler, scope, source, captures, parameters).is_none()
+}
+
+/// Locates a refused capture at its first read or write in the handler.
+fn capture_position(
+    name: &str,
+    reads: &BTreeMap<String, Vec<Node<'_>>>,
+    writes: &BTreeMap<String, Vec<Node<'_>>>,
+    block: Node<'_>,
+) -> usize {
+    reads
+        .get(name)
+        .into_iter()
+        .chain(writes.get(name))
+        .flatten()
+        .map(Node::start_byte)
+        .min()
+        .unwrap_or(block.start_byte())
 }
 
 /// What a scope's body establishes about each tracked name: the facts `stable_captures`

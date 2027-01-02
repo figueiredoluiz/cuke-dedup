@@ -27,6 +27,7 @@ pub(super) struct Proof {
     pub isolated_constants: BTreeSet<usize>,
     pub unresolved_calls: BTreeSet<usize>,
     pub handlers: BTreeMap<usize, crate::model::HandlerFingerprint>,
+    pub handler_diagnostics: BTreeMap<usize, crate::source_adapter::ExtractionDiagnostic>,
     pub comparison_rejections: BTreeSet<usize>,
     pub executed: BTreeSet<usize>,
     pub load_mixins: BTreeSet<usize>,

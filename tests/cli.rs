@@ -8970,9 +8970,13 @@ fn regression_ruby_handler_values_block_local_write_keeps_capture_complete() {
     // Without the block-local the write reaches the capture and both readers are uncertain.
     let plain = pair.replace("|; shared| ", "");
     let run = ruby_handler_values_run(&[("steps.rb", &format!("shared = 1\n{plain}"))]);
+    assert_eq!(run.definitions, 2);
     assert!(run.incomplete);
-    for location in ["steps.rb:3:45", "steps.rb:4:46"] {
-        assert!(run.stderr.contains(location), "{location}: {}", run.stderr);
+    assert_eq!(run.active, Vec::<String>::new());
+    for location in ["steps.rb:3:47", "steps.rb:4:90"] {
+        let expected =
+            format!("{location}: Ruby handler comparison has unresolved capture identity");
+        assert!(run.stderr.contains(&expected), "{expected}: {}", run.stderr);
     }
 }
 
