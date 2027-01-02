@@ -4043,7 +4043,7 @@ fn strict_barrel_cycles_preserve_resolved_registrations() {
     write(
         root,
         "suite.feature",
-        "Feature: aliases\n Scenario: owner\n  Given parcel\n",
+        "Feature: aliases\n Scenario: owner\n  Given parcel\n  Given other\n",
     );
     write(
         root,
@@ -4072,50 +4072,63 @@ fn strict_barrel_cycles_preserve_resolved_registrations() {
     let forward = "import { Exposed as check } from './a';";
     let reverse = "import { Via as register } from './b';";
     let first_import = Some("steps.ts:3:3:");
-    for (first, second, location, count) in [
-        (forward, reverse, first_import, 2),
-        (reverse, forward, Some("steps.ts:4:3:"), 2),
+    for (first, second, location, matches_other) in [
+        (forward, reverse, first_import, false),
+        (reverse, forward, Some("steps.ts:4:3:"), false),
         (
             "import { Exposed as check } from './outer';",
             reverse,
             first_import,
-            2,
+            false,
         ),
         (
             "const { Alias: check } = require('./named');",
             reverse,
             Some("steps.ts:3:28:"),
-            2,
+            false,
         ),
         (
             "import * as api from './a'; const check = api.Exposed;",
             reverse,
             first_import,
-            2,
+            false,
         ),
-        ("import { Via as check } from './good';", reverse, None, 3),
-        ("import { check } from './mixed';", reverse, None, 3),
+        (
+            "import { Via as check } from './good';",
+            reverse,
+            None,
+            true,
+        ),
+        ("import { check } from './mixed';", reverse, None, true),
         (
             "import { value } from './helpers'; const check = () => value;",
             reverse,
             None,
-            2,
+            false,
         ),
         (
             "import type { Exposed } from './a'; const check = () => {};",
             reverse,
             None,
-            2,
+            false,
         ),
     ] {
         let source = format!(
-            "// entry\n\n  {first}\n  {second}\nregister('parcel', () => a());\nregister('parcel', () => b());\ncheck('other', () => c());"
+            "// entry\n\n  {first}\n  {second}\nregister('parcel', () => a());\nregister('parcel', () => b());\ncheck('other', () => c());\ncheck('other', () => d());"
         );
         write(root, "steps.ts", &source);
         let report =
             strict_barrel_report(root, location.map(|at| ("cyclic re-export", at)), &source);
-        assert_eq!(ambiguity_lines(&report), [(3, vec![5, 6])], "{source}");
-        assert_eq!(report["summary"]["definitionsAnalyzed"], count, "{source}");
+        let mut expected = vec![(3, vec![5, 6])];
+        if matches_other {
+            expected.push((4, vec![7, 8]));
+        }
+        assert_eq!(ambiguity_lines(&report), expected, "{source}");
+        assert_eq!(
+            report["summary"]["definitionsAnalyzed"],
+            if matches_other { 4 } else { 2 },
+            "{source}"
+        );
     }
 }
 
