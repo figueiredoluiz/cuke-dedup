@@ -197,6 +197,56 @@ enum CommonjsMember {
     MissingForward,
 }
 
+/// A back edge may hide a named export, even when sibling registrations resolved.
+#[derive(Clone, Debug, Default)]
+struct CycleGaps {
+    /// Star routes back to modules still being evaluated.
+    active: BTreeSet<Arc<Path>>,
+    /// Names selected across a cut edge, translated into this module's namespace.
+    names: BTreeSet<String>,
+}
+
+impl CycleGaps {
+    /// A proven local helper on the active module cannot hide a registration.
+    fn may_hide(&self, name: &str, state: &ResolutionState) -> bool {
+        self.active.iter().any(|path| {
+            !matches!(state.modules.get(path.as_ref()),
+                Some(Some((_, ModuleFacts::Parsed { proven_runtime_names, direct_exports, .. })))
+                if proven_runtime_names.contains(name) && !direct_exports.contains_key(name))
+        })
+    }
+
+    /// A star alone loses no alias. A named edge narrows uncertainty to its own output.
+    fn follow(&mut self, edge: &Reexport, child: &ResolvedExports, state: &ResolutionState) {
+        if edge.star {
+            self.active.extend(child.cycle.active.iter().cloned());
+            self.names.extend(
+                child
+                    .cycle
+                    .names
+                    .iter()
+                    .filter(|name| {
+                        (edge.ordered_copy || name.as_str() != "default")
+                            && !edge.excluded_names.contains(*name)
+                    })
+                    .cloned(),
+            );
+        }
+        for (imported, exported) in &edge.specifiers {
+            if child.cycle.names.contains(imported)
+                || (child.cycle.may_hide(imported, state)
+                    && !child.runtime_names.contains(imported)
+                    && !child
+                        .exports
+                        .as_ref()
+                        .is_some_and(|exports| exports.contains_key(imported)))
+            {
+                self.names.insert(exported.clone());
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ResolvedExports {
     object_identities: Arc<BTreeSet<ModuleIdentity>>,
@@ -220,6 +270,7 @@ struct ResolvedExports {
     unmodeled_commonjs: bool,
     star_omission_uncertain: bool,
     omitted_link: bool,
+    cycle: CycleGaps,
     depth_cutoff: Option<Box<DepthCutoff>>,
 }
 
@@ -285,6 +336,7 @@ impl ResolvedExports {
             unmodeled_commonjs: false,
             star_omission_uncertain: false,
             omitted_link: false,
+            cycle: CycleGaps::default(),
             depth_cutoff: None,
         }
     }
@@ -308,6 +360,11 @@ impl ResolvedExports {
         }
         if self.unmodeled_commonjs {
             reasons.push("some exports use a CommonJS form the analyzer does not model".to_owned());
+        }
+        if !self.cycle.names.is_empty() && self.framework != Framework::UNKNOWN {
+            reasons.push(
+                "registration resolution encountered an unresolved cyclic re-export".to_owned(),
+            );
         }
         if self.depth_cutoff.is_some() {
             reasons.push(format!("registration resolution reached the {MAX_REEXPORT_DEPTH}-module re-export depth limit"));
@@ -502,6 +559,10 @@ fn resolve_path_exports(
     if state.active.contains(path) {
         return Ok(ResolvedExports {
             cacheable: false,
+            cycle: CycleGaps {
+                active: BTreeSet::from([Arc::from(path)]),
+                names: BTreeSet::new(),
+            },
             ..ResolvedExports::empty()
         });
     }
@@ -604,6 +665,7 @@ fn resolve_active_exports(
         .filter(|reexport| reexport.star && reexport.omission_stable)
         .count();
     star_omission_uncertain |= stable_star_count > 1;
+    let mut cycle = CycleGaps::default();
     let mut depth_cutoff = None;
     for reexport in reexports {
         let export_edge =
@@ -685,6 +747,20 @@ fn resolve_active_exports(
             }
             omitted_link |= resolved.omitted_link;
             if export_edge {
+                if reexport.ordered_copy && reexport.star {
+                    // A copied helper identifier can overwrite a gap without a runtime_names entry.
+                    for (name, member) in resolved.commonjs_members.iter() {
+                        if *member == CommonjsMember::Helper
+                            && !reexport.excluded_names.contains(name)
+                        {
+                            cycle.names.remove(name);
+                        }
+                    }
+                    for name in resolved.cycle.names.difference(&reexport.excluded_names) {
+                        proven_explicit_runtime_names.remove(name);
+                    }
+                }
+                cycle.follow(&reexport, &resolved, state);
                 unmodeled_commonjs |= resolved.unmodeled_commonjs;
                 star_omission_uncertain |=
                     resolved.star_omission_uncertain || resolved.depth_cutoff.is_some();
@@ -786,6 +862,7 @@ fn resolve_active_exports(
                 explicit_bindings.remove(name);
                 omitted_named.remove(name);
                 missing_named_targets.remove(name);
+                cycle.names.remove(name);
             }
             runtime_names.extend(child_runtime_names);
             explicit_bindings.extend(
@@ -914,7 +991,11 @@ fn resolve_active_exports(
     }
     // A star cannot prove a name supplied by a competing uninspected named route.
     // Only a direct or explicit named runtime export wins over that uncertainty.
-    for name in missing_named_targets.keys() {
+    cycle.active.remove(path);
+    cycle
+        .names
+        .retain(|name| !proven_explicit_runtime_names.contains(name));
+    for name in missing_named_targets.keys().chain(&cycle.names) {
         if !proven_explicit_runtime_names.contains(name) {
             exports.remove(name);
             runtime_names.remove(name);
@@ -927,6 +1008,9 @@ fn resolve_active_exports(
         unmodeled_commonjs = true;
     }
     omitted_named.retain(|name| !exports.contains_key(name));
+    // A cyclic copy overwrites the earlier helper too. Do not reconstruct its binding below.
+    commonjs_members
+        .retain(|name, member| *member != CommonjsMember::Helper || !cycle.names.contains(name));
     // Publish helper evidence only after competing stars and named overrides have been resolved.
     explicit_bindings.retain(|name, origin| {
         if matches!(origin, BindingOrigin::Helper(..)) {
@@ -963,6 +1047,7 @@ fn resolve_active_exports(
         unmodeled_commonjs,
         star_omission_uncertain,
         omitted_link,
+        cycle,
         depth_cutoff,
     })
 }

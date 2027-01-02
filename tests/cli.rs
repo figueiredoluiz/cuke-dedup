@@ -3974,7 +3974,11 @@ fn partial_registration_barrels_keep_known_groups_and_report_the_cutoff() {
                 {callee}('target', () => e());\n{callee}('target', () => f());"
             );
             write(root, "steps.ts", &steps);
-            let report = strict_barrel_report(root, partial, &imports);
+            let report = strict_barrel_report(
+                root,
+                partial.then_some(("16-module re-export depth limit", "steps.ts:")),
+                &imports,
+            );
             let mut expected = vec![(3, vec![3, 4]), (4, vec![5, 6])];
             if target_found {
                 expected.push((5, vec![7, 8]));
@@ -4022,13 +4026,115 @@ fn strict_registration_depth_only_flags_an_unvisited_source() {
             "p15.ts",
             &format!("export {{ Given }} from '@cucumber/cucumber';\n{tail}"),
         );
-        let report = strict_barrel_report(root, incomplete, tail);
+        let report = strict_barrel_report(
+            root,
+            incomplete.then_some(("16-module re-export depth limit", "steps.ts:")),
+            tail,
+        );
         assert_eq!(ambiguity_lines(&report), [(3, vec![2, 3])], "{tail}");
     }
 }
 
+/// Named cycles must preserve independent registrations and report only the unresolved route.
+#[test]
+fn strict_barrel_cycles_preserve_resolved_registrations() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(
+        root,
+        "suite.feature",
+        "Feature: aliases\n Scenario: owner\n  Given parcel\n  Given other\n",
+    );
+    write(
+        root,
+        "a.ts",
+        "export { Given as Seed } from '@cucumber/cucumber'; export { Via as Exposed } from './b';",
+    );
+    write(root, "b.ts", "export { Seed as Via } from './a';");
+    write(root, "good.ts", "export { Seed as Via } from './a';");
+    write(root, "outer.ts", "export * from './a';");
+    write(root, "named.ts", "export { Exposed as Alias } from './a';");
+    write(
+        root,
+        "helpers.ts",
+        "export const local = 1; export { value } from './other';",
+    );
+    write(
+        root,
+        "other.ts",
+        "export { local as value } from './helpers';",
+    );
+    write(
+        root,
+        "mixed.ts",
+        "export * from './helpers'; export { Given as check } from '@cucumber/cucumber';",
+    );
+    let forward = "import { Exposed as check } from './a';";
+    let reverse = "import { Via as register } from './b';";
+    let first_import = Some("steps.ts:3:3:");
+    for (first, second, location, matches_other) in [
+        (forward, reverse, first_import, false),
+        (reverse, forward, Some("steps.ts:4:3:"), false),
+        (
+            "import { Exposed as check } from './outer';",
+            reverse,
+            first_import,
+            false,
+        ),
+        (
+            "const { Alias: check } = require('./named');",
+            reverse,
+            Some("steps.ts:3:28:"),
+            false,
+        ),
+        (
+            "import * as api from './a'; const check = api.Exposed;",
+            reverse,
+            first_import,
+            false,
+        ),
+        (
+            "import { Via as check } from './good';",
+            reverse,
+            None,
+            true,
+        ),
+        ("import { check } from './mixed';", reverse, None, true),
+        (
+            "import { value } from './helpers'; const check = () => value;",
+            reverse,
+            None,
+            false,
+        ),
+        (
+            "import type { Exposed } from './a'; const check = () => {};",
+            reverse,
+            None,
+            false,
+        ),
+    ] {
+        let source = format!(
+            "// entry\n\n  {first}\n  {second}\nregister('parcel', () => a());\nregister('parcel', () => b());\ncheck('other', () => c());\ncheck('other', () => d());"
+        );
+        write(root, "steps.ts", &source);
+        let report =
+            strict_barrel_report(root, location.map(|at| ("cyclic re-export", at)), &source);
+        let mut expected = vec![(3, vec![5, 6])];
+        if matches_other {
+            expected.push((4, vec![7, 8]));
+        }
+        assert_eq!(ambiguity_lines(&report), expected, "{source}");
+        assert_eq!(
+            report["summary"]["definitionsAnalyzed"],
+            if matches_other { 4 } else { 2 },
+            "{source}"
+        );
+    }
+}
+
 /// Runs strict discovery and checks the exit code, cutoff warning and both machine reports.
-fn strict_barrel_report(root: &Path, incomplete: bool, case: &str) -> Value {
+fn strict_barrel_report(root: &Path, reason: Option<(&str, &str)>, case: &str) -> Value {
+    let incomplete = reason.is_some();
     let output = Command::cargo_bin("cuke-dedup")
         .unwrap()
         .current_dir(root)
@@ -4065,11 +4171,21 @@ fn strict_barrel_report(root: &Path, incomplete: bool, case: &str) -> Value {
         Some(if incomplete { 2 } else { 0 }),
         "{case}: {stderr}"
     );
-    assert_eq!(
-        stderr.contains("16-module re-export depth limit"),
-        incomplete,
-        "{case}: {stderr}"
-    );
+    if let Some((message, location)) = reason {
+        let warnings: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.contains(message))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{stderr}");
+        assert!(warnings[0].contains(location), "{stderr}");
+    }
+    for expected in ["16-module re-export depth limit", "cyclic re-export"] {
+        assert_eq!(
+            stderr.contains(expected),
+            reason.is_some_and(|(message, _)| message == expected),
+            "{case}: {stderr}"
+        );
+    }
     assert_eq!(report["analysis"]["truncated"], false);
     assert_eq!(
         sarif["runs"][0]["invocations"][0]["executionSuccessful"],
