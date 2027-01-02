@@ -1,4 +1,5 @@
 //! Exact Ruby handler trees with explicit lexical capture identity.
+use super::bindings::Uncertainty;
 use super::{descendants, text};
 use crate::model::{
     bounded_source_snippet, BehaviorEvent, ControlFlowOperation, EffectStream, HandlerFingerprint,
@@ -21,30 +22,11 @@ pub(super) fn fingerprint(
         || super::bindings::Bindings::collect(block, file, source),
         |assertions| assertions.bindings(block, file, source),
     );
-    let comparable = !bindings.uncertain
+    let comparable = bindings.uncertain.is_none()
         && !assertions.is_some_and(|assertions| assertions.known_ineligible(block, file, source))
-        && !nodes.iter().any(|node| {
-            (block.kind() == "method"
-                && matches!(
-                    node.kind(),
-                    "self" | "instance_variable" | "class_variable" | "global_variable"
-                )
-                && !assertions.is_some_and(|assertions| assertions.known_field(*node)))
-                || (node != &block
-                    && matches!(
-                        node.kind(),
-                        "method"
-                            | "singleton_method"
-                            | "class"
-                            | "module"
-                            | "singleton_class"
-                            | "heredoc_body"
-                            | "heredoc_beginning"
-                            | "optional_parameter"
-                            | "keyword_parameter"
-                            | "ERROR"
-                    ))
-        });
+        && !nodes
+            .iter()
+            .any(|node| unsupported_node(block, *node, assertions).is_some());
     let (tokens, alpha) = syntax_tokens(block, source, &bindings);
     let captures = &bindings.captures;
     let normalized = if captures.is_empty() {
@@ -624,4 +606,88 @@ fn unparenthesized(mut node: Node<'_>) -> Node<'_> {
         node = node.named_child(0).unwrap();
     }
     node
+}
+
+const UNSUPPORTED_SYNTAX: &str = "Ruby handler comparison has unsupported syntax";
+pub(super) const UNRESOLVED_CAPTURE: &str =
+    "Ruby handler comparison has unresolved capture identity";
+pub(super) const UNRESOLVED_CONTEXT: &str =
+    "Ruby handler comparison has unresolved execution context";
+
+/// Names the existing syntax and named-receiver refusals without changing comparison policy.
+fn unsupported_node(
+    block: Node<'_>,
+    node: Node<'_>,
+    assertions: Option<&super::assertions::AssertionBindings>,
+) -> Option<&'static str> {
+    if block.kind() == "method"
+        && matches!(
+            node.kind(),
+            "self" | "instance_variable" | "class_variable" | "global_variable"
+        )
+        && !assertions.is_some_and(|assertions| assertions.known_field(node))
+    {
+        return Some("Ruby handler comparison has unresolved receiver identity");
+    }
+    (node != block
+        && matches!(
+            node.kind(),
+            "method"
+                | "singleton_method"
+                | "class"
+                | "module"
+                | "singleton_class"
+                | "heredoc_body"
+                | "heredoc_beginning"
+                | "optional_parameter"
+                | "keyword_parameter"
+                | "ERROR"
+        ))
+    .then_some(UNSUPPORTED_SYNTAX)
+}
+
+/// Reports one established comparison refusal using the handler body's own file and syntax.
+pub(super) fn comparison_diagnostic<'a>(
+    block: Node<'a>,
+    file_scope: &super::bindings::RootScope<'a>,
+    source: &str,
+    assertions: Option<&super::assertions::AssertionBindings>,
+    file: &crate::source_adapter::SourceFile,
+    columns: &crate::source_adapter::columns::ColumnIndex,
+    fallback: &'static str,
+) -> crate::source_adapter::ExtractionDiagnostic {
+    let (node, message) = descendants(block)
+        .into_iter()
+        .find_map(|node| unsupported_node(block, node, assertions).map(|message| (node, message)))
+        .unwrap_or_else(|| binding_refusal(block, file_scope, source, assertions, fallback));
+    super::diagnostic(
+        columns.location(file, node, source),
+        super::Kind::Incomplete,
+        message,
+    )
+}
+
+/// Explains binding uncertainty separately from optional execution-context refusals.
+fn binding_refusal<'a>(
+    block: Node<'a>,
+    file_scope: &super::bindings::RootScope<'a>,
+    source: &str,
+    assertions: Option<&super::assertions::AssertionBindings>,
+    fallback: &'static str,
+) -> (Node<'a>, &'static str) {
+    let bindings = assertions.map_or_else(
+        || super::bindings::Bindings::collect(block, file_scope, source),
+        |assertions| assertions.bindings(block, file_scope, source),
+    );
+    let (start, message) = match bindings.uncertain {
+        Some(Uncertainty::Syntax(start)) => (Some(start), UNSUPPORTED_SYNTAX),
+        Some(Uncertainty::Capture(start)) => (Some(start), UNRESOLVED_CAPTURE),
+        None => (None, fallback),
+    };
+    (
+        start
+            .and_then(|start| file_scope.node_at(start))
+            .unwrap_or(block),
+        message,
+    )
 }

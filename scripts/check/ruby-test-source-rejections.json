@@ -698,6 +698,10 @@
     "message": "duplicated argument name",
     "test": "tests/ruby.rs::ruby_local_mixins_validate_method_parameter_bindings"
   },
+  "df233164240c7326f444df6c926da7d072375df759639734c3b6fcce9126c39e": {
+    "message": "unexpected class definition in method body",
+    "test": "tests/ruby.rs::ruby_named_comparison_diagnostics_use_body_locations"
+  },
   "df86d987d8ab9d9dcfc144507d5db49e1d30101a7d9001b75419323a3e01ce08": {
     "message": "Invalid break",
     "test": "tests/ruby.rs::ruby_local_mixins_validate_deferred_control_flow"

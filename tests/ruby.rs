@@ -16131,3 +16131,203 @@ fn ruby_core_versions_preserve_comparison_boundaries() {
         assert_eq!(outcomes[0], outcomes[1], "{left}: {right}");
     }
 }
+
+/// Prefix, body, diagnostic cause and column, and comparison eligibility for each control.
+const RUBY_COMPARISON_DIAGNOSTICS: &[(&str, &str, &str, usize, bool)] = &[
+    ("", "class Hidden; end", "unsupported syntax", 3, false),
+    (
+        "",
+        "->(value = 1) { work(value) }.call",
+        "unsupported syntax",
+        6,
+        false,
+    ),
+    ("", "caller_locations", "unsupported syntax", 3, false),
+    (
+        "",
+        "worker.public_send(:run)",
+        "unsupported syntax",
+        10,
+        false,
+    ),
+    ("", "work(_1)", "unsupported syntax", 8, false),
+    ("", "work(it)", "unsupported syntax", 8, false),
+    ("", "eval('work')", "unsupported syntax", 3, false),
+    (
+        "value = factory()",
+        "work(value)",
+        "unresolved capture identity",
+        8,
+        false,
+    ),
+    (
+        "caller_locations = :fixed",
+        "work(caller_locations)",
+        "",
+        0,
+        true,
+    ),
+    ("value = :fixed", "work(value)", "", 0, true),
+    ("", "work(:fixed)", "", 0, true),
+];
+
+/// Comparison refusal names its cause at the causal source while preserving findings and strict-mode routing.
+#[test]
+fn ruby_comparison_diagnostics_identify_causes_without_changing_findings() {
+    for &(prefix, body, cause, column, comparable) in RUBY_COMPARISON_DIAGNOSTICS {
+        let source = format!("# comparison causes\n\n{prefix}\nGiven('first') do\n  {body}\nend\nThen('second') do\n  {body}\nend\n");
+        for strict in [false, true] {
+            assert_ruby_comparison_outcome(&source, cause, column, comparable, strict);
+        }
+    }
+    let (_, rows, _) = analyze(
+        "Given('first') { work(:first) }; Then('second') { other(:second) }",
+        &[],
+    );
+    assert_discovery(rows.as_array().unwrap(), 2, false, "conflicting handlers");
+    assert_handler_finding(&rows, false, "conflicting handlers");
+}
+
+/// Named comparison failures retain their provider-owned locations, including Unicode columns and each receiver form.
+#[test]
+fn ruby_named_comparison_diagnostics_use_body_locations() {
+    for (body, cause, line, column) in [
+        ("@state", "unresolved receiver identity", 4, 3),
+        ("@@state", "unresolved receiver identity", 4, 3),
+        ("$state", "unresolved receiver identity", 4, 3),
+        ("self.work", "unresolved receiver identity", 4, 3),
+        ("class Hidden; end", "unsupported syntax", 4, 3),
+        ("'é'; @state", "unresolved receiver identity", 4, 8),
+        ("use(__FILE__)", "unresolved capture identity", 3, 1),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        ruby_write(
+            root.path(),
+            "provider.rb",
+            &format!("# body location\n\ndef handler\n  {body}\nend\n"),
+        );
+        ruby_write(root.path(), "steps.rb", "require_relative 'provider'\nGiven('first', &method(:handler))\nThen('second', &method(:handler))\n");
+        let output = run_project(root.path(), "steps.rb", &["--fail-on-incomplete"]);
+        let rows = Value::Array(records(output.stdout));
+        assert_discovery(rows.as_array().unwrap(), 2, true, body);
+        assert_handler_finding(&rows, false, body);
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let notices: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.contains("Ruby handler comparison"))
+            .collect();
+        assert_eq!(notices.len(), 2, "{body}: {stderr}");
+        for notice in notices {
+            assert!(
+                notice.contains(&format!(
+                    "provider.rb:{line}:{column}: Ruby handler comparison has {cause}"
+                )),
+                "{body}: {notice}"
+            );
+        }
+    }
+}
+
+/// Checks final findings, corpus completeness, exit status and diagnostic routing for one comparison row.
+fn assert_ruby_comparison_outcome(
+    source: &str,
+    cause: &str,
+    column: usize,
+    comparable: bool,
+    strict: bool,
+) {
+    let extra = if strict {
+        &["--fail-on-incomplete"][..]
+    } else {
+        &[]
+    };
+    let root = tempfile::tempdir().unwrap();
+    ruby_write(root.path(), "steps.rb", source);
+    ruby_write(
+        root.path(),
+        "suite.feature",
+        "Feature: Comparison\n  Scenario: First\n    Given first\n",
+    );
+    let output = run_project(root.path(), "*.rb", extra);
+    let exit = output.status.code().unwrap();
+    let rows = Value::Array(records(output.stdout));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_discovery(rows.as_array().unwrap(), 2, !comparable, source);
+    assert_handler_finding(&rows, comparable, source);
+    assert_eq!(
+        exit,
+        if strict && !comparable {
+            2
+        } else {
+            i32::from(comparable)
+        },
+        "{stderr}"
+    );
+    assert_ruby_comparison_notices(&stderr, cause, column, comparable);
+}
+
+/// Pins exact refusal causes and both handler locations; comparable controls must remain silent.
+fn assert_ruby_comparison_notices(stderr: &str, cause: &str, column: usize, comparable: bool) {
+    let notices: Vec<_> = stderr
+        .lines()
+        .filter(|line| line.contains("Ruby handler comparison"))
+        .collect();
+    assert_eq!(notices.len(), if comparable { 0 } else { 2 }, "{stderr}");
+    if !comparable {
+        assert!(
+            notices[0].contains(&format!(
+                "steps.rb:5:{column}: Ruby handler comparison has {cause}"
+            )),
+            "{stderr}"
+        );
+        assert!(
+            notices[1].contains(&format!(
+                "steps.rb:8:{column}: Ruby handler comparison has {cause}"
+            )),
+            "{stderr}"
+        );
+    }
+}
+
+/// Factory refusals retain their established cause even when their captures are stable.
+#[test]
+fn ruby_factory_comparison_diagnostics_name_execution_context() {
+    for (prefix, local, body, cause) in [
+        ("", "", "work()", "unresolved execution context"),
+        (
+            "value = :fixed;",
+            "",
+            "work(value)",
+            "unresolved execution context",
+        ),
+        (
+            "",
+            "value = :fixed;",
+            "work(value)",
+            "unresolved execution context",
+        ),
+        (
+            "value = factory();",
+            "",
+            "work(value)",
+            "unresolved capture identity",
+        ),
+    ] {
+        let source = format!("{prefix} factory = -> {{ {local} Given('first') {{ {body} }}; Then('second') {{ {body} }} }}; factory.call");
+        let (_, rows, stderr) = analyze(&source, &["--fail-on-incomplete"]);
+        assert_discovery(rows.as_array().unwrap(), 2, true, &source);
+        assert_handler_finding(&rows, false, &source);
+        let notices: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.contains("Ruby handler comparison"))
+            .collect();
+        assert_eq!(notices.len(), 2, "{source}: {stderr}");
+        assert!(
+            notices
+                .iter()
+                .all(|line| line.contains(&format!("Ruby handler comparison has {cause}"))),
+            "{source}: {stderr}"
+        );
+    }
+}

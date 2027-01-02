@@ -147,14 +147,24 @@ impl Graph<'_> {
                     let mut handler =
                         super::super::handler::fingerprint(block, &file_scope, &input.source, None);
                     handler.comparable = false;
-                    registrations.push((statement.start_byte(), handler));
+                    let diagnostic = super::super::handler::comparison_diagnostic(
+                        block,
+                        &file_scope,
+                        &input.source,
+                        None,
+                        &input.file,
+                        &input.columns,
+                        super::super::handler::UNRESOLVED_CONTEXT,
+                    );
+                    registrations.push((statement.start_byte(), handler, diagnostic));
                     true
                 });
                 if closed && !registrations.is_empty() {
                     let proof = result.0.entry(input.file.path.clone()).or_default();
-                    for (offset, handler) in registrations {
+                    for (offset, handler, diagnostic) in registrations {
                         proof.executed.insert(offset);
                         proof.handlers.insert(offset, handler);
+                        proof.handler_diagnostics.insert(offset, diagnostic);
                     }
                 }
             }

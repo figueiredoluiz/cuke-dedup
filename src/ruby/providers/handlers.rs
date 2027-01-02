@@ -299,15 +299,15 @@ impl Graph<'_> {
                         allocation.end_byte()
                     ));
                 }
-                if body_unit != unit
+                let cross_file_capture = body_unit != unit
                     && !super::super::bindings::Bindings::collect(
                         body,
                         file_scope,
                         &self.units[body_unit].source,
                     )
                     .captures
-                    .is_empty()
-                {
+                    .is_empty();
+                if cross_file_capture {
                     fingerprint.comparable = false;
                 }
                 if !fingerprint.comparable
@@ -326,12 +326,26 @@ impl Graph<'_> {
                         .comparison_rejections
                         .insert(call.start_byte());
                 }
-                result
-                    .0
-                    .entry(input.file.path.clone())
-                    .or_default()
-                    .handlers
-                    .insert(call.start_byte(), fingerprint);
+                let proof = result.0.entry(input.file.path.clone()).or_default();
+                if !fingerprint.comparable {
+                    proof.handler_diagnostics.insert(
+                        call.start_byte(),
+                        super::super::handler::comparison_diagnostic(
+                            body,
+                            file_scope,
+                            &self.units[body_unit].source,
+                            assertion_bindings.as_ref(),
+                            &self.units[body_unit].file,
+                            &self.units[body_unit].columns,
+                            if cross_file_capture {
+                                super::super::handler::UNRESOLVED_CAPTURE
+                            } else {
+                                super::super::handler::UNRESOLVED_CONTEXT
+                            },
+                        ),
+                    );
+                }
+                proof.handlers.insert(call.start_byte(), fingerprint);
             }
         }
     }
